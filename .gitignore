@@ -1,0 +1,12 @@
+﻿node_modules/
+dist/
+dist-electron/
+*.obj
+*.log
+.env
+.env.*
+.DS_Store
+Thumbs.db
+# Separate repositories
+timesheet-app/
+vdj-*-plugin/

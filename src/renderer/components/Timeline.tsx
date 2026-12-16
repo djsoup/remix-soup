@@ -1,0 +1,2721 @@
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeftRight,
+  ClipboardPaste,
+  Copy,
+  CopyPlus,
+  Crosshair,
+  Eraser,
+  Eye,
+  EyeOff,
+  Gauge,
+  Layers,
+  Maximize2,
+  MousePointer2,
+  MoveHorizontal,
+  Plus,
+  Repeat,
+  RotateCcw,
+  Scissors,
+  Sparkles,
+  SplitSquareHorizontal,
+  Trash2,
+  Volume2,
+  VolumeX,
+  Wand2,
+  Waves,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import type {
+  AudioEditClip,
+  AudioEditKind,
+  EditTool,
+  SelectionTarget,
+  SnapDivision,
+  SongPhaseKind,
+  SongPhaseMarker,
+  StemBundleEntry,
+  StemMode,
+  TimelineClipboardItem,
+  TrackLyricsData,
+  VdjCuePoint,
+  VideoCacheSummary,
+  VideoEditClip,
+  VideoFxActionClip,
+  VideoFxPresetId,
+  VideoLayerState,
+} from '../../shared/types';
+import { getVideoFxPreset, VIDEO_FX_PRESETS } from '../../shared/videoFx';
+import { resolveVdjCueColor, SONG_PHASE_PRESETS } from '../../shared/songPhases';
+import type { WaveformEntry } from '../hooks/useWaveformStore';
+import {
+  applyRippleMove,
+  applyRippleTrimLeft,
+  applyRippleTrimRight,
+  clamp,
+  formatTimecode,
+  getClipPlaybackRate,
+  snapTime,
+} from '../../shared/timelineMath';
+
+interface ClipWaveformProps {
+  clip: VideoEditClip;
+  entry?: WaveformEntry;
+  clipLeftPx: number;
+  widthPx: number;
+  heightPx: number;
+  viewStartX: number;
+  viewEndX: number;
+}
+
+const ClipWaveformCanvas: React.FC<ClipWaveformProps> = React.memo(
+  ({ clip, entry, clipLeftPx, widthPx, heightPx, viewStartX, viewEndX }) => {
+    const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+    useEffect(() => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+
+      const clipEndPx = clipLeftPx + widthPx;
+      const visStart = Math.max(clipLeftPx, viewStartX);
+      const visEnd = Math.min(clipEndPx, viewEndX);
+      const visW = Math.min(4096, Math.max(0, Math.ceil(visEnd - visStart)));
+      const h = Math.max(12, Math.round(heightPx));
+
+      if (visW < 2 || !entry || entry.peaks.length === 0) {
+        canvas.width = 1;
+        canvas.height = 1;
+        canvas.style.width = '0px';
+        canvas.style.height = '0px';
+        return;
+      }
+
+      const offsetInClip = visStart - clipLeftPx;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      canvas.width = Math.max(1, Math.round(visW * dpr));
+      canvas.height = Math.max(1, Math.round(h * dpr));
+      canvas.style.width = `${visW}px`;
+      canvas.style.height = `${h}px`;
+      canvas.style.transform = `translate3d(${offsetInClip}px, 0, 0)`;
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, visW, h);
+
+      const peaks = entry.peaks;
+      const pps = entry.peaksPerSec;
+      const rate = getClipPlaybackRate(clip);
+      const midY = h * 0.56;
+      const maxH = h * 0.72;
+
+      ctx.fillStyle = 'rgba(244, 114, 182, 0.52)';
+      const step = visW > 1800 ? 2 : 1;
+      for (let x = 0; x < visW; x += step) {
+        const tOffset = ((offsetInClip + x) / Math.max(1, widthPx)) * clip.length;
+        const srcTime = clip.sourcepos + tOffset * rate;
+        const idx = Math.floor(srcTime * pps);
+        if (idx < 0 || idx >= peaks.length) continue;
+        const amp = peaks[idx];
+        const barH = Math.max(1, amp * maxH);
+        ctx.fillRect(x, midY - barH / 2, step, barH);
+      }
+    }, [
+      clip.sourcepos,
+      clip.length,
+      clip.sourcelen,
+      clip.mode,
+      entry,
+      clipLeftPx,
+      widthPx,
+      heightPx,
+      viewStartX,
+      viewEndX,
+    ]);
+
+    return <canvas ref={canvasRef} className="clip-wave-canvas" />;
+  }
+);
+
+interface TimelineProps {
+  theme?: 'dark' | 'light';
+  duration: number;
+  currentTime: number;
+  beatDuration: number;
+  phase: number;
+  snapDivision: SnapDivision;
+  tool: EditTool;
+  cues: VdjCuePoint[];
+  onDeleteCue?: (cue: VdjCuePoint) => void;
+  baseWaveform?: WaveformEntry;
+  waveformStore: Record<string, WaveformEntry>;
+  stemsMap: Record<string, StemBundleEntry>;
+  baseSourcePath: string;
+  baseStemMode: StemMode;
+  resolveClipWaveformPath?: (sourcePath: string, layerIdx: number) => string;
+  cacheSummary: VideoCacheSummary | null;
+  useCachedProxies: boolean;
+  videoLayers: VideoLayerState[];
+  videoClips: VideoEditClip[];
+  videoFxClips: VideoFxActionClip[];
+  songPhases: SongPhaseMarker[];
+  lyrics: TrackLyricsData | null;
+  onMuteLyricSpan: (start: number, end: number, label: string) => void;
+  clearHotCuesForPhases: boolean;
+  onToggleClearHotCuesForPhases: () => void;
+  audioEdits: AudioEditClip[];
+  selection: SelectionTarget;
+  clipboard: TimelineClipboardItem | null;
+  baseAudioMuted: boolean;
+  baseAudioSolo: boolean;
+  showWaveformOverlay: boolean;
+  onToggleWaveformOverlay: () => void;
+  onToggleBaseAudioMute: () => void;
+  onToggleBaseAudioSolo: () => void;
+  onChangeBaseStemMode: (mode: StemMode) => void;
+  onChangeLayerStemMode: (layerIdx: number, mode: StemMode) => void;
+  onAddVideoLayer: () => void;
+  onToggleLayerVisible: (layerIdx: number) => void;
+  onToggleLayerAudioMute: (layerIdx: number) => void;
+  onToggleLayerAudioSolo: (layerIdx: number) => void;
+  onSelect: (sel: SelectionTarget) => void;
+  onChangeTool: (tool: EditTool) => void;
+  onSeek: (time: number) => void;
+  onAutoDetectPhases: () => void;
+  onAddSongPhase: (kind: SongPhaseKind, atPos?: number) => void;
+  onMoveSongPhase: (phaseId: string, newPos: number, commitHistory: boolean) => void;
+  onAddVideoFx: (preset: VideoFxPresetId, beatsLength: number, atPos?: number) => void;
+  onAddAudioEdit: (kind: AudioEditKind, beatsLength: number, atPos?: number) => void;
+  onSplitAtPlayhead: () => void;
+  onSplitVideoAt: (clipId: string, splitPos: number) => void;
+  onSplitAudioAt: (editId: string, splitPos: number) => void;
+  onMoveResizeVideo: (
+    clipId: string,
+    patch: Partial<VideoEditClip>,
+    commitHistory: boolean
+  ) => void;
+  onReplaceVideoClips: (nextClips: VideoEditClip[], commitHistory: boolean) => void;
+  onMoveResizeVideoFx: (
+    fxId: string,
+    patch: Partial<VideoFxActionClip>,
+    commitHistory: boolean
+  ) => void;
+  onMoveResizeAudio: (
+    editId: string,
+    patch: Partial<AudioEditClip>,
+    commitHistory: boolean
+  ) => void;
+  onCopyClip: (target?: SelectionTarget) => void;
+  onCutClip: (target?: SelectionTarget, forceRipple?: boolean) => void;
+  onPasteClip: (opts?: { atPos?: number; targetLayer?: number }) => void;
+  onDuplicateClip: (target?: SelectionTarget) => void;
+  onDeleteTarget: (target: NonNullable<SelectionTarget>, forceRipple?: boolean) => void;
+  onAutoAlignVideoClip: (clipId: string) => void;
+  onResetVideoSpeed: (clipId: string) => void;
+  onDropBinItemAt: (binId: string, pos: number, layer: number) => void;
+}
+
+type TimelineContextMenuTarget =
+  | { kind: 'video'; clip: VideoEditClip }
+  | { kind: 'vfx'; clip: VideoFxActionClip }
+  | { kind: 'audio'; clip: AudioEditClip }
+  | { kind: 'phase'; clip: SongPhaseMarker }
+  | { kind: 'lane-video'; layerIndex: number }
+  | { kind: 'lane-vfx' }
+  | { kind: 'lane-audio' }
+  | { kind: 'lane-phase' }
+  | { kind: 'lane-wave' };
+
+interface TimelineContextMenuState {
+  x: number;
+  y: number;
+  clickTime: number;
+  target: TimelineContextMenuTarget;
+}
+
+function describeClipboardItem(item: TimelineClipboardItem | null): string {
+  if (!item) return '';
+  if (item.kind === 'video') {
+    const name = item.clip.source.split(/[\\/]/).pop() ?? 'Video Clip';
+    return name.length > 22 ? `${name.slice(0, 20)}…` : name;
+  }
+  if (item.kind === 'vfx') return `${item.clip.label} FX`;
+  if (item.kind === 'audio') return `<${item.clip.kind}> Edit`;
+  return `"${item.clip.name}" Phase`;
+}
+
+type DragOp =
+  | {
+      kind: 'scrub';
+    }
+  | {
+      kind:
+        | 'video-move'
+        | 'video-trim-left'
+        | 'video-trim-right'
+        | 'video-stretch-left'
+        | 'video-stretch-right'
+        | 'video-slip'
+        | 'video-ripple-move'
+        | 'video-ripple-trim-left'
+        | 'video-ripple-trim-right';
+      clipId: string;
+      startX: number;
+      startY: number;
+      orig: VideoEditClip;
+      origClips?: VideoEditClip[];
+    }
+  | {
+      kind: 'vfx-move' | 'vfx-trim-left' | 'vfx-trim-right';
+      fxId: string;
+      startX: number;
+      orig: VideoFxActionClip;
+    }
+  | {
+      kind: 'audio-move' | 'audio-trim-left' | 'audio-trim-right';
+      editId: string;
+      startX: number;
+      orig: AudioEditClip;
+    }
+  | {
+      kind: 'phase-move';
+      phaseId: string;
+      startX: number;
+      orig: SongPhaseMarker;
+    };
+
+const VIDEO_LANE_HEIGHT = 64;
+
+export const Timeline: React.FC<TimelineProps> = ({
+  theme = 'dark',
+  duration,
+  currentTime,
+  beatDuration,
+  phase,
+  snapDivision,
+  tool,
+  cues,
+  onDeleteCue,
+  baseWaveform,
+  waveformStore,
+  stemsMap,
+  baseSourcePath,
+  baseStemMode,
+  resolveClipWaveformPath,
+  cacheSummary,
+  useCachedProxies,
+  videoLayers,
+  videoClips,
+  videoFxClips,
+  songPhases,
+  lyrics,
+  onMuteLyricSpan,
+  clearHotCuesForPhases,
+  onToggleClearHotCuesForPhases,
+  audioEdits,
+  selection,
+  clipboard,
+  baseAudioMuted,
+  baseAudioSolo,
+  showWaveformOverlay,
+  onToggleWaveformOverlay,
+  onToggleBaseAudioMute,
+  onToggleBaseAudioSolo,
+  onChangeBaseStemMode,
+  onChangeLayerStemMode,
+  onAddVideoLayer,
+  onToggleLayerVisible,
+  onToggleLayerAudioMute,
+  onToggleLayerAudioSolo,
+  onSelect,
+  onChangeTool,
+  onSeek,
+  onAutoDetectPhases,
+  onAddSongPhase,
+  onMoveSongPhase,
+  onAddVideoFx,
+  onAddAudioEdit,
+  onSplitAtPlayhead,
+  onSplitVideoAt,
+  onSplitAudioAt,
+  onMoveResizeVideo,
+  onReplaceVideoClips,
+  onMoveResizeVideoFx,
+  onMoveResizeAudio,
+  onCopyClip,
+  onCutClip,
+  onPasteClip,
+  onDuplicateClip,
+  onDeleteTarget,
+  onAutoAlignVideoClip,
+  onResetVideoSpeed,
+  onDropBinItemAt,
+}) => {
+  const [pxPerSec, setPxPerSec] = useState(32);
+  const [newEditBeats, setNewEditBeats] = useState(4);
+  const [quickPhaseKind, setQuickPhaseKind] = useState<SongPhaseKind>('chorus');
+  const [contextMenu, setContextMenu] = useState<TimelineContextMenuState | null>(null);
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const rulerCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const waveCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const dragRef = useRef<DragOp | null>(null);
+  const currentTimeRef = useRef<number>(currentTime);
+  currentTimeRef.current = currentTime;
+  const pendingZoomScrollRef = useRef<number | null>(null);
+  const [viewport, setViewport] = useState<{ scrollLeft: number; width: number }>({
+    scrollLeft: 0,
+    width: 1400,
+  });
+
+  const safeDuration = Math.max(duration, 60);
+  const contentWidth = Math.max(900, Math.ceil((safeDuration + 8) * pxPerSec));
+
+  // Track visible horizontal scroll window so canvases never exceed Chromium's GPU texture size limit
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    let rafId: number | null = null;
+    const syncViewport = () => {
+      rafId = null;
+      const sl = scroller.scrollLeft;
+      const w = scroller.clientWidth || 1400;
+      setViewport((prev) =>
+        Math.abs(prev.scrollLeft - sl) < 1 && Math.abs(prev.width - w) < 1
+          ? prev
+          : { scrollLeft: sl, width: w }
+      );
+    };
+    const onScroll = () => {
+      if (rafId === null) {
+        rafId = requestAnimationFrame(syncViewport);
+      }
+    };
+    syncViewport();
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    const ro = new ResizeObserver(syncViewport);
+    ro.observe(scroller);
+    return () => {
+      scroller.removeEventListener('scroll', onScroll);
+      ro.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, []);
+
+  const overscan = 240;
+  const viewStartX = Math.max(0, Math.floor(viewport.scrollLeft - overscan));
+  const viewEndX = Math.min(
+    contentWidth,
+    Math.ceil(viewport.scrollLeft + Math.max(600, viewport.width) + overscan)
+  );
+  const viewW = Math.max(1, Math.min(4096, viewEndX - viewStartX));
+
+  // Clamp context menu within the viewport so it never clips off the bottom/right edges
+  useLayoutEffect(() => {
+    if (!contextMenu) return;
+    const margin = 8;
+    const rect = contextMenuRef.current?.getBoundingClientRect();
+    const menuW = rect?.width ?? 230;
+    const menuH = rect?.height ?? 260;
+    const maxX = Math.max(margin, window.innerWidth - menuW - margin);
+    const maxY = Math.max(margin, window.innerHeight - menuH - margin);
+    setMenuPos({
+      left: clamp(contextMenu.x, margin, maxX),
+      top: clamp(contextMenu.y, margin, maxY),
+    });
+  }, [contextMenu]);
+
+  // Dismiss context menu on outside click, Escape, scroll, blur, or resize
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onMouseDown = (e: MouseEvent) => {
+      if (contextMenuRef.current?.contains(e.target as Node)) return;
+      close();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        close();
+      }
+    };
+    const scroller = scrollRef.current;
+    window.addEventListener('mousedown', onMouseDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('resize', close);
+    window.addEventListener('blur', close);
+    scroller?.addEventListener('scroll', close, { passive: true });
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('blur', close);
+      scroller?.removeEventListener('scroll', close);
+    };
+  }, [contextMenu]);
+
+  const openContextMenu = useCallback(
+    (e: React.MouseEvent, target: TimelineContextMenuTarget) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const scroller = scrollRef.current;
+      const clickTime = scroller
+        ? clamp((e.clientX - scroller.getBoundingClientRect().left + scroller.scrollLeft) / pxPerSec, 0, safeDuration)
+        : currentTimeRef.current;
+      setMenuPos({ left: e.clientX, top: e.clientY });
+      setContextMenu({
+        x: e.clientX,
+        y: e.clientY,
+        clickTime,
+        target,
+      });
+    },
+    [pxPerSec, safeDuration]
+  );
+
+  const runMenuAction = useCallback((fn: () => void) => {
+    setContextMenu(null);
+    fn();
+  }, []);
+
+  // Display video layers top-to-bottom (highest layer index on top: V3, V2, V1)
+  const displayLayers = useMemo(
+    () => [...videoLayers].sort((a, b) => b.index - a.index),
+    [videoLayers]
+  );
+
+  const selectedVideoClip = useMemo(
+    () =>
+      selection?.kind === 'video'
+        ? videoClips.find((c) => c.id === selection.id) ?? null
+        : null,
+    [selection, videoClips]
+  );
+
+  // Collect magnetic snap edges from all clips
+  const snapEdges = useMemo(() => {
+    const edges = new Set<number>([0, currentTime]);
+    for (const v of videoClips) {
+      edges.add(v.pos);
+      edges.add(v.pos + v.length);
+    }
+    for (const a of audioEdits) {
+      edges.add(a.pos);
+      edges.add(a.pos + a.length);
+    }
+    for (const c of cues) {
+      if (c.type === 'cue' || c.type === 'remix') edges.add(c.pos);
+    }
+    for (const p of songPhases) {
+      edges.add(p.pos);
+    }
+    return Array.from(edges);
+  }, [videoClips, audioEdits, cues, songPhases, currentTime]);
+
+  const timeFromClientX = (clientX: number): number => {
+    const scroller = scrollRef.current;
+    if (!scroller) return 0;
+    const rect = scroller.getBoundingClientRect();
+    const x = clientX - rect.left + scroller.scrollLeft;
+    return clamp(x / pxPerSec, 0, safeDuration);
+  };
+
+  // Draw Time Ruler + Beatgrid (viewport-windowed so deep zoom never overflows GPU canvas limits)
+  useEffect(() => {
+    const canvas = rulerCanvasRef.current;
+    if (!canvas) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const height = 28;
+    const sliceW = Math.max(1, viewW);
+    const sliceEndX = viewStartX + sliceW;
+    canvas.width = Math.round(sliceW * dpr);
+    canvas.height = Math.round(height * dpr);
+    canvas.style.width = `${sliceW}px`;
+    canvas.style.height = `${height}px`;
+    canvas.style.transform = `translate3d(${viewStartX}px, 0, 0)`;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, -viewStartX * dpr, 0);
+    ctx.clearRect(viewStartX, 0, sliceW, height);
+
+    const isLight = theme === 'light';
+    ctx.fillStyle = isLight ? '#e8eef7' : '#111520';
+    ctx.fillRect(viewStartX, 0, sliceW, height);
+
+    const viewStartTime = Math.max(0, viewStartX / pxPerSec);
+    const viewEndTime = Math.min(safeDuration, sliceEndX / pxPerSec);
+
+    if (beatDuration > 0 && beatDuration * pxPerSec >= 6) {
+      const startBeat = Math.floor((viewStartTime - phase) / beatDuration);
+      const endBeat = Math.ceil((viewEndTime - phase) / beatDuration);
+      for (let b = startBeat; b <= endBeat; b++) {
+        const t = phase + b * beatDuration;
+        if (t < viewStartTime || t > viewEndTime) continue;
+        const x = t * pxPerSec;
+        const isBar = ((b % 4) + 4) % 4 === 0;
+        ctx.strokeStyle = isLight
+          ? isBar
+            ? 'rgba(2, 132, 199, 0.42)'
+            : 'rgba(100, 116, 139, 0.24)'
+          : isBar
+            ? 'rgba(56, 189, 248, 0.35)'
+            : 'rgba(148, 163, 184, 0.14)';
+        ctx.beginPath();
+        ctx.moveTo(x, isBar ? 13 : 20);
+        ctx.lineTo(x, height);
+        ctx.stroke();
+      }
+    }
+
+    const minLabelGap = 78;
+    const rawStep = minLabelGap / pxPerSec;
+    const niceSteps = [0.25, 0.5, 1, 2, 5, 10, 15, 30, 60];
+    const step = niceSteps.find((s) => s >= rawStep) ?? 60;
+
+    ctx.font = '10px "Cascadia Mono", Consolas, monospace';
+    ctx.fillStyle = isLight ? '#334155' : '#94a3b8';
+    ctx.strokeStyle = isLight ? 'rgba(71, 85, 105, 0.4)' : 'rgba(148, 163, 184, 0.35)';
+    const firstTick = Math.max(0, Math.floor(viewStartTime / step) * step);
+    for (let t = firstTick; t <= viewEndTime + step; t += step) {
+      if (t > safeDuration) break;
+      const x = Math.round(t * pxPerSec) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, 11);
+      ctx.stroke();
+      const mins = Math.floor(t / 60);
+      const secs = Math.floor(t % 60);
+      const ms = Math.round((t - Math.floor(t)) * 10);
+      const label =
+        step < 1
+          ? `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${ms}`
+          : `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+      ctx.fillText(label, x + 4, 10);
+    }
+
+    for (const cue of cues) {
+      if (cue.type !== 'cue' && cue.type !== 'remix') continue;
+      const x = cue.pos * pxPerSec;
+      if (x < viewStartX - 8 || x > sliceEndX + 8) continue;
+      ctx.fillStyle = resolveVdjCueColor(cue);
+      ctx.beginPath();
+      ctx.moveTo(x, height - 1);
+      ctx.lineTo(x - 4, height - 8);
+      ctx.lineTo(x + 4, height - 8);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // DaVinci-style 3px Render Cache Status Bar along bottom edge of ruler
+    if (useCachedProxies && cacheSummary && videoClips.length > 0) {
+      for (const clip of videoClips) {
+        const x0 = clip.pos * pxPerSec;
+        const x1 = x0 + Math.max(2, clip.length * pxPerSec);
+        if (x1 < viewStartX || x0 > sliceEndX) continue;
+        const drawX0 = Math.max(viewStartX, x0);
+        const drawX1 = Math.min(sliceEndX, x1);
+        const entry = cacheSummary.entries[clip.source];
+        if (entry?.status === 'ready') {
+          ctx.fillStyle = '#10b981'; // Emerald = Fast-Seek Proxy Cached!
+        } else if (entry?.status === 'caching' || entry?.status === 'queued') {
+          ctx.fillStyle = '#38bdf8'; // Cyan = Caching in background
+        } else {
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.55)'; // Amber = Raw uncached
+        }
+        ctx.fillRect(drawX0, height - 3, Math.max(1, drawX1 - drawX0), 3);
+      }
+    }
+  }, [
+    contentWidth,
+    viewStartX,
+    viewW,
+    pxPerSec,
+    safeDuration,
+    beatDuration,
+    phase,
+    cues,
+    useCachedProxies,
+    cacheSummary,
+    videoClips,
+    theme,
+  ]);
+
+  // Draw High-DPI Base Audio Waveform + Optional Selected Video Clip Waveform Overlay (viewport-windowed!)
+  useEffect(() => {
+    const canvas = waveCanvasRef.current;
+    if (!canvas) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const height = 74;
+    const sliceW = Math.max(1, viewW);
+    const sliceEndX = viewStartX + sliceW;
+    canvas.width = Math.round(sliceW * dpr);
+    canvas.height = Math.round(height * dpr);
+    canvas.style.width = `${sliceW}px`;
+    canvas.style.height = `${height}px`;
+    canvas.style.transform = `translate3d(${viewStartX}px, 0, 0)`;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, -viewStartX * dpr, 0);
+    ctx.clearRect(viewStartX, 0, sliceW, height);
+
+    const isLight = theme === 'light';
+    ctx.fillStyle = isLight ? '#f1f5fb' : '#0d121c';
+    ctx.fillRect(viewStartX, 0, sliceW, height);
+
+    const viewStartTime = Math.max(0, viewStartX / pxPerSec);
+    const viewEndTime = Math.min(safeDuration, sliceEndX / pxPerSec);
+
+    // Beatgrid vertical lines
+    if (beatDuration > 0 && beatDuration * pxPerSec >= 8) {
+      const startBeat = Math.floor((viewStartTime - phase) / beatDuration);
+      const endBeat = Math.ceil((viewEndTime - phase) / beatDuration);
+      for (let b = startBeat; b <= endBeat; b++) {
+        const t = phase + b * beatDuration;
+        if (t < viewStartTime || t > viewEndTime) continue;
+        const x = t * pxPerSec;
+        const isBar = ((b % 4) + 4) % 4 === 0;
+        ctx.strokeStyle = isLight
+          ? isBar
+            ? 'rgba(2, 132, 199, 0.22)'
+            : 'rgba(100, 116, 139, 0.12)'
+          : isBar
+            ? 'rgba(56, 189, 248, 0.17)'
+            : 'rgba(148, 163, 184, 0.06)';
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, height);
+        ctx.stroke();
+      }
+    }
+
+    const midY = height / 2;
+    ctx.strokeStyle = isLight ? 'rgba(2, 132, 199, 0.28)' : 'rgba(56, 189, 248, 0.2)';
+    ctx.beginPath();
+    ctx.moveTo(viewStartX, midY);
+    ctx.lineTo(sliceEndX, midY);
+    ctx.stroke();
+
+    // Base Remix Audio Waveform (Electric Blue / Cyan) — draw ONLY visible X pixels
+    if (baseWaveform && baseWaveform.peaks.length > 0) {
+      const peaks = baseWaveform.peaks;
+      const pps = baseWaveform.peaksPerSec;
+      const maxX = Math.min(sliceEndX, Math.ceil((peaks.length / pps) * pxPerSec));
+
+      ctx.fillStyle = isLight
+        ? showWaveformOverlay && selectedVideoClip
+          ? 'rgba(2, 132, 199, 0.65)'
+          : '#0284c7'
+        : showWaveformOverlay && selectedVideoClip
+          ? 'rgba(56, 189, 248, 0.68)'
+          : '#38bdf8';
+
+      for (let x = viewStartX; x < maxX; x++) {
+        const t = x / pxPerSec;
+        const idx = Math.floor(t * pps);
+        if (idx < 0 || idx >= peaks.length) continue;
+        const amp = peaks[idx];
+        const barH = Math.max(1, amp * (height - 10));
+        ctx.fillRect(x, midY - barH / 2, 1, barH);
+      }
+    }
+
+    // Selected Video Clip Audio Waveform Overlay (High-Contrast Magenta) for exact visual alignment!
+    if (showWaveformOverlay && selectedVideoClip) {
+      const clipWaveKey = resolveClipWaveformPath
+        ? resolveClipWaveformPath(selectedVideoClip.source, selectedVideoClip.layer ?? 0)
+        : selectedVideoClip.source;
+      const clipWave = waveformStore[clipWaveKey] ?? waveformStore[selectedVideoClip.source];
+      if (clipWave && clipWave.peaks.length > 0) {
+        const clipStartX = Math.max(0, Math.floor(selectedVideoClip.pos * pxPerSec));
+        const clipEndX = Math.min(
+          contentWidth,
+          Math.ceil((selectedVideoClip.pos + selectedVideoClip.length) * pxPerSec)
+        );
+        const startX = Math.max(viewStartX, clipStartX);
+        const endX = Math.min(sliceEndX, clipEndX);
+        if (endX > startX) {
+          const rate = getClipPlaybackRate(selectedVideoClip);
+          const pps = clipWave.peaksPerSec;
+
+          // Subtle highlight band showing comparison range
+          ctx.fillStyle = isLight ? 'rgba(249, 115, 22, 0.12)' : 'rgba(244, 114, 182, 0.08)';
+          ctx.fillRect(startX, 0, Math.max(1, endX - startX), height);
+
+          ctx.fillStyle = isLight ? 'rgba(234, 88, 12, 0.82)' : 'rgba(244, 114, 182, 0.78)';
+          for (let x = startX; x < endX; x++) {
+            const t = x / pxPerSec;
+            const srcT = selectedVideoClip.sourcepos + (t - selectedVideoClip.pos) * rate;
+            const idx = Math.floor(srcT * pps);
+            if (idx < 0 || idx >= clipWave.peaks.length) continue;
+            const amp = clipWave.peaks[idx];
+            const barH = Math.max(1, amp * (height - 10));
+            // Draw slightly offset top-half/full ghost so both cyan & magenta transients pop out!
+            ctx.fillRect(x, midY - barH / 2, 1, barH);
+          }
+
+          // Border markers for selected clip span
+          ctx.strokeStyle = 'rgba(244, 114, 182, 0.8)';
+          ctx.beginPath();
+          if (clipStartX >= viewStartX && clipStartX <= sliceEndX) {
+            ctx.moveTo(clipStartX + 0.5, 0);
+            ctx.lineTo(clipStartX + 0.5, height);
+          }
+          if (clipEndX >= viewStartX && clipEndX <= sliceEndX) {
+            ctx.moveTo(clipEndX - 0.5, 0);
+            ctx.lineTo(clipEndX - 0.5, height);
+          }
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Track Cleaner Edit Overlays on waveform
+    for (const edit of audioEdits) {
+      const x0 = edit.pos * pxPerSec;
+      const x1 = x0 + edit.length * pxPerSec;
+      if (x1 < viewStartX || x0 > sliceEndX) continue;
+      const drawX0 = Math.max(viewStartX, x0);
+      const drawW = Math.max(1, Math.min(sliceEndX, x1) - drawX0);
+      if (edit.kind === 'cut') {
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.22)';
+        ctx.fillRect(drawX0, 0, drawW, height);
+      } else if (edit.kind === 'mutevocal') {
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.18)';
+        ctx.fillRect(drawX0, 0, drawW, height);
+      } else if (edit.kind === 'reverse') {
+        ctx.fillStyle = 'rgba(168, 85, 247, 0.18)';
+        ctx.fillRect(drawX0, 0, drawW, height);
+      } else if (edit.kind === 'loop') {
+        ctx.fillStyle = 'rgba(16, 185, 129, 0.16)';
+        ctx.fillRect(drawX0, 0, drawW, height);
+      }
+    }
+  }, [
+    contentWidth,
+    viewStartX,
+    viewW,
+    pxPerSec,
+    safeDuration,
+    beatDuration,
+    phase,
+    baseWaveform,
+    waveformStore,
+    resolveClipWaveformPath,
+    showWaveformOverlay,
+    selectedVideoClip,
+    audioEdits,
+    theme,
+  ]);
+
+  // Global mouse move / up for dragging, trimming, vertical layer moves, and Slip sourcepos!
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      const op = dragRef.current;
+      if (!op) return;
+
+      if (op.kind === 'scrub') {
+        onSeek(timeFromClientX(e.clientX));
+        return;
+      }
+
+      const dxSec = (e.clientX - op.startX) / pxPerSec;
+      const disableSnap = e.altKey;
+      const snap = (t: number, excludeEdges?: number[]) =>
+        disableSnap
+          ? clamp(t, 0, safeDuration)
+          : snapTime(t, {
+              snapDivision,
+              beatDuration,
+              phase,
+              snapEdges: excludeEdges
+                ? snapEdges.filter((edge) => !excludeEdges.includes(edge))
+                : snapEdges,
+              edgeThresholdSec: 10 / pxPerSec,
+              maxDuration: safeDuration,
+            });
+
+      if (op.kind === 'video-slip') {
+        // Dragging right shifts the clip's audio waveform RIGHT on the timeline
+        // which means starting EARLIER in the source video (sourcepos decreases)!
+        const rate = getClipPlaybackRate(op.orig);
+        const nextSourcePos = Math.max(0, op.orig.sourcepos - dxSec * rate);
+        onMoveResizeVideo(op.clipId, { sourcepos: nextSourcePos }, false);
+      } else if (op.kind === 'video-move') {
+        const rawPos = Math.max(0, op.orig.pos + dxSec);
+        const snappedPos = snap(rawPos, [op.orig.pos, op.orig.pos + op.orig.length]);
+
+        // Vertical drag between video layers (remember displayLayers is reversed: up = higher layer)
+        const dy = e.clientY - op.startY;
+        const layerDelta = Math.round(-dy / VIDEO_LANE_HEIGHT);
+        const maxLayer = Math.max(0, videoLayers.length - 1);
+        const nextLayer = clamp((op.orig.layer ?? 0) + layerDelta, 0, maxLayer);
+
+        onMoveResizeVideo(
+          op.clipId,
+          { pos: snappedPos, layer: nextLayer },
+          false
+        );
+      } else if (op.kind === 'video-stretch-right') {
+        // Rate Stretch from right edge: keep sourcepos & sourcelen FIXED, stretch timeline length!
+        const rawEnd = Math.max(op.orig.pos + 0.1, op.orig.pos + op.orig.length + dxSec);
+        const snappedEnd = Math.max(
+          op.orig.pos + 0.1,
+          snap(rawEnd, [op.orig.pos + op.orig.length])
+        );
+        const newLen = snappedEnd - op.orig.pos;
+        const fixedSrcLen = op.orig.sourcelen ?? op.orig.length;
+        onMoveResizeVideo(
+          op.clipId,
+          {
+            length: newLen,
+            sourcelen: fixedSrcLen,
+            mode: 'stretch',
+          },
+          false
+        );
+      } else if (op.kind === 'video-stretch-left') {
+        // Rate Stretch from left edge: keep right edge & sourcelen FIXED, stretch from left!
+        const origEnd = op.orig.pos + op.orig.length;
+        const rawPos = clamp(op.orig.pos + dxSec, 0, origEnd - 0.1);
+        const snappedPos = Math.min(origEnd - 0.1, snap(rawPos, [op.orig.pos]));
+        const newLen = origEnd - snappedPos;
+        const fixedSrcLen = op.orig.sourcelen ?? op.orig.length;
+        onMoveResizeVideo(
+          op.clipId,
+          {
+            pos: snappedPos,
+            length: newLen,
+            sourcelen: fixedSrcLen,
+            mode: 'stretch',
+          },
+          false
+        );
+      } else if (op.kind === 'video-ripple-move') {
+        const rawPos = Math.max(0, op.orig.pos + dxSec);
+        const snappedPos = snap(rawPos, [op.orig.pos, op.orig.pos + op.orig.length]);
+        const deltaPos = snappedPos - op.orig.pos;
+        onReplaceVideoClips(
+          applyRippleMove(op.origClips ?? videoClips, op.clipId, deltaPos),
+          false
+        );
+      } else if (op.kind === 'video-ripple-trim-right') {
+        const rawEnd = Math.max(op.orig.pos + 0.1, op.orig.pos + op.orig.length + dxSec);
+        const snappedEnd = Math.max(
+          op.orig.pos + 0.1,
+          snap(rawEnd, [op.orig.pos + op.orig.length])
+        );
+        const newLen = snappedEnd - op.orig.pos;
+        onReplaceVideoClips(
+          applyRippleTrimRight(op.origClips ?? videoClips, op.clipId, newLen),
+          false
+        );
+      } else if (op.kind === 'video-ripple-trim-left') {
+        const rawDelta = dxSec;
+        const rawPos = op.orig.pos + rawDelta;
+        const snappedPos = snap(rawPos, [op.orig.pos]);
+        const trimDelta = snappedPos - op.orig.pos;
+        onReplaceVideoClips(
+          applyRippleTrimLeft(op.origClips ?? videoClips, op.clipId, trimDelta),
+          false
+        );
+      } else if (op.kind === 'video-trim-right') {
+        // Trim from right edge: preserve current playback speed!
+        const rawEnd = Math.max(op.orig.pos + 0.1, op.orig.pos + op.orig.length + dxSec);
+        const snappedEnd = Math.max(
+          op.orig.pos + 0.1,
+          snap(rawEnd, [op.orig.pos + op.orig.length])
+        );
+        const newLen = snappedEnd - op.orig.pos;
+        if (op.orig.mode === 'stretch' && op.orig.sourcelen) {
+          const rate = op.orig.sourcelen / op.orig.length;
+          onMoveResizeVideo(
+            op.clipId,
+            {
+              length: newLen,
+              sourcelen: Math.max(0.05, newLen * rate),
+            },
+            false
+          );
+        } else {
+          onMoveResizeVideo(op.clipId, { length: newLen }, false);
+        }
+      } else if (op.kind === 'video-trim-left') {
+        const origEnd = op.orig.pos + op.orig.length;
+        const rawPos = clamp(op.orig.pos + dxSec, 0, origEnd - 0.1);
+        const snappedPos = Math.min(origEnd - 0.1, snap(rawPos, [op.orig.pos]));
+        const delta = snappedPos - op.orig.pos;
+        const newLen = origEnd - snappedPos;
+        if (op.orig.mode === 'stretch' && op.orig.sourcelen) {
+          const rate = op.orig.sourcelen / op.orig.length;
+          onMoveResizeVideo(
+            op.clipId,
+            {
+              pos: snappedPos,
+              length: newLen,
+              sourcepos: Math.max(0, op.orig.sourcepos + delta * rate),
+              sourcelen: Math.max(0.05, op.orig.sourcelen - delta * rate),
+            },
+            false
+          );
+        } else {
+          onMoveResizeVideo(
+            op.clipId,
+            {
+              pos: snappedPos,
+              length: newLen,
+              sourcepos: Math.max(0, op.orig.sourcepos + delta),
+            },
+            false
+          );
+        }
+      } else if (op.kind === 'vfx-move') {
+        const rawPos = Math.max(0, op.orig.pos + dxSec);
+        const snappedPos = snap(rawPos, [op.orig.pos, op.orig.pos + op.orig.length]);
+        onMoveResizeVideoFx(op.fxId, { pos: snappedPos }, false);
+      } else if (op.kind === 'vfx-trim-right') {
+        const rawEnd = Math.max(op.orig.pos + 0.05, op.orig.pos + op.orig.length + dxSec);
+        const snappedEnd = Math.max(
+          op.orig.pos + 0.05,
+          snap(rawEnd, [op.orig.pos + op.orig.length])
+        );
+        onMoveResizeVideoFx(op.fxId, { length: snappedEnd - op.orig.pos }, false);
+      } else if (op.kind === 'vfx-trim-left') {
+        const origEnd = op.orig.pos + op.orig.length;
+        const rawPos = clamp(op.orig.pos + dxSec, 0, origEnd - 0.05);
+        const snappedPos = Math.min(origEnd - 0.05, snap(rawPos, [op.orig.pos]));
+        onMoveResizeVideoFx(
+          op.fxId,
+          { pos: snappedPos, length: origEnd - snappedPos },
+          false
+        );
+      } else if (op.kind === 'audio-move') {
+        const rawPos = Math.max(0, op.orig.pos + dxSec);
+        const snappedPos = snap(rawPos, [op.orig.pos, op.orig.pos + op.orig.length]);
+        onMoveResizeAudio(op.editId, { pos: snappedPos }, false);
+      } else if (op.kind === 'audio-trim-right') {
+        const rawEnd = Math.max(op.orig.pos + 0.05, op.orig.pos + op.orig.length + dxSec);
+        const snappedEnd = Math.max(
+          op.orig.pos + 0.05,
+          snap(rawEnd, [op.orig.pos + op.orig.length])
+        );
+        onMoveResizeAudio(op.editId, { length: snappedEnd - op.orig.pos }, false);
+      } else if (op.kind === 'audio-trim-left') {
+        const origEnd = op.orig.pos + op.orig.length;
+        const rawPos = clamp(op.orig.pos + dxSec, 0, origEnd - 0.05);
+        const snappedPos = Math.min(origEnd - 0.05, snap(rawPos, [op.orig.pos]));
+        onMoveResizeAudio(
+          op.editId,
+          { pos: snappedPos, length: origEnd - snappedPos },
+          false
+        );
+      } else if (op.kind === 'phase-move') {
+        const rawPos = clamp(op.orig.pos + dxSec, 0, safeDuration);
+        const snappedPos = snap(rawPos, [op.orig.pos]);
+        onMoveSongPhase(op.phaseId, snappedPos, false);
+      }
+    };
+
+    const onUp = () => {
+      const op = dragRef.current;
+      if (!op) return;
+      dragRef.current = null;
+      if (
+        op.kind === 'video-ripple-move' ||
+        op.kind === 'video-ripple-trim-left' ||
+        op.kind === 'video-ripple-trim-right'
+      ) {
+        onReplaceVideoClips(videoClips, true);
+      } else if (
+        op.kind === 'video-move' ||
+        op.kind === 'video-trim-left' ||
+        op.kind === 'video-trim-right' ||
+        op.kind === 'video-stretch-left' ||
+        op.kind === 'video-stretch-right' ||
+        op.kind === 'video-slip'
+      ) {
+        onMoveResizeVideo(op.clipId, {}, true);
+      } else if (
+        op.kind === 'vfx-move' ||
+        op.kind === 'vfx-trim-left' ||
+        op.kind === 'vfx-trim-right'
+      ) {
+        onMoveResizeVideoFx(op.fxId, {}, true);
+      } else if (
+        op.kind === 'audio-move' ||
+        op.kind === 'audio-trim-left' ||
+        op.kind === 'audio-trim-right'
+      ) {
+        onMoveResizeAudio(op.editId, {}, true);
+      } else if (op.kind === 'phase-move') {
+        onMoveSongPhase(op.phaseId, op.orig.pos, true);
+      }
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [
+    pxPerSec,
+    safeDuration,
+    snapDivision,
+    beatDuration,
+    phase,
+    snapEdges,
+    videoLayers.length,
+    onSeek,
+    onMoveResizeVideo,
+    onReplaceVideoClips,
+    onMoveResizeVideoFx,
+    onMoveResizeAudio,
+    onMoveSongPhase,
+    videoClips,
+  ]);
+
+  // Apply playhead-anchored scrollLeft synchronously right after DOM width updates (zero flicker!)
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    if (pendingZoomScrollRef.current !== null) {
+      const maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+      scroller.scrollLeft = clamp(pendingZoomScrollRef.current, 0, maxScroll);
+      pendingZoomScrollRef.current = null;
+    }
+    setViewport({
+      scrollLeft: scroller.scrollLeft,
+      width: scroller.clientWidth || 1400,
+    });
+  }, [pxPerSec]);
+
+  // Anchor all timeline zooming (Ctrl+Wheel, +/- buttons, zoom slider, =/- keys) onto the playhead
+  const zoomAroundPlayhead = useCallback((computeNext: (prev: number) => number) => {
+    setPxPerSec((prev) => {
+      const next = clamp(computeNext(prev), 4, 320);
+      if (Math.abs(next - prev) < 1e-4) return prev;
+      const scroller = scrollRef.current;
+      if (scroller) {
+        const playheadTime = currentTimeRef.current;
+        const playheadScreenX = playheadTime * prev - scroller.scrollLeft;
+        // Keep playhead pinned at its current screen X if visible; otherwise center it in view
+        const margin = 24;
+        const anchorX =
+          playheadScreenX >= margin && playheadScreenX <= scroller.clientWidth - margin
+            ? playheadScreenX
+            : scroller.clientWidth * 0.5;
+        pendingZoomScrollRef.current = Math.max(0, playheadTime * next - anchorX);
+      }
+      return next;
+    });
+  }, []);
+
+  // Playhead-anchored Ctrl+Wheel zoom (non-passive so preventDefault works cleanly without console warnings)
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const onNativeWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.22 : 0.82;
+        zoomAroundPlayhead((prev) => prev * factor);
+      }
+    };
+    scroller.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => scroller.removeEventListener('wheel', onNativeWheel);
+  }, [zoomAroundPlayhead]);
+
+  // Keyboard shortcuts: '=' / '+' Zoom In on playhead, '-' Zoom Out on playhead
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === '=' || e.key === '+') {
+        e.preventDefault();
+        zoomAroundPlayhead((z) => z * 1.28);
+      } else if (e.key === '-' || e.key === '_') {
+        e.preventDefault();
+        zoomAroundPlayhead((z) => z * 0.78);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [zoomAroundPlayhead]);
+
+  const fitTimelineToView = () => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const avail = Math.max(400, scroller.clientWidth - 40);
+    pendingZoomScrollRef.current = 0;
+    setPxPerSec(clamp(avail / safeDuration, 4, 160));
+  };
+
+  const playheadX = currentTime * pxPerSec;
+
+  return (
+    <section className="panel timeline-panel">
+      {/* Timeline Action Toolbar */}
+      <div className="timeline-toolbar">
+        <div className="btn-group">
+          <button
+            className={`btn btn-xs ${tool === 'select' ? 'btn-primary' : 'btn-ghost'}`}
+            onClick={() => onChangeTool('select')}
+            title="Select / Move / Trim Tool (V)"
+          >
+            <MousePointer2 size={13} />
+            <span>Select</span>
+          </button>
+          <button
+            className={`btn btn-xs ${tool === 'ripple' ? 'btn-ripple-active' : 'btn-ghost'}`}
+            onClick={() => onChangeTool('ripple')}
+            title="Ripple Edit Tool (B) — trim, move, duplicate, or delete (Del / Shift+Del) a video clip and automatically shift all downstream clips on that layer!"
+          >
+            <ArrowLeftRight size={13} />
+            <span>Ripple</span>
+          </button>
+          <button
+            className={`btn btn-xs ${tool === 'slip' ? 'btn-primary' : 'btn-ghost'}`}
+            onClick={() => onChangeTool('slip')}
+            title="Slip Audio/Video Sync Tool (Y) — or Shift+Drag any video clip to slide its waveform in place!"
+          >
+            <MoveHorizontal size={13} />
+            <span>Slip</span>
+          </button>
+          <button
+            className={`btn btn-xs ${tool === 'stretch' ? 'btn-stretch-active' : 'btn-ghost'}`}
+            onClick={() => onChangeTool('stretch')}
+            title="Rate Stretch Tool (R) — drag any video clip's left/right edge (or Ctrl+Drag edge) to timestretch its footage & waveform live!"
+          >
+            <Gauge size={13} />
+            <span>Stretch</span>
+          </button>
+          <button
+            className={`btn btn-xs ${tool === 'razor' ? 'btn-primary' : 'btn-ghost'}`}
+            onClick={() => onChangeTool('razor')}
+            title="Razor Split Tool (C) — click any clip to slice it"
+          >
+            <Scissors size={13} />
+            <span>Razor</span>
+          </button>
+          <button
+            className="btn btn-xs btn-ghost"
+            onClick={onSplitAtPlayhead}
+            title="Split clip(s) at playhead (S)"
+          >
+            <SplitSquareHorizontal size={13} />
+            <span>Split</span>
+          </button>
+        </div>
+
+        <div className="header-divider" />
+
+        <div className="btn-group">
+          <button
+            className="btn btn-xs btn-ghost"
+            onClick={onAddVideoLayer}
+            title="Add another video layer (V3, V4...)"
+          >
+            <Layers size={12} />
+            <Plus size={11} />
+            <span>Layer</span>
+          </button>
+          <button
+            className={`btn btn-xs ${showWaveformOverlay ? 'btn-magenta-soft' : 'btn-ghost'}`}
+            onClick={onToggleWaveformOverlay}
+            title="Overlay the selected video clip's audio waveform directly on top of the Base Audio A1 waveform to visually align kicks & vocals!"
+          >
+            <Waves size={12} />
+            <span>Overlay Wave Sync</span>
+          </button>
+        </div>
+
+        <div className="header-divider" />
+
+        {/* Song Phases (VirtualDJ Remix POIs — Algoriddim djay-style Structure) */}
+        <div className="btn-group">
+          <button
+            className="btn btn-xs btn-phases-auto"
+            onClick={onAutoDetectPhases}
+            disabled={!baseWaveform || baseWaveform.peaks.length === 0}
+            title="Auto-detect Song Phases (Intro, Verse, Build, Chorus, Breakdown, Outro) onto beatgrid bars & export as VirtualDJ Remix POIs"
+          >
+            <Sparkles size={11} />
+            <span>Auto Phases</span>
+          </button>
+          <select
+            className="snap-select"
+            value={quickPhaseKind}
+            onChange={(e) => {
+              const kind = e.target.value as SongPhaseKind;
+              setQuickPhaseKind(kind);
+              onAddSongPhase(kind);
+            }}
+            title="Drop a Song Phase marker (VirtualDJ Remix POI) at playhead"
+          >
+            {SONG_PHASE_PRESETS.filter((p) => p.kind !== 'custom').map((p) => (
+              <option key={p.kind} value={p.kind}>
+                + {p.label}
+              </option>
+            ))}
+          </select>
+          <button
+            className={`btn btn-xs btn-phases-clear ${clearHotCuesForPhases ? 'active' : ''}`}
+            onClick={onToggleClearHotCuesForPhases}
+            title={
+              clearHotCuesForPhases
+                ? 'ON: Also clears Hot Cues (in addition to old Remix Points) before writing Song Phases. Click to keep Hot Cues.'
+                : 'Default: Clears only existing Remix Points while keeping all Hot Cues intact. Click if you also want to clear Hot Cues.'
+            }
+          >
+            <Eraser size={11} />
+            <span>{clearHotCuesForPhases ? 'Clear Hot Cues' : 'Keep Hot Cues'}</span>
+          </button>
+        </div>
+
+        <div className="header-divider" />
+
+        {/* Video FX Action POIs Quick-Add Dropdown */}
+        <div className="btn-group">
+          <span className="toolbar-caption" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <Wand2 size={11} /> VFX POI:
+          </span>
+          <select
+            className="snap-select"
+            value=""
+            onChange={(e) => {
+              const id = e.target.value as VideoFxPresetId;
+              if (!id) return;
+              onAddVideoFx(id, newEditBeats);
+            }}
+            title="Insert a Video FX ON → OFF Action POI span at the playhead"
+          >
+            <option value="" disabled>
+              + Add Video FX…
+            </option>
+            {VIDEO_FX_PRESETS.map((p) => (
+              <option key={p.id} value={p.id}>
+                + {p.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="header-divider" />
+
+        {/* Track Cleaner Quick-Add Toolbar */}
+        <div className="btn-group">
+          <span className="toolbar-caption">Cleaner:</span>
+          <button
+            className="btn btn-xs btn-cut"
+            onClick={() => onAddAudioEdit('cut', newEditBeats)}
+            title="Insert <cut> removal block at playhead"
+          >
+            <Scissors size={11} /> Cut
+          </button>
+          <button
+            className="btn btn-xs btn-mutevocal"
+            onClick={() => onAddAudioEdit('mutevocal', newEditBeats)}
+            title="Insert <mutevocal> stem vocal censor at playhead"
+          >
+            <VolumeX size={11} /> Mute Vox
+          </button>
+          <button
+            className="btn btn-xs btn-reverse"
+            onClick={() => onAddAudioEdit('reverse', newEditBeats)}
+            title="Insert <reverse> censor block at playhead"
+          >
+            <RotateCcw size={11} /> Rev
+          </button>
+          <button
+            className="btn btn-xs btn-loop"
+            onClick={() => onAddAudioEdit('loop', newEditBeats)}
+            title="Insert <loop> stretch/repeat block at playhead"
+          >
+            <Repeat size={11} /> Loop
+          </button>
+          <select
+            className="snap-select"
+            value={newEditBeats}
+            onChange={(e) => setNewEditBeats(Number(e.target.value))}
+            title="Default beat length for new Track Cleaner edits"
+          >
+            <option value={1}>1b</option>
+            <option value={2}>2b</option>
+            <option value={4}>4b</option>
+            <option value={8}>8b</option>
+            <option value={16}>16b</option>
+            <option value={32}>32b</option>
+          </select>
+        </div>
+
+        <div className="timeline-zoom">
+          <button
+            className="btn btn-icon-xs"
+            onClick={() => zoomAroundPlayhead((z) => z * 0.78)}
+            title="Zoom Out on Playhead (-)"
+          >
+            <ZoomOut size={13} />
+          </button>
+          <input
+            type="range"
+            min={4}
+            max={320}
+            step={1}
+            value={Math.round(pxPerSec)}
+            onChange={(e) => {
+              const targetZoom = Number(e.target.value);
+              zoomAroundPlayhead(() => targetZoom);
+            }}
+            className="zoom-slider"
+            title="Zoom on Playhead (Ctrl + Wheel, or + / - keys)"
+          />
+          <button
+            className="btn btn-icon-xs"
+            onClick={() => zoomAroundPlayhead((z) => z * 1.28)}
+            title="Zoom In on Playhead (+)"
+          >
+            <ZoomIn size={13} />
+          </button>
+          <button
+            className="btn btn-icon-xs"
+            onClick={fitTimelineToView}
+            title="Fit entire track in view"
+          >
+            <Maximize2 size={12} />
+          </button>
+        </div>
+      </div>
+
+      {/* Scrollable Vertical + Horizontal Track Area */}
+      <div className="timeline-body">
+        <div className="track-headers">
+          <div className="track-header-cell ruler-spacer">TIME / CUES</div>
+
+          <div className="track-header-cell track-h-phases">
+            <span className="track-badge badge-phases">PH</span>
+            <div className="track-header-meta">
+              <div className="track-name">Song Phases</div>
+              <div className="track-sub">
+                {songPhases.length} remix POIs
+                {clearHotCuesForPhases && songPhases.length > 0 ? ' • replaces cues' : ''}
+              </div>
+            </div>
+          </div>
+
+          <div className="track-header-cell track-h-vfx">
+            <span className="track-badge badge-vfx">VFX</span>
+            <div className="track-header-meta">
+              <div className="track-name">Video FX POIs</div>
+              <div className="track-sub">{videoFxClips.length} On/Off</div>
+            </div>
+          </div>
+
+          {displayLayers.map((layer) => {
+            const layerClips = videoClips.filter(
+              (c) => (c.layer ?? 0) === layer.index
+            );
+            const layerHasStems = layerClips.some(
+              (c) => stemsMap[c.source]?.status === 'ready'
+            );
+            return (
+              <div
+                key={layer.index}
+                className={`track-header-cell track-h-video ${!layer.visible ? 'layer-hidden' : ''}`}
+              >
+                <span className={`track-badge badge-v${Math.min(3, layer.index + 1)}`}>
+                  V{layer.index + 1}
+                </span>
+                <div className="track-header-meta">
+                  <div className="track-name">{layer.name}</div>
+                  {layerHasStems ? (
+                    <div
+                      className="track-stem-pills"
+                      title={`V${layer.index + 1} VirtualDJ Stems (Full / Acapella / Instrumental)`}
+                    >
+                      <button
+                        className={`tstem-btn ${layer.stemMode === 'full' ? 'active' : ''}`}
+                        onClick={() => onChangeLayerStemMode(layer.index, 'full')}
+                      >
+                        Full
+                      </button>
+                      <button
+                        className={`tstem-btn tstem-aca ${layer.stemMode === 'acapella' ? 'active' : ''}`}
+                        onClick={() => onChangeLayerStemMode(layer.index, 'acapella')}
+                      >
+                        Aca
+                      </button>
+                      <button
+                        className={`tstem-btn tstem-inst ${layer.stemMode === 'instrumental' ? 'active' : ''}`}
+                        onClick={() => onChangeLayerStemMode(layer.index, 'instrumental')}
+                      >
+                        Inst
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="track-sub">{layerClips.length} clips</div>
+                  )}
+                </div>
+                <div className="track-header-toggles">
+                  <button
+                    className={`mini-toggle ${layer.visible ? 'on' : ''}`}
+                    onClick={() => onToggleLayerVisible(layer.index)}
+                    title={layer.visible ? 'Hide video layer' : 'Show video layer'}
+                  >
+                    {layer.visible ? <Eye size={12} /> : <EyeOff size={12} />}
+                  </button>
+                  <button
+                    className={`mini-toggle ${!layer.audioMuted ? 'on-audio' : ''}`}
+                    onClick={() => onToggleLayerAudioMute(layer.index)}
+                    title={
+                      layer.audioMuted
+                        ? 'Unmute this video layer audio to line up with remix audio'
+                        : 'Mute this video layer audio'
+                    }
+                  >
+                    {layer.audioMuted ? <VolumeX size={12} /> : <Volume2 size={12} />}
+                  </button>
+                  <button
+                    className={`mini-toggle mini-solo ${layer.audioSolo ? 'on-solo' : ''}`}
+                    onClick={() => onToggleLayerAudioSolo(layer.index)}
+                    title="Solo this layer's audio"
+                  >
+                    S
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+
+          {lyrics && lyrics.lines.length > 0 && (
+            <div className="track-header-cell track-h-lyrics">
+              <span className="track-badge badge-lyrics">LY</span>
+              <div className="track-header-meta">
+                <div className="track-name">VDJ Lyrics</div>
+                <div className="track-sub">{lyrics.words.length} words</div>
+              </div>
+            </div>
+          )}
+
+          <div className="track-header-cell track-h-wave">
+            <span className="track-badge badge-a1">A1</span>
+            <div className="track-header-meta">
+              <div className="track-name">Base Audio</div>
+              {baseSourcePath && stemsMap[baseSourcePath]?.status === 'ready' ? (
+                <div
+                  className="track-stem-pills"
+                  title="Base Track A1 VirtualDJ Stems (Full / Acapella / Instrumental)"
+                >
+                  <button
+                    className={`tstem-btn ${baseStemMode === 'full' ? 'active' : ''}`}
+                    onClick={() => onChangeBaseStemMode('full')}
+                  >
+                    Full
+                  </button>
+                  <button
+                    className={`tstem-btn tstem-aca ${baseStemMode === 'acapella' ? 'active' : ''}`}
+                    onClick={() => onChangeBaseStemMode('acapella')}
+                  >
+                    Aca
+                  </button>
+                  <button
+                    className={`tstem-btn tstem-inst ${baseStemMode === 'instrumental' ? 'active' : ''}`}
+                    onClick={() => onChangeBaseStemMode('instrumental')}
+                  >
+                    Inst
+                  </button>
+                </div>
+              ) : (
+                <div className="track-sub">
+                  {baseWaveform?.loading
+                    ? 'Decoding…'
+                    : showWaveformOverlay && selectedVideoClip
+                      ? 'Overlay ON'
+                      : 'Remix Track'}
+                </div>
+              )}
+            </div>
+            <div className="track-header-toggles">
+              <button
+                className={`mini-toggle ${!baseAudioMuted ? 'on-cyan' : ''}`}
+                onClick={onToggleBaseAudioMute}
+                title={baseAudioMuted ? 'Unmute Base Remix Audio' : 'Mute Base Remix Audio'}
+              >
+                {baseAudioMuted ? <VolumeX size={12} /> : <Volume2 size={12} />}
+              </button>
+              <button
+                className={`mini-toggle mini-solo ${baseAudioSolo ? 'on-solo' : ''}`}
+                onClick={onToggleBaseAudioSolo}
+                title="Solo Base Remix Audio"
+              >
+                S
+              </button>
+            </div>
+          </div>
+
+          <div className="track-header-cell track-h-edits">
+            <span className="track-badge badge-fx">FX</span>
+            <div className="track-header-meta">
+              <div className="track-name">Track Cleaner</div>
+              <div className="track-sub">{audioEdits.length} edits</div>
+            </div>
+          </div>
+        </div>
+
+        <div
+          className={`timeline-scroll ${tool === 'razor' ? 'cursor-razor' : tool === 'slip' ? 'cursor-slip' : ''}`}
+          ref={scrollRef}
+        >
+          <div className="timeline-canvas-stack" style={{ width: `${contentWidth}px` }}>
+            {/* Ruler */}
+            <div
+              className="timeline-ruler"
+              title="Click/drag to scrub • Right-click a Hot Cue flag on the ruler to delete it"
+              onMouseDown={(e) => {
+                if (e.button !== 0) return;
+                dragRef.current = { kind: 'scrub' };
+                onSeek(timeFromClientX(e.clientX));
+              }}
+              onContextMenu={(e) => {
+                if (!onDeleteCue) return;
+                const clickT = timeFromClientX(e.clientX);
+                const hitThresholdSec = 14 / pxPerSec;
+                const nearestCue = cues
+                  .filter((c) => (c.type || 'cue').toLowerCase() === 'cue')
+                  .sort((a, b) => Math.abs(a.pos - clickT) - Math.abs(b.pos - clickT))[0];
+                if (nearestCue && Math.abs(nearestCue.pos - clickT) <= hitThresholdSec) {
+                  e.preventDefault();
+                  onDeleteCue(nearestCue);
+                }
+              }}
+            >
+              <canvas ref={rulerCanvasRef} />
+            </div>
+
+            {/* PHASES: Algoriddim djay-style Color-Coded Song Structure Bar (VirtualDJ Type="remix" POIs) */}
+            <div
+              className="track-lane lane-phases"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) {
+                  if (tool === 'razor') {
+                    onAddSongPhase('verse', timeFromClientX(e.clientX));
+                  } else {
+                    onSelect(null);
+                    onSeek(timeFromClientX(e.clientX));
+                  }
+                }
+              }}
+              onContextMenu={(e) => {
+                if (e.target === e.currentTarget) {
+                  openContextMenu(e, { kind: 'lane-phase' });
+                }
+              }}
+            >
+              {songPhases.length === 0 ? (
+                <div
+                  className="phase-empty-hint"
+                  onContextMenu={(e) => openContextMenu(e, { kind: 'lane-phase' })}
+                >
+                  Click <strong>Auto Phases</strong> above to detect Intro / Verse / Chorus / Breakdown / Outro (saved as VirtualDJ Remix POIs)
+                </div>
+              ) : (
+                [...songPhases]
+                  .sort((a, b) => a.pos - b.pos)
+                  .map((ph, idx, arr) => {
+                    const nextPos = idx + 1 < arr.length ? arr[idx + 1].pos : safeDuration;
+                    const dur = Math.max(0.1, nextPos - ph.pos);
+                    const left = ph.pos * pxPerSec;
+                    const width = Math.max(18, dur * pxPerSec);
+                    const isSelected = selection?.kind === 'phase' && selection.id === ph.id;
+                    const bars = beatDuration > 0 ? dur / (beatDuration * 4) : null;
+                    return (
+                      <div
+                        key={ph.id}
+                        className={`tl-phase-block ${isSelected ? 'selected' : ''}`}
+                        style={{
+                          left: `${left}px`,
+                          width: `${width}px`,
+                          borderTopColor: ph.color,
+                          borderLeftColor: ph.color,
+                          background: `${ph.color}28`,
+                        }}
+                        title={`${ph.name} (VDJ Remix POI)\nStart: ${formatTimecode(ph.pos)}${bars ? ` • ${bars.toFixed(1)} bars` : ''}\nDouble-click to jump • Right-click for menu`}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          onSeek(ph.pos);
+                        }}
+                        onContextMenu={(e) => {
+                          onSelect({ kind: 'phase', id: ph.id });
+                          openContextMenu(e, { kind: 'phase', clip: ph });
+                        }}
+                        onMouseDown={(e) => {
+                          if (e.button !== 0) return;
+                          e.stopPropagation();
+                          if (tool === 'razor') {
+                            onAddSongPhase(ph.kind === 'verse' ? 'chorus' : 'verse', timeFromClientX(e.clientX));
+                            return;
+                          }
+                          onSelect({ kind: 'phase', id: ph.id });
+                          dragRef.current = {
+                            kind: 'phase-move',
+                            phaseId: ph.id,
+                            startX: e.clientX,
+                            orig: { ...ph },
+                          };
+                        }}
+                      >
+                        <span
+                          className="phase-dot"
+                          style={{ background: ph.color }}
+                        />
+                        <span className="phase-label">{ph.name}</span>
+                        {width > 74 && bars !== null && (
+                          <span className="phase-bars">{Math.round(bars)}b</span>
+                        )}
+                      </div>
+                    );
+                  })
+              )}
+            </div>
+
+            {/* VFX: Video FX Action POIs Lane (Paired ON -> OFF) */}
+            <div
+              className="track-lane lane-vfx"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) {
+                  onSelect(null);
+                  onSeek(timeFromClientX(e.clientX));
+                }
+              }}
+              onContextMenu={(e) => {
+                if (e.target === e.currentTarget) {
+                  openContextMenu(e, { kind: 'lane-vfx' });
+                }
+              }}
+            >
+              {videoFxClips.map((fx) => {
+                const left = fx.pos * pxPerSec;
+                const width = Math.max(14, fx.length * pxPerSec);
+                const isSelected = selection?.kind === 'vfx' && selection.id === fx.id;
+                const presetDef = getVideoFxPreset(fx.preset);
+                const beats = beatDuration > 0 ? fx.length / beatDuration : null;
+                return (
+                  <div
+                    key={fx.id}
+                    className={`tl-clip tl-vfx-clip ${isSelected ? 'selected' : ''}`}
+                    style={{
+                      left: `${left}px`,
+                      width: `${width}px`,
+                      borderColor: presetDef.color,
+                      background: `linear-gradient(180deg, ${presetDef.color}55, ${presetDef.color}2e)`,
+                    }}
+                    title={`${fx.label} (Action POI ON → OFF)\nON: ${formatTimecode(fx.pos)} • OFF: ${formatTimecode(fx.pos + fx.length)}\nEffect: '${fx.vdjName}' • Right-click for menu`}
+                    onContextMenu={(e) => {
+                      onSelect({ kind: 'vfx', id: fx.id });
+                      openContextMenu(e, { kind: 'vfx', clip: fx });
+                    }}
+                    onMouseDown={(e) => {
+                      if (e.button !== 0) return;
+                      e.stopPropagation();
+                      onSelect({ kind: 'vfx', id: fx.id });
+                      dragRef.current = {
+                        kind: 'vfx-move',
+                        fxId: fx.id,
+                        startX: e.clientX,
+                        orig: { ...fx },
+                      };
+                    }}
+                  >
+                    <div
+                      className="clip-handle handle-left"
+                      title="Drag to move ON Action POI"
+                      onMouseDown={(e) => {
+                        if (e.button !== 0) return;
+                        e.stopPropagation();
+                        onSelect({ kind: 'vfx', id: fx.id });
+                        dragRef.current = {
+                          kind: 'vfx-trim-left',
+                          fxId: fx.id,
+                          startX: e.clientX,
+                          orig: { ...fx },
+                        };
+                      }}
+                    />
+                    <div className="clip-content">
+                      <span className="clip-label">
+                        ✦ {fx.label}
+                        {width > 95 ? ' (ON→OFF)' : ''}
+                      </span>
+                      {width > 60 && (
+                        <span className="clip-meta">
+                          {beats ? `${beats.toFixed(1)}b` : `${fx.length.toFixed(2)}s`}
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      className="clip-handle handle-right"
+                      title="Drag to move OFF Action POI"
+                      onMouseDown={(e) => {
+                        if (e.button !== 0) return;
+                        e.stopPropagation();
+                        onSelect({ kind: 'vfx', id: fx.id });
+                        dragRef.current = {
+                          kind: 'vfx-trim-right',
+                          fxId: fx.id,
+                          startX: e.clientX,
+                          orig: { ...fx },
+                        };
+                      }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Multi-layer Video Tracks (V3, V2, V1) */}
+            {displayLayers.map((layer) => {
+              const clipsOnLayer = videoClips.filter(
+                (c) => (c.layer ?? 0) === layer.index
+              );
+              return (
+                <div
+                  key={layer.index}
+                  className={`track-lane lane-video ${!layer.visible ? 'lane-muted-visual' : ''}`}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'copy';
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const binId = e.dataTransfer.getData('application/vdj-bin-id');
+                    if (!binId) return;
+                    const dropT = snapTime(timeFromClientX(e.clientX), {
+                      snapDivision,
+                      beatDuration,
+                      phase,
+                      snapEdges,
+                      edgeThresholdSec: 10 / pxPerSec,
+                      maxDuration: safeDuration,
+                    });
+                    onDropBinItemAt(binId, dropT, layer.index);
+                  }}
+                  onClick={(e) => {
+                    if (e.target === e.currentTarget) {
+                      onSelect(null);
+                      onSeek(timeFromClientX(e.clientX));
+                    }
+                  }}
+                  onContextMenu={(e) => {
+                    if (e.target === e.currentTarget) {
+                      openContextMenu(e, { kind: 'lane-video', layerIndex: layer.index });
+                    }
+                  }}
+                >
+                  {clipsOnLayer.map((clip) => {
+                    const left = clip.pos * pxPerSec;
+                    const width = Math.max(10, clip.length * pxPerSec);
+                    const isSelected =
+                      selection?.kind === 'video' && selection.id === clip.id;
+                    const name = clip.source.split(/[\\/]/).pop() ?? 'Video Clip';
+                    const rate = getClipPlaybackRate(clip);
+                    const beats = beatDuration > 0 ? clip.length / beatDuration : null;
+                    const waveKey = resolveClipWaveformPath
+                      ? resolveClipWaveformPath(clip.source, layer.index)
+                      : clip.source;
+                    const waveEntry = waveformStore[waveKey] ?? waveformStore[clip.source];
+
+                    return (
+                      <div
+                        key={clip.id}
+                        className={`tl-clip tl-video-clip layer-color-${layer.index % 3} ${isSelected ? 'selected' : ''} ${clip.mode === 'stretch' ? 'is-stretch' : ''}`}
+                        style={{ left: `${left}px`, width: `${width}px` }}
+                        title={`${name} (V${layer.index + 1})\nPos: ${formatTimecode(clip.pos)} • Len: ${clip.length.toFixed(3)}s\nSrc In: ${formatTimecode(clip.sourcepos)} • Rate: ${rate.toFixed(2)}×\nTip: Right-click for menu • Ctrl+C/X/V/D • Hold Shift+Drag to slip sync`}
+                        onContextMenu={(e) => {
+                          onSelect({ kind: 'video', id: clip.id });
+                          openContextMenu(e, { kind: 'video', clip });
+                        }}
+                        onMouseDown={(e) => {
+                          if (e.button !== 0) return;
+                          e.stopPropagation();
+                          if (tool === 'razor') {
+                            const splitT = snapTime(timeFromClientX(e.clientX), {
+                              snapDivision,
+                              beatDuration,
+                              phase,
+                              maxDuration: safeDuration,
+                            });
+                            onSplitVideoAt(clip.id, splitT);
+                            return;
+                          }
+                          onSelect({ kind: 'video', id: clip.id });
+                          const isSlip = tool === 'slip' || e.shiftKey;
+                          const isRipple = !isSlip && tool === 'ripple';
+                          dragRef.current = {
+                            kind: isSlip
+                              ? 'video-slip'
+                              : isRipple
+                                ? 'video-ripple-move'
+                                : 'video-move',
+                            clipId: clip.id,
+                            startX: e.clientX,
+                            startY: e.clientY,
+                            orig: { ...clip },
+                            ...(isRipple ? { origClips: videoClips.map((c) => ({ ...c })) } : {}),
+                          };
+                        }}
+                      >
+                        {/* Embedded Clip Audio Waveform (viewport-windowed) */}
+                        <ClipWaveformCanvas
+                          clip={clip}
+                          entry={waveEntry}
+                          clipLeftPx={left}
+                          widthPx={width}
+                          heightPx={VIDEO_LANE_HEIGHT - 12}
+                          viewStartX={viewStartX}
+                          viewEndX={viewEndX}
+                        />
+
+                        <div
+                          className={`clip-handle handle-left ${tool === 'stretch' ? 'handle-stretch' : tool === 'ripple' ? 'handle-ripple' : ''}`}
+                          title={
+                            tool === 'stretch'
+                              ? 'Drag to Rate-Stretch clip from left (hold Alt for free unsnapped stretch)'
+                              : tool === 'ripple'
+                                ? 'Ripple Trim Left: trim clip in-point in place and shift all downstream clips on this layer'
+                                : 'Drag to Trim left edge • Hold Ctrl+Drag to Rate-Stretch'
+                          }
+                          onMouseDown={(e) => {
+                            if (e.button !== 0) return;
+                            e.stopPropagation();
+                            onSelect({ kind: 'video', id: clip.id });
+                            const isStretch = tool === 'stretch' || e.ctrlKey || e.metaKey;
+                            const isRipple = !isStretch && tool === 'ripple';
+                            dragRef.current = {
+                              kind: isStretch
+                                ? 'video-stretch-left'
+                                : isRipple
+                                  ? 'video-ripple-trim-left'
+                                  : 'video-trim-left',
+                              clipId: clip.id,
+                              startX: e.clientX,
+                              startY: e.clientY,
+                              orig: { ...clip },
+                              ...(isRipple ? { origClips: videoClips.map((c) => ({ ...c })) } : {}),
+                            };
+                          }}
+                        />
+                        <div className="clip-content">
+                          <span className="clip-label">{name}</span>
+                          {width > 64 && (
+                            <span className="clip-meta">
+                              {clip.mode === 'stretch' ? `⚡${rate.toFixed(2)}×` : '1.00×'}
+                              {beats ? ` • ${beats.toFixed(1)}b` : ''}
+                              {` • in ${clip.sourcepos.toFixed(2)}s`}
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          className={`clip-handle handle-right ${tool === 'stretch' ? 'handle-stretch' : tool === 'ripple' ? 'handle-ripple' : ''}`}
+                          title={
+                            tool === 'stretch'
+                              ? 'Drag to Rate-Stretch clip from right (hold Alt for free unsnapped stretch)'
+                              : tool === 'ripple'
+                                ? 'Ripple Trim Right: extend/trim clip and shift all downstream clips on this layer'
+                                : 'Drag to Trim right edge • Hold Ctrl+Drag to Rate-Stretch'
+                          }
+                          onMouseDown={(e) => {
+                            if (e.button !== 0) return;
+                            e.stopPropagation();
+                            onSelect({ kind: 'video', id: clip.id });
+                            const isStretch = tool === 'stretch' || e.ctrlKey || e.metaKey;
+                            const isRipple = !isStretch && tool === 'ripple';
+                            dragRef.current = {
+                              kind: isStretch
+                                ? 'video-stretch-right'
+                                : isRipple
+                                  ? 'video-ripple-trim-right'
+                                  : 'video-trim-right',
+                              clipId: clip.id,
+                              startX: e.clientX,
+                              startY: e.clientY,
+                              orig: { ...clip },
+                              ...(isRipple ? { origClips: videoClips.map((c) => ({ ...c })) } : {}),
+                            };
+                          }}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+
+            {/* LY: VirtualDJ Synced Lyrics Lane (aligned directly over Base Audio waveform!) */}
+            {lyrics && lyrics.lines.length > 0 && (
+              <div
+                className="track-lane lane-lyrics"
+                onClick={(e) => {
+                  if (e.target === e.currentTarget) {
+                    onSeek(timeFromClientX(e.clientX));
+                  }
+                }}
+              >
+                {lyrics.lines.map((line) => {
+                  const left = line.start * pxPerSec;
+                  const width = Math.max(24, (line.end - line.start) * pxPerSec);
+                  // Virtualize: only mount pills inside the visible scroll viewport
+                  if (
+                    left + width < viewport.scrollLeft - 240 ||
+                    left > viewport.scrollLeft + viewport.width + 240
+                  ) {
+                    return null;
+                  }
+                  const isActive =
+                    currentTime >= line.start - 0.08 && currentTime <= line.end + 0.15;
+                  return (
+                    <div
+                      key={line.id}
+                      className={`tl-lyric-pill ${isActive ? 'active' : ''} ${line.hasExplicit ? 'explicit' : ''}`}
+                      style={{ left: `${left}px`, width: `${width}px` }}
+                      title={`${line.text}\n${formatTimecode(line.start)} – ${formatTimecode(line.end)}\nClick: Seek • Right-Click: Mute Vocals on this line`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSeek(line.start);
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onMuteLyricSpan(line.start, line.end, line.text.slice(0, 24));
+                      }}
+                    >
+                      {line.hasExplicit && <span className="lyric-exp-dot" />}
+                      <span className="tl-lyric-text">{line.text}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* A1: Base Audio Waveform + Dual-Waveform Overlay Lane */}
+            <div
+              className="track-lane lane-wave"
+              onMouseDown={(e) => {
+                if (e.button !== 0) return;
+                dragRef.current = { kind: 'scrub' };
+                onSeek(timeFromClientX(e.clientX));
+              }}
+              onContextMenu={(e) => openContextMenu(e, { kind: 'lane-wave' })}
+            >
+              <canvas ref={waveCanvasRef} />
+            </div>
+
+            {/* FX: Track Cleaner Audio Edits Lane */}
+            <div
+              className="track-lane lane-audio-edits"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) {
+                  onSelect(null);
+                  onSeek(timeFromClientX(e.clientX));
+                }
+              }}
+              onContextMenu={(e) => {
+                if (e.target === e.currentTarget) {
+                  openContextMenu(e, { kind: 'lane-audio' });
+                }
+              }}
+            >
+              {audioEdits.map((edit) => {
+                const left = edit.pos * pxPerSec;
+                const width = Math.max(10, edit.length * pxPerSec);
+                const isSelected = selection?.kind === 'audio' && selection.id === edit.id;
+                const label =
+                  edit.kind === 'cut'
+                    ? 'CUT'
+                    : edit.kind === 'mutevocal'
+                      ? 'MUTE VOCAL'
+                      : edit.kind === 'reverse'
+                        ? 'REVERSE'
+                        : `LOOP ×${edit.loop ?? 2}`;
+
+                return (
+                  <div
+                    key={edit.id}
+                    className={`tl-clip tl-audio-clip tl-kind-${edit.kind} ${isSelected ? 'selected' : ''}`}
+                    style={{ left: `${left}px`, width: `${width}px` }}
+                    title={`${label}\nPos: ${formatTimecode(edit.pos)} • Len: ${edit.length.toFixed(3)}s\nRight-click for menu • Ctrl+C/X/V/D`}
+                    onContextMenu={(e) => {
+                      onSelect({ kind: 'audio', id: edit.id });
+                      openContextMenu(e, { kind: 'audio', clip: edit });
+                    }}
+                    onMouseDown={(e) => {
+                      if (e.button !== 0) return;
+                      e.stopPropagation();
+                      if (tool === 'razor') {
+                        const splitT = snapTime(timeFromClientX(e.clientX), {
+                          snapDivision,
+                          beatDuration,
+                          phase,
+                          maxDuration: safeDuration,
+                        });
+                        onSplitAudioAt(edit.id, splitT);
+                        return;
+                      }
+                      onSelect({ kind: 'audio', id: edit.id });
+                      dragRef.current = {
+                        kind: 'audio-move',
+                        editId: edit.id,
+                        startX: e.clientX,
+                        orig: { ...edit },
+                      };
+                    }}
+                  >
+                    <div
+                      className="clip-handle handle-left"
+                      onMouseDown={(e) => {
+                        if (e.button !== 0) return;
+                        e.stopPropagation();
+                        onSelect({ kind: 'audio', id: edit.id });
+                        dragRef.current = {
+                          kind: 'audio-trim-left',
+                          editId: edit.id,
+                          startX: e.clientX,
+                          orig: { ...edit },
+                        };
+                      }}
+                    />
+                    <div className="clip-content">
+                      <span className="clip-label">{label}</span>
+                      {width > 64 && (
+                        <span className="clip-meta">{edit.length.toFixed(2)}s</span>
+                      )}
+                    </div>
+                    <div
+                      className="clip-handle handle-right"
+                      onMouseDown={(e) => {
+                        if (e.button !== 0) return;
+                        e.stopPropagation();
+                        onSelect({ kind: 'audio', id: edit.id });
+                        dragRef.current = {
+                          kind: 'audio-trim-right',
+                          editId: edit.id,
+                          startX: e.clientX,
+                          orig: { ...edit },
+                        };
+                      }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Global Playhead Needle */}
+            <div
+              className="playhead-line"
+              style={{ transform: `translateX(${playheadX}px)` }}
+            >
+              <div className="playhead-cap" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Right-Click Context Menu */}
+      {contextMenu && (() => {
+        const { target, clickTime } = contextMenu;
+        const clipDesc = describeClipboardItem(clipboard);
+        const snappedClick = snapTime(clickTime, {
+          snapDivision,
+          beatDuration,
+          phase,
+          maxDuration: safeDuration,
+        });
+
+        const resolveSplitPoint = (pos: number, length: number): number | null => {
+          if (snappedClick > pos + 0.05 && snappedClick < pos + length - 0.05) {
+            return snappedClick;
+          }
+          if (clickTime > pos + 0.05 && clickTime < pos + length - 0.05) {
+            return clickTime;
+          }
+          return null;
+        };
+
+        let headerTitle = '';
+        let headerTime = formatTimecode(clickTime);
+        if (target.kind === 'video') {
+          const name = target.clip.source.split(/[\\/]/).pop() ?? 'Video Clip';
+          headerTitle = `V${(target.clip.layer ?? 0) + 1} • ${name}`;
+          headerTime = formatTimecode(target.clip.pos);
+        } else if (target.kind === 'vfx') {
+          headerTitle = `Video FX • ${target.clip.label}`;
+          headerTime = formatTimecode(target.clip.pos);
+        } else if (target.kind === 'audio') {
+          headerTitle = `Track Cleaner • ${target.clip.kind.toUpperCase()}`;
+          headerTime = formatTimecode(target.clip.pos);
+        } else if (target.kind === 'phase') {
+          headerTitle = `Song Phase • ${target.clip.name}`;
+          headerTime = formatTimecode(target.clip.pos);
+        } else if (target.kind === 'lane-video') {
+          headerTitle = `Video Lane V${target.layerIndex + 1}`;
+        } else if (target.kind === 'lane-vfx') {
+          headerTitle = 'Video FX Lane';
+        } else if (target.kind === 'lane-audio') {
+          headerTitle = 'Track Cleaner Lane';
+        } else if (target.kind === 'lane-phase') {
+          headerTitle = 'Song Phases Lane';
+        } else {
+          headerTitle = 'Base Audio Timeline';
+        }
+
+        const canAutoAlignClip = (clip: VideoEditClip): boolean => {
+          if (!baseWaveform || baseWaveform.peaks.length === 0) return false;
+          const waveKey = resolveClipWaveformPath
+            ? resolveClipWaveformPath(clip.source, clip.layer ?? 0)
+            : clip.source;
+          return Boolean(
+            (waveformStore[waveKey]?.peaks.length ?? 0) > 0 ||
+              (waveformStore[clip.source]?.peaks.length ?? 0) > 0
+          );
+        };
+
+        return (
+          <div
+            ref={contextMenuRef}
+            className="tl-context-menu"
+            role="menu"
+            style={{ left: `${menuPos.left}px`, top: `${menuPos.top}px` }}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            <div className="tl-ctx-header">
+              <span className="tl-ctx-title" title={headerTitle}>
+                {headerTitle}
+              </span>
+              <span className="tl-ctx-time">{headerTime}</span>
+            </div>
+
+            {target.kind === 'video' && (() => {
+              const { clip } = target;
+              const splitAt = resolveSplitPoint(clip.pos, clip.length);
+              const rate = getClipPlaybackRate(clip);
+              const isStretched = clip.mode === 'stretch' || Math.abs(rate - 1) > 0.005;
+              const alignReady = canAutoAlignClip(clip);
+              return (
+                <>
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    onClick={() => runMenuAction(() => onCutClip({ kind: 'video', id: clip.id }))}
+                  >
+                    <Scissors size={13} />
+                    <span className="tl-ctx-label">Cut</span>
+                    <span className="tl-ctx-shortcut">Ctrl+X</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    onClick={() => runMenuAction(() => onCopyClip({ kind: 'video', id: clip.id }))}
+                  >
+                    <Copy size={13} />
+                    <span className="tl-ctx-label">Copy</span>
+                    <span className="tl-ctx-shortcut">Ctrl+C</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    disabled={!clipboard}
+                    onClick={() =>
+                      runMenuAction(() =>
+                        onPasteClip({
+                          targetLayer: clipboard?.kind === 'video' ? (clip.layer ?? 0) : undefined,
+                        })
+                      )
+                    }
+                  >
+                    <ClipboardPaste size={13} />
+                    <span className="tl-ctx-label">
+                      {clipboard ? `Paste ${clipDesc} at Playhead` : 'Paste (Empty)'}
+                    </span>
+                    <span className="tl-ctx-shortcut">Ctrl+V</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    onClick={() =>
+                      runMenuAction(() => onDuplicateClip({ kind: 'video', id: clip.id }))
+                    }
+                  >
+                    <CopyPlus size={13} />
+                    <span className="tl-ctx-label">Duplicate Next</span>
+                    <span className="tl-ctx-shortcut">Ctrl+D</span>
+                  </button>
+                  <div className="tl-ctx-sep" />
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    disabled={splitAt === null}
+                    onClick={() =>
+                      splitAt !== null &&
+                      runMenuAction(() => onSplitVideoAt(clip.id, splitAt))
+                    }
+                  >
+                    <SplitSquareHorizontal size={13} />
+                    <span className="tl-ctx-label">
+                      Split Here ({formatTimecode(splitAt ?? clickTime)})
+                    </span>
+                    <span className="tl-ctx-shortcut">S</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    disabled={!alignReady}
+                    onClick={() => runMenuAction(() => onAutoAlignVideoClip(clip.id))}
+                  >
+                    <Wand2 size={13} />
+                    <span className="tl-ctx-label">Auto-Align Start to Audio</span>
+                  </button>
+                  {isStretched && (
+                    <button
+                      type="button"
+                      className="tl-ctx-item"
+                      role="menuitem"
+                      onClick={() => runMenuAction(() => onResetVideoSpeed(clip.id))}
+                    >
+                      <RotateCcw size={13} />
+                      <span className="tl-ctx-label">
+                        Reset Speed to 1.00× (was {rate.toFixed(2)}×)
+                      </span>
+                    </button>
+                  )}
+                  <div className="tl-ctx-sep" />
+                  <button
+                    type="button"
+                    className="tl-ctx-item tl-ctx-warn"
+                    role="menuitem"
+                    onClick={() =>
+                      runMenuAction(() => onDeleteTarget({ kind: 'video', id: clip.id }, true))
+                    }
+                  >
+                    <MoveHorizontal size={13} />
+                    <span className="tl-ctx-label">Ripple Delete</span>
+                    <span className="tl-ctx-shortcut">Shift+Del</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tl-ctx-item tl-ctx-danger"
+                    role="menuitem"
+                    onClick={() =>
+                      runMenuAction(() => onDeleteTarget({ kind: 'video', id: clip.id }, false))
+                    }
+                  >
+                    <Trash2 size={13} />
+                    <span className="tl-ctx-label">Delete Clip</span>
+                    <span className="tl-ctx-shortcut">Del</span>
+                  </button>
+                </>
+              );
+            })()}
+
+            {target.kind === 'vfx' && (
+              <>
+                <button
+                  type="button"
+                  className="tl-ctx-item"
+                  role="menuitem"
+                  onClick={() =>
+                    runMenuAction(() => onCutClip({ kind: 'vfx', id: target.clip.id }))
+                  }
+                >
+                  <Scissors size={13} />
+                  <span className="tl-ctx-label">Cut</span>
+                  <span className="tl-ctx-shortcut">Ctrl+X</span>
+                </button>
+                <button
+                  type="button"
+                  className="tl-ctx-item"
+                  role="menuitem"
+                  onClick={() =>
+                    runMenuAction(() => onCopyClip({ kind: 'vfx', id: target.clip.id }))
+                  }
+                >
+                  <Copy size={13} />
+                  <span className="tl-ctx-label">Copy</span>
+                  <span className="tl-ctx-shortcut">Ctrl+C</span>
+                </button>
+                <button
+                  type="button"
+                  className="tl-ctx-item"
+                  role="menuitem"
+                  disabled={!clipboard}
+                  onClick={() => runMenuAction(() => onPasteClip())}
+                >
+                  <ClipboardPaste size={13} />
+                  <span className="tl-ctx-label">
+                    {clipboard ? `Paste ${clipDesc} at Playhead` : 'Paste (Empty)'}
+                  </span>
+                  <span className="tl-ctx-shortcut">Ctrl+V</span>
+                </button>
+                <button
+                  type="button"
+                  className="tl-ctx-item"
+                  role="menuitem"
+                  onClick={() =>
+                    runMenuAction(() => onDuplicateClip({ kind: 'vfx', id: target.clip.id }))
+                  }
+                >
+                  <CopyPlus size={13} />
+                  <span className="tl-ctx-label">Duplicate Next</span>
+                  <span className="tl-ctx-shortcut">Ctrl+D</span>
+                </button>
+                <div className="tl-ctx-sep" />
+                <button
+                  type="button"
+                  className="tl-ctx-item tl-ctx-danger"
+                  role="menuitem"
+                  onClick={() =>
+                    runMenuAction(() => onDeleteTarget({ kind: 'vfx', id: target.clip.id }))
+                  }
+                >
+                  <Trash2 size={13} />
+                  <span className="tl-ctx-label">Delete Video FX</span>
+                  <span className="tl-ctx-shortcut">Del</span>
+                </button>
+              </>
+            )}
+
+            {target.kind === 'audio' && (() => {
+              const splitAt = resolveSplitPoint(target.clip.pos, target.clip.length);
+              return (
+                <>
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    onClick={() =>
+                      runMenuAction(() => onCutClip({ kind: 'audio', id: target.clip.id }))
+                    }
+                  >
+                    <Scissors size={13} />
+                    <span className="tl-ctx-label">Cut</span>
+                    <span className="tl-ctx-shortcut">Ctrl+X</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    onClick={() =>
+                      runMenuAction(() => onCopyClip({ kind: 'audio', id: target.clip.id }))
+                    }
+                  >
+                    <Copy size={13} />
+                    <span className="tl-ctx-label">Copy</span>
+                    <span className="tl-ctx-shortcut">Ctrl+C</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    disabled={!clipboard}
+                    onClick={() => runMenuAction(() => onPasteClip())}
+                  >
+                    <ClipboardPaste size={13} />
+                    <span className="tl-ctx-label">
+                      {clipboard ? `Paste ${clipDesc} at Playhead` : 'Paste (Empty)'}
+                    </span>
+                    <span className="tl-ctx-shortcut">Ctrl+V</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    onClick={() =>
+                      runMenuAction(() => onDuplicateClip({ kind: 'audio', id: target.clip.id }))
+                    }
+                  >
+                    <CopyPlus size={13} />
+                    <span className="tl-ctx-label">Duplicate Next</span>
+                    <span className="tl-ctx-shortcut">Ctrl+D</span>
+                  </button>
+                  <div className="tl-ctx-sep" />
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    disabled={splitAt === null}
+                    onClick={() =>
+                      splitAt !== null &&
+                      runMenuAction(() => onSplitAudioAt(target.clip.id, splitAt))
+                    }
+                  >
+                    <SplitSquareHorizontal size={13} />
+                    <span className="tl-ctx-label">
+                      Split Here ({formatTimecode(splitAt ?? clickTime)})
+                    </span>
+                    <span className="tl-ctx-shortcut">S</span>
+                  </button>
+                  <div className="tl-ctx-sep" />
+                  <button
+                    type="button"
+                    className="tl-ctx-item tl-ctx-danger"
+                    role="menuitem"
+                    onClick={() =>
+                      runMenuAction(() => onDeleteTarget({ kind: 'audio', id: target.clip.id }))
+                    }
+                  >
+                    <Trash2 size={13} />
+                    <span className="tl-ctx-label">Delete Audio Edit</span>
+                    <span className="tl-ctx-shortcut">Del</span>
+                  </button>
+                </>
+              );
+            })()}
+
+            {target.kind === 'phase' && (
+              <>
+                <button
+                  type="button"
+                  className="tl-ctx-item"
+                  role="menuitem"
+                  onClick={() =>
+                    runMenuAction(() => onCutClip({ kind: 'phase', id: target.clip.id }))
+                  }
+                >
+                  <Scissors size={13} />
+                  <span className="tl-ctx-label">Cut Phase</span>
+                  <span className="tl-ctx-shortcut">Ctrl+X</span>
+                </button>
+                <button
+                  type="button"
+                  className="tl-ctx-item"
+                  role="menuitem"
+                  onClick={() =>
+                    runMenuAction(() => onCopyClip({ kind: 'phase', id: target.clip.id }))
+                  }
+                >
+                  <Copy size={13} />
+                  <span className="tl-ctx-label">Copy Phase</span>
+                  <span className="tl-ctx-shortcut">Ctrl+C</span>
+                </button>
+                <button
+                  type="button"
+                  className="tl-ctx-item"
+                  role="menuitem"
+                  disabled={!clipboard}
+                  onClick={() => runMenuAction(() => onPasteClip())}
+                >
+                  <ClipboardPaste size={13} />
+                  <span className="tl-ctx-label">
+                    {clipboard ? `Paste ${clipDesc} at Playhead` : 'Paste (Empty)'}
+                  </span>
+                  <span className="tl-ctx-shortcut">Ctrl+V</span>
+                </button>
+                <button
+                  type="button"
+                  className="tl-ctx-item"
+                  role="menuitem"
+                  onClick={() =>
+                    runMenuAction(() => onDuplicateClip({ kind: 'phase', id: target.clip.id }))
+                  }
+                >
+                  <CopyPlus size={13} />
+                  <span className="tl-ctx-label">Duplicate Phase</span>
+                  <span className="tl-ctx-shortcut">Ctrl+D</span>
+                </button>
+                <div className="tl-ctx-sep" />
+                <button
+                  type="button"
+                  className="tl-ctx-item"
+                  role="menuitem"
+                  onClick={() => runMenuAction(() => onSeek(target.clip.pos))}
+                >
+                  <Crosshair size={13} />
+                  <span className="tl-ctx-label">Jump Playhead to Start</span>
+                </button>
+                <div className="tl-ctx-sep" />
+                <button
+                  type="button"
+                  className="tl-ctx-item tl-ctx-danger"
+                  role="menuitem"
+                  onClick={() =>
+                    runMenuAction(() => onDeleteTarget({ kind: 'phase', id: target.clip.id }))
+                  }
+                >
+                  <Trash2 size={13} />
+                  <span className="tl-ctx-label">Delete Phase</span>
+                  <span className="tl-ctx-shortcut">Del</span>
+                </button>
+              </>
+            )}
+
+            {(target.kind === 'lane-video' ||
+              target.kind === 'lane-vfx' ||
+              target.kind === 'lane-audio' ||
+              target.kind === 'lane-phase' ||
+              target.kind === 'lane-wave') && (
+              <>
+                <button
+                  type="button"
+                  className="tl-ctx-item"
+                  role="menuitem"
+                  disabled={!clipboard}
+                  onClick={() =>
+                    runMenuAction(() =>
+                      onPasteClip({
+                        atPos: clickTime,
+                        targetLayer:
+                          target.kind === 'lane-video' && clipboard?.kind === 'video'
+                            ? target.layerIndex
+                            : undefined,
+                      })
+                    )
+                  }
+                >
+                  <ClipboardPaste size={13} />
+                  <span className="tl-ctx-label">
+                    {clipboard
+                      ? target.kind === 'lane-video' && clipboard.kind === 'video'
+                        ? `Paste ${clipDesc} Here (V${target.layerIndex + 1})`
+                        : `Paste ${clipDesc} Here`
+                      : 'Paste Here (Clipboard Empty)'}
+                  </span>
+                  <span className="tl-ctx-shortcut">Ctrl+V</span>
+                </button>
+                <button
+                  type="button"
+                  className="tl-ctx-item"
+                  role="menuitem"
+                  onClick={() => runMenuAction(() => onSeek(snappedClick))}
+                >
+                  <Crosshair size={13} />
+                  <span className="tl-ctx-label">
+                    Move Playhead Here ({formatTimecode(snappedClick)})
+                  </span>
+                </button>
+
+                {target.kind === 'lane-vfx' && (
+                  <>
+                    <div className="tl-ctx-sep" />
+                    <button
+                      type="button"
+                      className="tl-ctx-item"
+                      role="menuitem"
+                      onClick={() =>
+                        runMenuAction(() => onAddVideoFx('colorize', newEditBeats, clickTime))
+                      }
+                    >
+                      <Sparkles size={13} />
+                      <span className="tl-ctx-label">Add Colorize FX Here ({newEditBeats}b)</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="tl-ctx-item"
+                      role="menuitem"
+                      onClick={() =>
+                        runMenuAction(() => onAddVideoFx('negative', newEditBeats, clickTime))
+                      }
+                    >
+                      <Sparkles size={13} />
+                      <span className="tl-ctx-label">Add Negative FX Here ({newEditBeats}b)</span>
+                    </button>
+                  </>
+                )}
+
+                {target.kind === 'lane-audio' && (
+                  <>
+                    <div className="tl-ctx-sep" />
+                    <button
+                      type="button"
+                      className="tl-ctx-item"
+                      role="menuitem"
+                      onClick={() =>
+                        runMenuAction(() => onAddAudioEdit('cut', newEditBeats, clickTime))
+                      }
+                    >
+                      <Eraser size={13} />
+                      <span className="tl-ctx-label">Add Cut Here ({newEditBeats}b)</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="tl-ctx-item"
+                      role="menuitem"
+                      onClick={() =>
+                        runMenuAction(() =>
+                          onAddAudioEdit('mutevocal', Math.min(2, newEditBeats), clickTime)
+                        )
+                      }
+                    >
+                      <VolumeX size={13} />
+                      <span className="tl-ctx-label">
+                        Add Mute Vocal Here ({Math.min(2, newEditBeats)}b)
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="tl-ctx-item"
+                      role="menuitem"
+                      onClick={() =>
+                        runMenuAction(() => onAddAudioEdit('loop', newEditBeats, clickTime))
+                      }
+                    >
+                      <Repeat size={13} />
+                      <span className="tl-ctx-label">Add Loop Here ({newEditBeats}b)</span>
+                    </button>
+                  </>
+                )}
+
+                {target.kind === 'lane-phase' && (
+                  <>
+                    <div className="tl-ctx-sep" />
+                    <button
+                      type="button"
+                      className="tl-ctx-item"
+                      role="menuitem"
+                      onClick={() => runMenuAction(() => onAddSongPhase('verse', clickTime))}
+                    >
+                      <Plus size={13} />
+                      <span className="tl-ctx-label">Add Verse Phase Here</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="tl-ctx-item"
+                      role="menuitem"
+                      onClick={() => runMenuAction(() => onAddSongPhase('chorus', clickTime))}
+                    >
+                      <Plus size={13} />
+                      <span className="tl-ctx-label">Add Chorus Phase Here</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="tl-ctx-item"
+                      role="menuitem"
+                      onClick={() => runMenuAction(() => onAddSongPhase('drop', clickTime))}
+                    >
+                      <Plus size={13} />
+                      <span className="tl-ctx-label">Add Drop Phase Here</span>
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+          </div>
+        );
+      })()}
+    </section>
+  );
+};

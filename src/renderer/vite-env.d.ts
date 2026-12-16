@@ -1,0 +1,83 @@
+/// <reference types="vite/client" />
+import type {
+  CacheQuality,
+  StemBundleEntry,
+  VdjLibraryEditEntry,
+  VdjTrackMeta,
+  VideoCacheSummary,
+} from '../shared/types';
+
+export interface PickedMediaResult {
+  path: string;
+  name: string;
+  size: number;
+  kind: 'video' | 'audio';
+  meta: VdjTrackMeta | null;
+}
+
+export interface VdjDesktopApi {
+  openVdjEditDialog: () => Promise<{ filePath: string; content: string } | null>;
+  readTextFile: (filePath: string) => Promise<{ filePath: string; content: string }>;
+  pickSaveVdjEditPath: (args: {
+    defaultPath?: string;
+  }) => Promise<{ filePath: string } | null>;
+  saveVdjEditDialog: (args: {
+    defaultPath?: string;
+    content: string;
+  }) => Promise<{ filePath: string } | null>;
+  writeTextFile: (args: {
+    filePath: string;
+    content: string;
+  }) => Promise<{ filePath: string }>;
+  pickMedia: (args?: {
+    multi?: boolean;
+    title?: string;
+    kind?: 'all' | 'video' | 'audio';
+  }) => Promise<PickedMediaResult[]>;
+  statFile: (
+    filePath: string
+  ) => Promise<{ exists: boolean; size: number; name: string }>;
+  listVdjLibraryEdits: (forceRefresh?: boolean) => Promise<VdjLibraryEditEntry[]>;
+  deleteVdjEditFile: (
+    filePath: string
+  ) => Promise<{ deleted: boolean; existed: boolean; trashed: boolean; filePath: string }>;
+  renameVdjEditFile: (args: {
+    filePath: string;
+    newBaseName: string;
+  }) => Promise<{ oldPath: string; newPath: string; fileName: string }>;
+  lookupVdjTrackMeta: (filePath: string) => Promise<VdjTrackMeta | null>;
+  lookupVdjLyrics: (args: {
+    filePath?: string;
+    audioSig?: string;
+  }) => Promise<{
+    source: 'vdj-extra-db' | 'lrc-file';
+    rawText: string;
+    audioSig?: string;
+    dbPath?: string;
+  } | null>;
+  toMediaUrl: (filePath: string) => string;
+  getCacheSummary: () => Promise<VideoCacheSummary | null>;
+  inspectCacheSources: (sourcePaths: string[]) => Promise<VideoCacheSummary | null>;
+  requestVideoCache: (sourcePaths: string[]) => Promise<VideoCacheSummary | null>;
+  setCacheQuality: (quality: CacheQuality) => Promise<VideoCacheSummary | null>;
+  cancelVideoCache: () => Promise<VideoCacheSummary | null>;
+  clearVideoCache: () => Promise<VideoCacheSummary | null>;
+  onCacheUpdated: (callback: (summary: VideoCacheSummary) => void) => () => void;
+  getAllStems: () => Promise<Record<string, StemBundleEntry>>;
+  prepareStems: (sourcePaths: string[]) => Promise<Record<string, StemBundleEntry>>;
+  pickAndLinkStems: (sourcePath: string) => Promise<StemBundleEntry | null>;
+  onStemsUpdated: (
+    callback: (entries: Record<string, StemBundleEntry>) => void
+  ) => () => void;
+  getFullscreen: () => Promise<boolean>;
+  toggleFullscreen: () => Promise<boolean>;
+  minimizeWindow: () => Promise<void>;
+  closeWindow: () => Promise<void>;
+  onFullscreenChanged: (callback: (isFs: boolean) => void) => () => void;
+}
+
+declare global {
+  interface Window {
+    vdjApi?: VdjDesktopApi;
+  }
+}

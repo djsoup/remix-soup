@@ -1,0 +1,781 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildDbiXmlForSave,
+  computeNextVersionedPath,
+  formatVdjNumber,
+  parseVdjEditXml,
+  remapPoiPositionForAudioEdits,
+  removeCueFromDbi,
+  serializeVdjEditXml,
+  stripHotCuesAndRemixPoisFromDbi,
+  stripHotCuesOnlyFromDbi,
+  unmapPoiPositionFromAudioEdits,
+} from './vdjedit';
+import {
+  formatVdjSliderDisplay,
+  getDefaultSlidersForPreset,
+  getVideoFxPreset,
+} from './videoFx';
+import {
+  detectSongPhasesFromWaveform,
+  getSongPhasePreset,
+  hexToVdjArgb,
+  vdjArgbToHex,
+} from './songPhases';
+import {
+  findActiveLyricAtTime,
+  isExplicitLyricWord,
+  parseVdjLyricsText,
+} from './lyrics';
+
+const SAMPLE_AUDIO_EDIT = `<?xml version="1.0" encoding="UTF-8"?>
+<edit source="D:\\Pop\\Kehlani &amp; Justin Bieber - Up All Night.mp3" sourcesize="7687214">
+\t<audio>
+\t\t<cut pos="16.800432" length="64.800003" />
+\t\t<mutevocal pos="112.800435" length="2.40" />
+\t\t<loop pos="120.0" length="4.566168" loop="3" />
+\t\t<reverse pos="130.5" length="1.25" />
+\t</audio>
+\t<dbi FilePath="D:\\Pop\\Up All Night.vdjedit" FileSize="313" Flag="318767104">
+\t\t<Tags Author="Justin Bieber" Title="Up All Night" Genre="Pop" Bpm="0.60" Key="Cm" Flag="2" />
+\t\t<Infos SongLength="69.6480" />
+\t\t<Scan Version="801" Bpm="0.60" Phase="0.022023" Volume="1.51" Key="G#" />
+\t\t<Poi Name="Start" Pos="0.022021" Num="1" Type="cue" />
+\t\t<Poi Pos="0.022023" Type="beatgrid" />
+\t</dbi>
+</edit>`;
+
+const SAMPLE_VIDEO_EDIT = `<?xml version="1.0" encoding="UTF-8"?>
+<edit source="D:\\Selena - Bidi Bidi Bom Bom.mp3" sourcesize="7319342">
+\t<video>
+\t\t<video pos="0.0" length="5.333336" source="D:\\Selena - Bidi Bidi Bom Bom.mp4" sourcesize="92518439" sourcepos="0.007374" sourcelen="5.337599" mode="stretch" />
+\t\t<video pos="16.000008" length="4.119636" source="D:\\Selena - Bidi Bidi Bom Bom.mp4" sourcesize="92518439" sourcepos="1.341523" />
+\t</video>
+</edit>`;
+
+describe('vdjedit XML parser & serializer', () => {
+  it('formats numbers according to VirtualDJ conventions', () => {
+    expect(formatVdjNumber(0)).toBe('0.0');
+    expect(formatVdjNumber(4.5)).toBe('4.5');
+    expect(formatVdjNumber(4.7557369)).toBe('4.755737');
+  });
+
+  it('parses Track Cleaner audio edits, XML entities, and <dbi> metadata', () => {
+    const doc = parseVdjEditXml(SAMPLE_AUDIO_EDIT);
+    expect(doc.source).toBe('D:\\Pop\\Kehlani & Justin Bieber - Up All Night.mp3');
+    expect(doc.sourcesize).toBe(7687214);
+    expect(doc.audioEdits).toHaveLength(4);
+    expect(doc.audioEdits[0]).toMatchObject({ kind: 'cut', pos: 16.800432, length: 64.800003 });
+    expect(doc.audioEdits[1]).toMatchObject({ kind: 'mutevocal', pos: 112.800435, length: 2.4 });
+    expect(doc.audioEdits[2]).toMatchObject({ kind: 'loop', pos: 120, length: 4.566168, loop: 3 });
+    expect(doc.audioEdits[3]).toMatchObject({ kind: 'reverse', pos: 130.5, length: 1.25 });
+
+    expect(doc.meta.author).toBe('Justin Bieber');
+    expect(doc.meta.title).toBe('Up All Night');
+    expect(doc.meta.beatDuration).toBeCloseTo(0.6);
+    expect(doc.meta.bpm).toBeCloseTo(100);
+    expect(doc.meta.beatgridPos).toBeCloseTo(0.022023);
+    expect(doc.meta.cues.length).toBe(2);
+    expect(doc.rawDbiXml).toContain('<dbi FilePath=');
+  });
+
+  it('parses stretched and normal <video> clips accurately', () => {
+    const doc = parseVdjEditXml(SAMPLE_VIDEO_EDIT);
+    expect(doc.videoClips).toHaveLength(2);
+    expect(doc.videoClips[0]).toMatchObject({
+      pos: 0,
+      length: 5.333336,
+      source: 'D:\\Selena - Bidi Bidi Bom Bom.mp4',
+      sourcesize: 92518439,
+      sourcepos: 0.007374,
+      sourcelen: 5.337599,
+      mode: 'stretch',
+    });
+    expect(doc.videoClips[1]).toMatchObject({
+      pos: 16.000008,
+      length: 4.119636,
+      sourcepos: 1.341523,
+      mode: 'normal',
+    });
+    expect(doc.videoClips[1].sourcelen).toBeUndefined();
+  });
+
+  it('round-trips audio, video, entities, and <dbi> cleanly', () => {
+    const doc1 = parseVdjEditXml(SAMPLE_AUDIO_EDIT);
+    const xml1 = serializeVdjEditXml(doc1);
+    expect(xml1).toContain('Kehlani &amp; Justin Bieber');
+    expect(xml1).toContain('<loop pos="120.0" length="4.566168" loop="3" />');
+    expect(xml1).toContain('<dbi FilePath="D:\\Pop\\Up All Night.vdjedit"');
+    expect(xml1).not.toContain('<video>');
+
+    const reparsed1 = parseVdjEditXml(xml1);
+    expect(reparsed1.audioEdits.length).toBe(4);
+    expect(reparsed1.source).toBe(doc1.source);
+
+    const doc2 = parseVdjEditXml(SAMPLE_VIDEO_EDIT);
+    const xml2 = serializeVdjEditXml(doc2);
+    expect(xml2).toContain('mode="stretch"');
+    expect(xml2).not.toContain('<audio>');
+    const reparsed2 = parseVdjEditXml(xml2);
+    expect(reparsed2.videoClips[0].mode).toBe('stretch');
+    expect(reparsed2.videoClips[1].mode).toBe('normal');
+  });
+
+  it('flattens multi-layer video into pure VDJ XML while preserving layers in comment', () => {
+    const base = parseVdjEditXml(SAMPLE_VIDEO_EDIT);
+    base.videoLayerCount = 2;
+    base.videoClips = [
+      {
+        id: 'v_base',
+        layer: 0,
+        pos: 0,
+        length: 20,
+        source: 'D:\\Original.mp4',
+        sourcesize: 90000,
+        sourcepos: 5,
+        mode: 'normal',
+      },
+      {
+        id: 'v_top',
+        layer: 1,
+        pos: 8,
+        length: 4,
+        source: 'D:\\AltAngle.mp4',
+        sourcesize: 50000,
+        sourcepos: 1,
+        mode: 'normal',
+      },
+    ];
+
+    const xml = serializeVdjEditXml(base);
+    // VirtualDJ sees 3 non-overlapping flattened <video> tags
+    const videoTagMatches = xml.match(/<video pos="/g) ?? [];
+    expect(videoTagMatches).toHaveLength(3);
+    expect(xml).toContain('<!-- vdj-nle-layers:');
+
+    // Re-opening in VDJ NLE restores both original layered clips intact
+    const restored = parseVdjEditXml(xml);
+    expect(restored.videoLayerCount).toBe(2);
+    expect(restored.videoClips).toHaveLength(2);
+    expect(restored.videoClips.find((c) => c.layer === 1)?.source).toBe('D:\\AltAngle.mp4');
+  });
+
+  it('copies original song <Song> metadata and remaps <Poi> hot cues into <dbi> on save', () => {
+    const origSongXml = `<Song FilePath="D:\\Music\\Track.mp3" FileSize="7319342" Flag="16">
+\t<Tags Author="Selena" Title="Bidi Bidi Bom Bom" Genre="Latin" Year="1994" Flag="1" />
+\t<Infos SongLength="180.0" Bitrate="320" Cover="1" />
+\t<Comment>#Classic</Comment>
+\t<Scan Version="801" Bpm="0.666667" Key="A#" />
+\t<Poi Name="Intro" Pos="1.0" Num="1" Type="cue" />
+\t<Poi Name="CutMe" Pos="20.0" Num="2" Type="cue" />
+\t<Poi Name="Chorus" Pos="60.0" Num="3" Type="cue" />
+</Song>`;
+
+    // Remap with a 20s cut [15..35]
+    expect(
+      remapPoiPositionForAudioEdits(20, [{ id: 'c1', kind: 'cut', pos: 15, length: 20 }])
+    ).toBeNull();
+    expect(
+      remapPoiPositionForAudioEdits(60, [{ id: 'c1', kind: 'cut', pos: 15, length: 20 }])
+    ).toBeCloseTo(40);
+
+    const { dbiXml, poiCount } = buildDbiXmlForSave({
+      sourceSongOrDbiXml: origSongXml,
+      targetVdjEditPath: 'D:\\Music\\Track (Video Edit).vdjedit',
+      hasVideoClips: true,
+      audioEdits: [{ id: 'c1', kind: 'cut', pos: 15, length: 20 }],
+      remapPoisFromOriginal: true,
+      sourceDuration: 180,
+    });
+
+    expect(dbiXml).toContain('<dbi FilePath="D:\\Music\\Track (Video Edit).vdjedit"');
+    expect(dbiXml).toContain('Flag="80"'); // 16 | 64 (video flag)
+    expect(dbiXml).toContain('Author="Selena"');
+    expect(dbiXml).toContain('<Comment>#Classic</Comment>');
+    expect(dbiXml).toContain('SongLength="160.0"');
+    expect(dbiXml).toContain('Name="Intro" Pos="1.0"');
+    expect(dbiXml).not.toContain('Name="CutMe"');
+    expect(dbiXml).toContain('Name="Chorus" Pos="40.0"');
+    expect(poiCount).toBe(2);
+  });
+
+  it('exports and round-trips Colorize and Negative Video FX Action POIs without duplicates', () => {
+    const doc = parseVdjEditXml(SAMPLE_VIDEO_EDIT);
+    doc.videoFxClips = [
+      {
+        id: 'fx1',
+        preset: 'colorize',
+        vdjName: 'colorize',
+        label: 'Colorize',
+        pos: 4.0,
+        length: 8.0,
+        syntax: 'effect_active',
+        sliderValue: 65,
+      },
+      {
+        id: 'fx2',
+        preset: 'negative',
+        vdjName: 'negative',
+        label: 'Negative',
+        pos: 16.0,
+        length: 4.0,
+        syntax: 'video_fx_select',
+      },
+    ];
+
+    const xml1 = serializeVdjEditXml(doc);
+    expect(xml1).toContain(
+      `<Poi Name="Colorize On" Pos="4.0" Num="-1" Type="action" Action="effect_active &apos;colorize&apos; on &amp; effect_slider &apos;colorize&apos; 1 65%" />`
+    );
+    expect(xml1).toContain(
+      `<Poi Name="Colorize Off" Pos="12.0" Num="-1" Type="action" Action="effect_active &apos;colorize&apos; off" />`
+    );
+    expect(xml1).toContain(
+      `<Poi Name="Negative On" Pos="16.0" Num="-1" Type="action" Action="video_fx_select &apos;negative&apos; &amp; video_fx on" />`
+    );
+    expect(xml1).toContain(
+      `<Poi Name="Negative Off" Pos="20.0" Num="-1" Type="action" Action="video_fx_select &apos;negative&apos; &amp; video_fx off" />`
+    );
+
+    // Re-parse and re-serialize: must reconstruct both FX clips with zero duplicate POIs!
+    const reparsed = parseVdjEditXml(xml1);
+    expect(reparsed.videoFxClips).toHaveLength(2);
+    expect(reparsed.videoFxClips[0]).toMatchObject({
+      preset: 'colorize',
+      pos: 4,
+      length: 8,
+      sliderValue: 65,
+    });
+    expect(reparsed.videoFxClips[1]).toMatchObject({
+      preset: 'negative',
+      pos: 16,
+      length: 4,
+      syntax: 'video_fx_select',
+    });
+
+    const xml2 = serializeVdjEditXml(reparsed);
+    expect((xml2.match(/Name="Colorize On"/g) ?? []).length).toBe(1);
+    expect((xml2.match(/Name="Negative Off"/g) ?? []).length).toBe(1);
+  });
+
+  it('exports video_fx_select with video_fx_slider, avoids back-to-back Off/On collisions, sorts POIs by Pos, and stamps fresh LastModified & FileSize', () => {
+    const origSongXml = `<Song FilePath="D:\\Track.mp3" FileSize="4180334" Flag="16">
+\t<Tags Author="Jain" Title="Makeba" />
+\t<Infos SongLength="125.0" LastModified="1700000000" />
+\t<Poi Name="Start" Pos="0.036" Num="1" Type="cue" />
+\t<Poi Name="16beat" Pos="7.78" Num="2" Type="cue" />
+</Song>`;
+
+    const beforeSec = Math.floor(Date.now() / 1000);
+    const { dbiXml } = buildDbiXmlForSave({
+      sourceSongOrDbiXml: origSongXml,
+      targetVdjEditPath: 'D:\\Track (Edit).vdjedit',
+      hasVideoClips: true,
+      audioEdits: [],
+      remapPoisFromOriginal: false,
+      sourceDuration: 125,
+    });
+
+    const lastModMatch = /LastModified="(\d+)"/.exec(dbiXml);
+    expect(lastModMatch).not.toBeNull();
+    expect(Number(lastModMatch![1])).toBeGreaterThanOrEqual(beforeSec);
+
+    const doc = parseVdjEditXml(SAMPLE_VIDEO_EDIT);
+    doc.rawDbiXml = dbiXml;
+    doc.videoFxClips = [
+      {
+        id: 'fx1',
+        preset: 'colorize',
+        vdjName: 'colorize',
+        label: 'Colorize',
+        pos: 0.0,
+        length: 2.0,
+        syntax: 'video_fx_select',
+        sliderValue: 58,
+      },
+      {
+        id: 'fx2',
+        preset: 'colorize',
+        vdjName: 'colorize',
+        label: 'Colorize',
+        pos: 2.0,
+        length: 2.0,
+        syntax: 'video_fx_select',
+        sliderValue: 42,
+      },
+      {
+        id: 'fx3',
+        preset: 'colorize',
+        vdjName: 'colorize',
+        label: 'Colorize',
+        pos: 4.0,
+        length: 2.0,
+        syntax: 'video_fx_select',
+        sliderValue: 87,
+      },
+    ];
+
+    const xml = serializeVdjEditXml(doc);
+
+    // Native VirtualDJ Video FX syntax with video_fx_slider
+    expect(xml).toContain(
+      `<Poi Name="Colorize On" Pos="0.0" Num="-1" Type="action" Action="video_fx_select &apos;colorize&apos; &amp; video_fx on &amp; video_fx_slider 1 58%" />`
+    );
+    expect(xml).toContain(
+      `<Poi Name="Colorize On" Pos="2.0" Num="-1" Type="action" Action="video_fx_select &apos;colorize&apos; &amp; video_fx on &amp; video_fx_slider 1 42%" />`
+    );
+    expect(xml).toContain(
+      `<Poi Name="Colorize On" Pos="4.0" Num="-1" Type="action" Action="video_fx_select &apos;colorize&apos; &amp; video_fx on &amp; video_fx_slider 1 87%" />`
+    );
+    // No colliding Off at 2.0 or 4.0; single clean Off at 6.0!
+    expect((xml.match(/Name="Colorize Off"/g) ?? []).length).toBe(1);
+    expect(xml).toContain(
+      `<Poi Name="Colorize Off" Pos="6.0" Num="-1" Type="action" Action="video_fx_select &apos;colorize&apos; &amp; video_fx off" />`
+    );
+
+    // All <Poi> tags strictly sorted by Pos ascending (0.0 -> 0.036 -> 2.0 -> 4.0 -> 6.0 -> 7.78)
+    const poiPositions = [...xml.matchAll(/<Poi\b[^>]*Pos="([^"]+)"/g)].map((m) =>
+      Number(m[1])
+    );
+    expect(poiPositions).toEqual([0, 0.036, 2, 4, 6, 7.78]);
+
+    // <dbi FileSize="..."> accurately matches actual UTF-8 byte length of the .vdjedit (NOT 4180334!)
+    const fileSizeMatch = /<dbi\b[^>]*FileSize="(\d+)"/.exec(xml);
+    expect(fileSizeMatch).not.toBeNull();
+    expect(Number(fileSizeMatch![1])).toBe(new TextEncoder().encode(xml).length);
+
+    // Round-trip restores all 3 consecutive Colorize clips with exact hue sliders!
+    const reparsed = parseVdjEditXml(xml);
+    expect(reparsed.videoFxClips).toHaveLength(3);
+    expect(reparsed.videoFxClips.map((c) => [c.pos, c.length, c.sliderValue])).toEqual([
+      [0, 2, 58],
+      [2, 2, 42],
+      [4, 2, 87],
+    ]);
+  });
+
+  it('exports, formats, and round-trips all 5 VirtualDJ Colorize sliders (Color, Strength, Saturation, Speed, Brightness)', () => {
+    const colorizeDef = getVideoFxPreset('colorize');
+    expect(colorizeDef.sliders?.map((s) => s.label)).toEqual([
+      'Color',
+      'Strength',
+      'Saturation',
+      'Speed',
+      'Brightness',
+    ]);
+    expect(formatVdjSliderDisplay(colorizeDef.sliders![0], 68)).toBe('245°');
+    expect(formatVdjSliderDisplay(colorizeDef.sliders![1], 0)).toBe('0%');
+    expect(formatVdjSliderDisplay(colorizeDef.sliders![2], 100)).toBe('100%');
+    expect(formatVdjSliderDisplay(colorizeDef.sliders![3], 0)).toBe('OFF');
+    expect(formatVdjSliderDisplay(colorizeDef.sliders![4], 72)).toBe('+44%');
+    expect(formatVdjSliderDisplay(colorizeDef.sliders![4], 50)).toBe('0%');
+    expect(formatVdjSliderDisplay(colorizeDef.sliders![4], 25)).toBe('-50%');
+
+    const doc = parseVdjEditXml(SAMPLE_VIDEO_EDIT);
+    doc.videoFxClips = [
+      {
+        id: 'fx_col5',
+        preset: 'colorize',
+        vdjName: 'colorize',
+        label: 'Colorize',
+        pos: 4.0,
+        length: 8.0,
+        syntax: 'video_fx_select',
+        sliderValue: 68,
+        sliders: {
+          1: 68,
+          2: 0,
+          3: 100,
+          4: 0,
+          5: 72,
+        },
+      },
+    ];
+
+    const xml = serializeVdjEditXml(doc);
+    expect(xml).toContain(
+      `<Poi Name="Colorize On" Pos="4.0" Num="-1" Type="action" Action="video_fx_select &apos;colorize&apos; &amp; video_fx on &amp; video_fx_slider 1 68% &amp; video_fx_slider 2 0% &amp; video_fx_slider 3 100% &amp; video_fx_slider 4 0% &amp; video_fx_slider 5 72%" />`
+    );
+
+    const reparsed = parseVdjEditXml(xml);
+    expect(reparsed.videoFxClips).toHaveLength(1);
+    expect(reparsed.videoFxClips[0].sliders).toEqual({
+      1: 68,
+      2: 0,
+      3: 100,
+      4: 0,
+      5: 72,
+    });
+    expect(reparsed.videoFxClips[0].sliderValue).toBe(68);
+  });
+
+  it('exports and round-trips multi-slider VirtualDJ presets (Strobe, Boom Auto, Shake, Video Rotation, Blur)', () => {
+    const doc = parseVdjEditXml(SAMPLE_VIDEO_EDIT);
+    doc.videoFxClips = [
+      {
+        id: 'fx_strobe',
+        preset: 'strobe',
+        vdjName: 'strobe',
+        label: 'Strobe',
+        pos: 2.0,
+        length: 2.0,
+        syntax: 'video_fx_select',
+        sliders: getDefaultSlidersForPreset('strobe'),
+      },
+      {
+        id: 'fx_boom',
+        preset: 'boom',
+        vdjName: 'boom auto',
+        label: 'Boom Auto',
+        pos: 6.0,
+        length: 2.0,
+        syntax: 'video_fx_select',
+        sliders: getDefaultSlidersForPreset('boom'),
+      },
+      {
+        id: 'fx_shake',
+        preset: 'shake',
+        vdjName: 'shake',
+        label: 'Shake',
+        pos: 10.0,
+        length: 2.0,
+        syntax: 'video_fx_select',
+        sliders: getDefaultSlidersForPreset('shake'),
+      },
+      {
+        id: 'fx_rot',
+        preset: 'video_rotation',
+        vdjName: 'VideoRotation',
+        label: 'Video Rotation',
+        pos: 14.0,
+        length: 2.0,
+        syntax: 'video_fx_select',
+        sliders: getDefaultSlidersForPreset('video_rotation'),
+      },
+    ];
+
+    const xml = serializeVdjEditXml(doc);
+    expect(xml).toContain(
+      `Action="video_fx_select &apos;strobe&apos; &amp; video_fx on &amp; video_fx_slider 1 48% &amp; video_fx_slider 2 0%"`
+    );
+    expect(xml).toContain(
+      `Action="video_fx_select &apos;boom auto&apos; &amp; video_fx on &amp; video_fx_slider 1 27% &amp; video_fx_slider 2 40%"`
+    );
+    expect(xml).toContain(
+      `Action="video_fx_select &apos;shake&apos; &amp; video_fx on &amp; video_fx_slider 1 42% &amp; video_fx_slider 2 0%"`
+    );
+    expect(xml).toContain(
+      `Action="video_fx_select &apos;VideoRotation&apos; &amp; video_fx on &amp; video_fx_slider 1 100% &amp; video_fx_slider 2 0% &amp; video_fx_slider 3 8% &amp; video_fx_slider 4 25%"`
+    );
+
+    const reparsed = parseVdjEditXml(xml);
+    expect(reparsed.videoFxClips).toHaveLength(4);
+    expect(reparsed.videoFxClips.map((c) => c.preset)).toEqual([
+      'strobe',
+      'boom',
+      'shake',
+      'video_rotation',
+    ]);
+    expect(reparsed.videoFxClips[1].sliders).toEqual({ 1: 27, 2: 40 });
+    expect(reparsed.videoFxClips[2].sliders).toEqual({ 1: 42, 2: 0 });
+    expect(reparsed.videoFxClips[3].sliders).toEqual({ 1: 100, 2: 0, 3: 8, 4: 25 });
+  });
+
+  it('detects song phases onto beatgrid bars and exports/round-trips VirtualDJ Type="remix" POIs with exact ARGB colors', () => {
+    // Verify VirtualDJ ARGB color conversion matches real VDJ database.xml values
+    expect(hexToVdjArgb('#4a86e6')).toBe('4283074278');
+    expect(vdjArgbToHex('4283074278')).toBe('#4a86e6');
+    expect(getSongPhasePreset('intro').vdjColor).toBe('4283074278');
+    expect(getSongPhasePreset('verse').vdjColor).toBe('4278255360');
+    expect(getSongPhasePreset('chorus').vdjColor).toBe('4294901760');
+    expect(getSongPhasePreset('breakdown').vdjColor).toBe('4294967040');
+
+    // Synthetic 160s track @ 120 BPM (bar = 2.0s, 80 bars):
+    // Bars 0-8: Intro (0.25), 8-24: Verse (0.55), 24-40: Chorus (0.95),
+    // 40-56: Verse 2 (0.55), 56-64: Breakdown (0.20), 64-72: Chorus 2 (0.95), 72-80: Outro (0.25)
+    const pps = 100;
+    const duration = 160;
+    const peaks = new Float32Array(duration * pps);
+    const fillBars = (b0: number, b1: number, amp: number) => {
+      for (let i = b0 * 2 * pps; i < b1 * 2 * pps; i++) {
+        peaks[i] = amp;
+      }
+    };
+    fillBars(0, 8, 0.25);
+    fillBars(8, 24, 0.55);
+    fillBars(24, 40, 0.95);
+    fillBars(40, 56, 0.55);
+    fillBars(56, 64, 0.2);
+    fillBars(64, 72, 0.95);
+    fillBars(72, 80, 0.25);
+
+    const detected = detectSongPhasesFromWaveform({
+      peaks,
+      peaksPerSec: pps,
+      duration,
+      beatDuration: 0.5,
+      phase: 0,
+    });
+
+    expect(detected.length).toBeGreaterThanOrEqual(5);
+    expect(detected[0].kind).toBe('intro');
+    expect(detected[detected.length - 1].kind).toBe('outro');
+    expect(detected.some((p) => p.kind === 'chorus')).toBe(true);
+    expect(detected.some((p) => p.kind === 'breakdown')).toBe(true);
+
+    // Export into .vdjedit XML and verify exact VirtualDJ <Poi ... Type="remix" /> tags + clean round-trip
+    const doc = parseVdjEditXml(SAMPLE_VIDEO_EDIT);
+    doc.songPhases = detected;
+    const xml = serializeVdjEditXml(doc);
+    expect(xml).toContain(`<Poi Name="Intro" Pos="0.0" Color="4283074278" Type="remix" />`);
+    expect(xml).toContain(`Type="remix"`);
+
+    const reparsed = parseVdjEditXml(xml);
+    expect(reparsed.songPhases).toHaveLength(detected.length);
+    expect(reparsed.songPhases.map((p) => p.name)).toEqual(detected.map((p) => p.name));
+    expect(reparsed.songPhases[0].vdjColor).toBe('4283074278');
+
+    // Re-serializing produces zero duplicate remix POIs
+    const xml2 = serializeVdjEditXml(reparsed);
+    expect((xml2.match(/Type="remix"/g) ?? []).length).toBe(detected.length);
+
+    // Fresh document without rawDbiXml still gets <Scan ... Flag="32768" /> + Remix POIs so VirtualDJ preserves them
+    const freshDoc = parseVdjEditXml(SAMPLE_VIDEO_EDIT);
+    freshDoc.rawDbiXml = undefined;
+    freshDoc.meta.beatDuration = 0.5;
+    freshDoc.meta.phase = 0.04;
+    freshDoc.meta.songLength = 160;
+    freshDoc.songPhases = detected;
+    const freshXml = serializeVdjEditXml(freshDoc);
+    expect(freshXml).toContain('<Scan Version="801" Bpm="0.5" Phase="0.04" Flag="32768" />');
+    expect(freshXml).toContain('<Poi Name="Intro" Pos="0.0" Color="4283074278" Type="remix" />');
+  });
+
+  it('auto-increments versioned .vdjedit paths cleanly for fresh VirtualDJ imports', () => {
+    expect(computeNextVersionedPath('D:\\Song (SOUP! Video Edit).vdjedit')).toEqual({
+      nextPath: 'D:\\Song (SOUP! Video Edit) v2.vdjedit',
+      versionNumber: 2,
+    });
+    expect(computeNextVersionedPath('D:\\Song (SOUP! Video Edit) v2.vdjedit')).toEqual({
+      nextPath: 'D:\\Song (SOUP! Video Edit) v3.vdjedit',
+      versionNumber: 3,
+    });
+    expect(computeNextVersionedPath('D:\\Song (Edit v9).vdjedit')).toEqual({
+      nextPath: 'D:\\Song (Edit v10).vdjedit',
+      versionNumber: 10,
+    });
+  });
+
+  it('clears all existing hot cues and old remix points before writing Song Phase Remix POIs when clearHotCues is enabled', () => {
+    const richDbi = `<dbi FilePath="D:\\Artist - Don't Stop (SOUP! Video Edit).vdjedit" FileSize="2000" Flag="318767168">
+\t\t<Tags Author="Artist" Title="Don&apos;t Stop" Flag="1" />
+\t\t<Infos SongLength="200.0" LastModified="1797150000" />
+\t\t<Scan Version="801" Bpm="0.5" Phase="0.02" Flag="32770" />
+\t\t<Poi Pos="0.02" Type="automix" Point="realStart" />
+\t\t<Poi Name="Start" Pos="0.02" Num="1" Type="cue" />
+\t\t<Poi Name="16beat" Pos="8.02" Num="2" Type="cue" />
+\t\t<Poi Pos="32.02" Type="beatgrid" />
+\t\t<Poi Name="Break 1" Pos="64.02" Type="remix" />
+\t\t<Poi Name="End Break 1" Pos="80.02" Type="remix" />
+\t\t<Poi Name="Melody UnMute" Pos="16.02" Num="-1" Type="action" Action="stem Melody 1" />
+\t</dbi>`;
+
+    const stripped = stripHotCuesAndRemixPoisFromDbi(richDbi);
+    expect(stripped.removedCues).toBe(2);
+    expect(stripped.removedRemix).toBe(2);
+    expect(stripped.dbiXml).not.toContain('Type="cue"');
+    expect(stripped.dbiXml).not.toContain('Type="remix"');
+    expect(stripped.dbiXml).toContain('Type="beatgrid"');
+    expect(stripped.dbiXml).toContain('Type="automix"');
+    expect(stripped.dbiXml).toContain('stem Melody 1');
+
+    const doc = parseVdjEditXml(SAMPLE_VIDEO_EDIT);
+    doc.source = "D:\\Artist - Don't Stop.mp3";
+    doc.rawDbiXml = richDbi;
+    doc.songPhases = [
+      {
+        id: 'p1',
+        kind: 'intro',
+        name: 'Intro',
+        pos: 0.02,
+        color: '#4a86e6',
+        vdjColor: '4283074278',
+      },
+      {
+        id: 'p2',
+        kind: 'chorus',
+        name: 'Chorus',
+        pos: 32.02,
+        color: '#ef4444',
+        vdjColor: '4294901760',
+      },
+    ];
+
+    const xml = serializeVdjEditXml(doc, { clearHotCues: true });
+    // Apostrophes escaped to &apos; matching VirtualDJ native XML
+    expect(xml).toContain('source="D:\\Artist - Don&apos;t Stop.mp3"');
+    // Old hot cues & old Break 1/End Break 1 remix POIs are completely removed
+    expect(xml).not.toContain('Type="cue"');
+    expect(xml).not.toContain('Name="Start"');
+    expect(xml).not.toContain('Name="16beat"');
+    expect(xml).not.toContain('Name="Break 1"');
+    expect(xml).not.toContain('Name="End Break 1"');
+    // Structural POIs & new Song Phase Remix POIs are cleanly preserved
+    expect(xml).toContain('Type="beatgrid"');
+    expect(xml).toContain('Point="realStart"');
+    expect(xml).toContain('Action="stem Melody 1"');
+    expect(xml).toContain('<Poi Name="Intro" Pos="0.02" Color="4283074278" Type="remix" />');
+    expect(xml).toContain('<Poi Name="Chorus" Pos="32.02" Color="4294901760" Type="remix" />');
+    expect((xml.match(/Type="remix"/g) ?? []).length).toBe(2);
+
+    // Default behavior (clearHotCues omitted/false): clears ONLY existing Type="remix" POIs
+    // while keeping ALL existing Type="cue" hot cues intact!
+    const xmlKeepCues = serializeVdjEditXml(doc);
+    expect(xmlKeepCues).toContain('Name="Start" Pos="0.02" Num="1" Type="cue"');
+    expect(xmlKeepCues).toContain('Name="16beat" Pos="8.02" Num="2" Type="cue"');
+    expect(xmlKeepCues).not.toContain('Name="Break 1"');
+    expect(xmlKeepCues).not.toContain('Name="End Break 1"');
+    expect(xmlKeepCues).toContain('<Poi Name="Intro" Pos="0.02" Color="4283074278" Type="remix" />');
+    expect(xmlKeepCues).toContain('<Poi Name="Chorus" Pos="32.02" Color="4294901760" Type="remix" />');
+    expect((xmlKeepCues.match(/Type="remix"/g) ?? []).length).toBe(2);
+  });
+
+  it('keeps 100% of Song Phases on tracks with Track Cleaner <cut> edits and round-trips edited timestamps losslessly', () => {
+    // Mirrors Justin Bieber - Up All Night (100 BPM, 0.60s beat, 2.40s bar, ~192s source)
+    // with cuts [16.8..81.6] and [115.2..172.8] -> 69.6s edited length
+    const audioEdits = [
+      { id: 'c1', kind: 'cut' as const, pos: 16.8, length: 64.8 },
+      { id: 'c2', kind: 'cut' as const, pos: 115.2, length: 57.6 },
+    ];
+    const pps = 50;
+    const duration = 192;
+    const peaks = new Float32Array(duration * pps);
+    const fillRange = (t0: number, t1: number, amp: number) => {
+      for (let i = Math.floor(t0 * pps); i < Math.min(peaks.length, Math.floor(t1 * pps)); i++) {
+        peaks[i] = amp;
+      }
+    };
+    fillRange(0, 16.8, 0.25); // Intro (audible)
+    fillRange(16.8, 81.6, 0.9); // Cut #1 (removed!)
+    fillRange(81.6, 98.4, 0.55); // Verse (audible)
+    fillRange(98.4, 115.2, 0.95); // Chorus (audible)
+    fillRange(115.2, 172.8, 0.4); // Cut #2 (removed!)
+    fillRange(172.8, 192, 0.25); // Outro (audible)
+
+    const detected = detectSongPhasesFromWaveform({
+      peaks,
+      peaksPerSec: pps,
+      duration,
+      beatDuration: 0.6,
+      phase: 0.02,
+      audioEdits,
+    });
+
+    // Must detect at least 4 audible phases (Intro, cut-resume Verse, Chorus, cut-resume Outro)
+    expect(detected.length).toBeGreaterThanOrEqual(4);
+    // ZERO detected phases may fall strictly inside either <cut> region
+    for (const ph of detected) {
+      expect(ph.pos > 16.85 && ph.pos < 81.55).toBe(false);
+      expect(ph.pos > 115.25 && ph.pos < 172.75).toBe(false);
+    }
+
+    // Export into .vdjedit XML -> 100% of detected phases must survive export!
+    const doc = parseVdjEditXml(SAMPLE_AUDIO_EDIT);
+    doc.audioEdits = audioEdits;
+    doc.songPhases = detected;
+    const xml1 = serializeVdjEditXml(doc, { clearHotCues: true });
+    expect((xml1.match(/Type="remix"/g) ?? []).length).toBe(detected.length);
+
+    // Inverse unmapping restores exact source timestamps on re-open & re-save!
+    expect(unmapPoiPositionFromAudioEdits(0.02, audioEdits)).toBeCloseTo(0.02, 2);
+    expect(unmapPoiPositionFromAudioEdits(16.82, audioEdits)).toBeCloseTo(81.62, 2);
+    expect(unmapPoiPositionFromAudioEdits(50.42, audioEdits)).toBeCloseTo(172.82, 2);
+
+    const reparsed = parseVdjEditXml(xml1);
+    expect(reparsed.songPhases).toHaveLength(detected.length);
+    const xml2 = serializeVdjEditXml(reparsed, { clearHotCues: true });
+    expect((xml2.match(/Type="remix"/g) ?? []).length).toBe(detected.length);
+
+    // Even if a user manually drops a phase inside a <cut>, export carries it to the cut exit seam
+    const manualDoc = parseVdjEditXml(SAMPLE_AUDIO_EDIT);
+    manualDoc.audioEdits = audioEdits;
+    manualDoc.songPhases = [
+      { id: 'm1', kind: 'intro', name: 'Intro', pos: 0.02, color: '#4a86e6', vdjColor: '4283074278' },
+      { id: 'm2', kind: 'chorus', name: 'Chorus', pos: 48.0, color: '#ef4444', vdjColor: '4294901760' },
+      { id: 'm3', kind: 'outro', name: 'Outro', pos: 172.82, color: '#4a86e6', vdjColor: '4283074278' },
+    ];
+    const manualXml = serializeVdjEditXml(manualDoc, { clearHotCues: true });
+    expect(manualXml).toContain('Name="Intro" Pos="0.02"');
+    expect(manualXml).toContain('Name="Chorus" Pos="16.8"');
+    expect(manualXml).toContain('Name="Outro" Pos="50.42"');
+    expect((manualXml.match(/Type="remix"/g) ?? []).length).toBe(3);
+  });
+
+  it('parses VirtualDJ extra.db word-by-word lyrics, groups lines, flags explicit words, and resolves active karaoke word', () => {
+    const sampleVdjExtraDb = `[4.63-5.11] Guilty
+[5.99-6.75] conscience.
+[15.57-15.75] There
+[15.85-16.09] goes
+[16.13-16.29] my
+[16.41-16.81] fucking
+[16.93-17.71] conscience.`;
+
+    const parsed = parseVdjLyricsText(sampleVdjExtraDb);
+    expect(parsed.words).toHaveLength(7);
+    expect(parsed.lines).toHaveLength(2);
+    expect(parsed.lines[0].text).toBe('Guilty conscience.');
+    expect(parsed.lines[0].hasExplicit).toBe(false);
+    expect(parsed.lines[1].text).toBe('There goes my fucking conscience.');
+    expect(parsed.lines[1].hasExplicit).toBe(true);
+    expect(isExplicitLyricWord('fucking')).toBe(true);
+    expect(isExplicitLyricWord('conscience.')).toBe(false);
+
+    const active = findActiveLyricAtTime(
+      { source: 'vdj-extra-db', words: parsed.words, lines: parsed.lines },
+      16.5
+    );
+    expect(active.lineIndex).toBe(1);
+    expect(active.activeWordIndex).toBe(3); // "fucking"
+
+    // Also verifies standard .lrc sidecar parsing fallback
+    const lrcParsed = parseVdjLyricsText('[00:15.03] Don\'t tell \'em\n[00:18.51] You ain\'t gotta tell em');
+    expect(lrcParsed.lines).toHaveLength(2);
+    expect(lrcParsed.lines[0].start).toBeCloseTo(15.03, 2);
+    expect(lrcParsed.lines[1].start).toBeCloseTo(18.51, 2);
+  });
+
+  it('removes an individual VirtualDJ Hot Cue or clears only Hot Cues while keeping Remix Points, Beatgrid, and Action POIs', () => {
+    const sampleDbi = `<dbi FilePath="D:\\Track.vdjedit" FileSize="1000" Flag="318767168">
+\t\t<Tags Author="Artist" Title="Track" />
+\t\t<Infos SongLength="180.0" />
+\t\t<Scan Version="801" Bpm="0.5" Phase="0.02" Flag="32770" />
+\t\t<Poi Name="Start" Pos="0.02" Num="1" Type="cue" />
+\t\t<Poi Name="16beat" Pos="8.02" Num="2" Type="cue" />
+\t\t<Poi Pos="0.02" Type="beatgrid" />
+\t\t<Poi Name="Intro" Pos="0.02" Color="4283074278" Type="remix" />
+\t\t<Poi Name="Colorize On" Pos="8.02" Num="-1" Type="action" Action="video_fx_select &apos;colorize&apos; &amp; video_fx on" />
+\t</dbi>`;
+
+    // Individual deletion of Hot Cue #2 "16beat" leaves Hot Cue #1, Beatgrid, Intro remix, and Colorize On intact!
+    const single = removeCueFromDbi(sampleDbi, {
+      pos: 8.02,
+      type: 'cue',
+      num: 2,
+      name: '16beat',
+    });
+    expect(single.removed).toBe(true);
+    expect(single.dbiXml).toContain('Name="Start" Pos="0.02" Num="1" Type="cue"');
+    expect(single.dbiXml).not.toContain('Name="16beat"');
+    expect(single.dbiXml).toContain('Type="beatgrid"');
+    expect(single.dbiXml).toContain('Name="Intro"');
+    expect(single.dbiXml).toContain('Name="Colorize On"');
+
+    // Clear all Hot Cues removes only Type="cue", keeping Remix, Beatgrid, and Action POIs intact!
+    const cleared = stripHotCuesOnlyFromDbi(sampleDbi);
+    expect(cleared.removedCues).toBe(2);
+    expect(cleared.dbiXml).not.toContain('Type="cue"');
+    expect(cleared.dbiXml).toContain('Type="beatgrid"');
+    expect(cleared.dbiXml).toContain('Name="Intro" Pos="0.02" Color="4283074278" Type="remix"');
+    expect(cleared.dbiXml).toContain('Name="Colorize On"');
+  });
+});

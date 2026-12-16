@@ -1,0 +1,2883 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  AudioEditClip,
+  AudioEditKind,
+  CacheQuality,
+  EditTool,
+  MediaBinItem,
+  SelectionTarget,
+  SnapDivision,
+  SongPhaseKind,
+  SongPhaseMarker,
+  StemBundleEntry,
+  StemMode,
+  TimelineClipboardItem,
+  TrackLyricsData,
+  VdjCuePoint,
+  VdjEditDocument,
+  VdjLibraryEditEntry,
+  VideoCacheSummary,
+  VideoEditClip,
+  VideoFxActionClip,
+  VideoFxPresetId,
+  VideoLayerState,
+} from '../shared/types';
+import { getDefaultSlidersForPreset, getVideoFxPreset } from '../shared/videoFx';
+import {
+  detectSongPhasesFromWaveform,
+  getSongPhasePreset,
+  nextPhaseNameForKind,
+} from '../shared/songPhases';
+import { parseVdjLyricsText } from '../shared/lyrics';
+import {
+  buildDbiXmlForSave,
+  computeNextVersionedPath,
+  createClipId,
+  createEmptyDocument,
+  extractSongPhasesFromCues,
+  parseDbiMetadata,
+  parseVdjEditXml,
+  removeCueFromDbi,
+  serializeVdjEditXml,
+  stripHotCuesAndRemixPoisFromDbi,
+  stripHotCuesOnlyFromDbi,
+} from '../shared/vdjedit';
+import {
+  applyRippleDelete,
+  applyRippleDuplicateNext,
+  applySpeedToVideoClip,
+  clamp,
+  computeEditedDuration,
+  findBestWaveformAlignment,
+  findTwoAnchorStretchAlignment,
+  formatTimecode,
+  getClipPlaybackRate,
+  snapTime,
+  splitAudioEditAt,
+  splitVideoClipAt,
+} from '../shared/timelineMath';
+import { useWaveformStore } from './hooks/useWaveformStore';
+import { usePlaybackEngine } from './hooks/usePlaybackEngine';
+import { HeaderBar } from './components/HeaderBar';
+import { MediaBin } from './components/MediaBin';
+import { ProgramMonitor } from './components/ProgramMonitor';
+import { InspectorPanel } from './components/InspectorPanel';
+import { Timeline } from './components/Timeline';
+import { LibraryModal, XmlModal } from './components/XmlModal';
+import { ManualModal } from './components/ManualModal';
+import { CacheModal } from './components/CacheModal';
+import {
+  ProjectLoadingBar,
+  type ProjectOpeningState,
+} from './components/ProjectLoadingBar';
+
+const VIDEO_EXTS = ['.mp4', '.mov', '.m4v', '.webm', '.mkv', '.avi'];
+const MAX_HISTORY = 80;
+
+function isVideoPath(p: string): boolean {
+  const lower = p.toLowerCase();
+  return VIDEO_EXTS.some((ext) => lower.endsWith(ext));
+}
+
+function buildDefaultLayers(count: number): VideoLayerState[] {
+  const safeCount = Math.max(2, count);
+  return Array.from({ length: safeCount }, (_, idx) => ({
+    index: idx,
+    name: idx === 0 ? 'Original Video' : idx === 1 ? 'Remix Layer' : `Video Layer ${idx + 1}`,
+    visible: true,
+    // Keep V1 audio audible by default so users can immediately hear & line up original video audio!
+    audioMuted: idx !== 0,
+    audioSolo: false,
+    audioVolume: 0.85,
+    stemMode: 'full',
+  }));
+}
+
+export const App: React.FC = () => {
+  const [doc, setDoc] = useState<VdjEditDocument>(() => createEmptyDocument());
+  const [past, setPast] = useState<VdjEditDocument[]>([]);
+  const [future, setFuture] = useState<VdjEditDocument[]>([]);
+  const [currentFilePath, setCurrentFilePath] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);
+
+  const [videoLayers, setVideoLayers] = useState<VideoLayerState[]>(() =>
+    buildDefaultLayers(2)
+  );
+  const [showWaveformOverlay, setShowWaveformOverlay] = useState<boolean>(true);
+  const [audioMixBalance, setAudioMixBalance] = useState<number>(0.35);
+  const [baseAudioMuted, setBaseAudioMuted] = useState<boolean>(false);
+  const [baseAudioSolo, setBaseAudioSolo] = useState<boolean>(false);
+
+  const [mediaBin, setMediaBin] = useState<MediaBinItem[]>([]);
+  const [activeSourceBinId, setActiveSourceBinId] = useState<string | null>(null);
+  const [monitorTab, setMonitorTab] = useState<'program' | 'source' | 'lyrics'>('program');
+  const [trackLyrics, setTrackLyrics] = useState<TrackLyricsData | null>(null);
+  const [showLyricsOverlay, setShowLyricsOverlay] = useState<boolean>(true);
+
+  const [selection, setSelection] = useState<SelectionTarget>(null);
+  const [clipboard, setClipboard] = useState<TimelineClipboardItem | null>(null);
+  const [tool, setTool] = useState<EditTool>('select');
+  const [snapDivision, setSnapDivision] = useState<SnapDivision>(1);
+  const [bpm, setBpm] = useState<number>(120);
+  const [phase, setPhase] = useState<number>(0);
+
+  const [previewEdited, setPreviewEdited] = useState<boolean>(true);
+  const [masterVolume, setMasterVolume] = useState<number>(0.85);
+  const [masterMuted, setMasterMuted] = useState<boolean>(false);
+  const [mediaDuration, setMediaDuration] = useState<number>(0);
+
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    try {
+      return localStorage.getItem('remix-soup-theme') === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(true);
+
+  useEffect(() => {
+    if (!window.vdjApi) return;
+    window.vdjApi.getFullscreen().then(setIsFullscreen).catch(() => {});
+    return window.vdjApi.onFullscreenChanged(setIsFullscreen);
+  }, []);
+
+  // Resizable panel layout (Media Pool width, Inspector width, Timeline height) persisted to localStorage
+  const DEFAULT_MEDIA_W = 270;
+  const DEFAULT_INSPECTOR_W = 285;
+  const DEFAULT_TIMELINE_H = 345;
+  const [panelLayout, setPanelLayout] = useState<{
+    mediaWidth: number;
+    inspectorWidth: number;
+    timelineHeight: number;
+  }>(() => {
+    try {
+      const raw = localStorage.getItem('remix-soup-layout');
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<{
+          mediaWidth: number;
+          inspectorWidth: number;
+          timelineHeight: number;
+        }>;
+        return {
+          mediaWidth:
+            typeof parsed.mediaWidth === 'number' && parsed.mediaWidth >= 170
+              ? parsed.mediaWidth
+              : DEFAULT_MEDIA_W,
+          inspectorWidth:
+            typeof parsed.inspectorWidth === 'number' && parsed.inspectorWidth >= 210
+              ? parsed.inspectorWidth
+              : DEFAULT_INSPECTOR_W,
+          timelineHeight:
+            typeof parsed.timelineHeight === 'number' && parsed.timelineHeight >= 180
+              ? parsed.timelineHeight
+              : DEFAULT_TIMELINE_H,
+        };
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {
+      mediaWidth: DEFAULT_MEDIA_W,
+      inspectorWidth: DEFAULT_INSPECTOR_W,
+      timelineHeight: DEFAULT_TIMELINE_H,
+    };
+  });
+  const [activeSplitter, setActiveSplitter] = useState<
+    'media' | 'inspector' | 'timeline' | null
+  >(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('remix-soup-layout', JSON.stringify(panelLayout));
+    } catch {
+      // ignore storage errors
+    }
+  }, [panelLayout]);
+
+  // Keep resized panel widths/heights safely inside current viewport bounds (prevents right/bottom clipping!)
+  useEffect(() => {
+    const clampLayoutToViewport = () => {
+      const winW = window.innerWidth || 1280;
+      const winH = window.innerHeight || 800;
+      setPanelLayout((prev) => {
+        const minCenter = 340;
+        const maxSideSum = Math.max(380, winW - minCenter - 28);
+        let mediaWidth = prev.mediaWidth;
+        let inspectorWidth = prev.inspectorWidth;
+        if (mediaWidth + inspectorWidth > maxSideSum) {
+          const scale = maxSideSum / (mediaWidth + inspectorWidth);
+          mediaWidth = Math.max(170, Math.floor(mediaWidth * scale));
+          inspectorWidth = Math.max(210, Math.floor(inspectorWidth * scale));
+        }
+        const timelineHeight = Math.max(180, Math.min(Math.max(220, winH - 240), prev.timelineHeight));
+        if (
+          mediaWidth === prev.mediaWidth &&
+          inspectorWidth === prev.inspectorWidth &&
+          timelineHeight === prev.timelineHeight
+        ) {
+          return prev;
+        }
+        return { mediaWidth, inspectorWidth, timelineHeight };
+      });
+    };
+    clampLayoutToViewport();
+    window.addEventListener('resize', clampLayoutToViewport);
+    return () => window.removeEventListener('resize', clampLayoutToViewport);
+  }, []);
+
+  const startPanelResize = useCallback(
+    (kind: 'media' | 'inspector' | 'timeline', e: React.MouseEvent) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const startLayout = { ...panelLayout };
+      setActiveSplitter(kind);
+      document.body.style.cursor = kind === 'timeline' ? 'row-resize' : 'col-resize';
+
+      const onMove = (ev: MouseEvent) => {
+        const winW = window.innerWidth || 1280;
+        const winH = window.innerHeight || 800;
+        if (kind === 'media') {
+          const maxW = Math.max(220, winW - startLayout.inspectorWidth - 360);
+          const next = Math.round(
+            Math.max(170, Math.min(maxW, startLayout.mediaWidth + (ev.clientX - startX)))
+          );
+          setPanelLayout((prev) => ({ ...prev, mediaWidth: next }));
+        } else if (kind === 'inspector') {
+          const maxW = Math.max(240, winW - startLayout.mediaWidth - 360);
+          const next = Math.round(
+            Math.max(210, Math.min(maxW, startLayout.inspectorWidth - (ev.clientX - startX)))
+          );
+          setPanelLayout((prev) => ({ ...prev, inspectorWidth: next }));
+        } else {
+          const maxH = Math.max(220, winH - 240);
+          const next = Math.round(
+            Math.max(180, Math.min(maxH, startLayout.timelineHeight - (ev.clientY - startY)))
+          );
+          setPanelLayout((prev) => ({ ...prev, timelineHeight: next }));
+        }
+      };
+
+      const onUp = () => {
+        setActiveSplitter(null);
+        document.body.style.cursor = '';
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    },
+    [panelLayout]
+  );
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem('remix-soup-theme', theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
+
+  const [showXmlModal, setShowXmlModal] = useState(false);
+  const [showLibraryModal, setShowLibraryModal] = useState(false);
+  const [showManualModal, setShowManualModal] = useState(false);
+  const [showCacheModal, setShowCacheModal] = useState(false);
+  const [cacheSummary, setCacheSummary] = useState<VideoCacheSummary | null>(null);
+  const [autoCache, setAutoCache] = useState<boolean>(true);
+  const [useCachedProxies, setUseCachedProxies] = useState<boolean>(true);
+  const [stemsMap, setStemsMap] = useState<Record<string, StemBundleEntry>>({});
+  const [baseStemMode, setBaseStemMode] = useState<StemMode>('full');
+  // Default false: always clear old Type="remix" POIs before writing Song Phases while KEEPING all Hot Cues!
+  const [clearHotCuesForPhases, setClearHotCuesForPhases] = useState<boolean>(false);
+  const [openingState, setOpeningState] = useState<ProjectOpeningState>({
+    active: false,
+    title: '',
+    detail: '',
+    progress: 0,
+  });
+  const [loadBarDismissed, setLoadBarDismissed] = useState(false);
+  const [justFinishedLoading, setJustFinishedLoading] = useState(false);
+  const wasBusyRef = useRef(false);
+  const [libraryEntries, setLibraryEntries] = useState<VdjLibraryEditEntry[]>([]);
+  const [libraryLoading, setLibraryLoading] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const baseAudioRef = useRef<HTMLMediaElement | null>(null);
+  const baseAcapellaRef = useRef<HTMLAudioElement | null>(null);
+  const baseInstrumentalRef = useRef<HTMLAudioElement | null>(null);
+  const layerStemAudioRefs = useRef<Map<number, HTMLAudioElement>>(new Map());
+  const layerDeckRefs = useRef<Map<string, HTMLVideoElement>>(new Map());
+  const dragSnapshotRef = useRef<VdjEditDocument | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => {
+      setToast((prev) => (prev === msg ? null : prev));
+    }, 3000);
+  }, []);
+
+  const commitDoc = useCallback((updater: (prev: VdjEditDocument) => VdjEditDocument) => {
+    setDoc((prev) => {
+      const next = updater(prev);
+      setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), prev]);
+      setFuture([]);
+      setDirty(true);
+      return next;
+    });
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    setPast((prevPast) => {
+      if (prevPast.length === 0) return prevPast;
+      const previous = prevPast[prevPast.length - 1];
+      setFuture((f) => [doc, ...f]);
+      setDoc(previous);
+      setDirty(true);
+      return prevPast.slice(0, -1);
+    });
+  }, [doc]);
+
+  const handleRedo = useCallback(() => {
+    setFuture((prevFuture) => {
+      if (prevFuture.length === 0) return prevFuture;
+      const [next, ...rest] = prevFuture;
+      setPast((p) => [...p, doc]);
+      setDoc(next);
+      setDirty(true);
+      return rest;
+    });
+  }, [doc]);
+
+  const beatDuration = bpm > 0 ? 60 / bpm : 0.5;
+  const baseIsVideo = isVideoPath(doc.source);
+
+  // Helper: map any source path to its active VDJ stem audio path (Acapella / Instrumental / Full)
+  const resolveStemPath = useCallback(
+    (sourcePath: string, mode: StemMode): string => {
+      if (!sourcePath || mode === 'full') return sourcePath;
+      const bundle = stemsMap[sourcePath];
+      if (bundle?.status === 'ready') {
+        if (mode === 'acapella' && bundle.acapellaPath) return bundle.acapellaPath;
+        if (mode === 'instrumental' && bundle.instrumentalPath) return bundle.instrumentalPath;
+      }
+      return sourcePath;
+    },
+    [stemsMap]
+  );
+
+  // Raw media sources used in the project (for auto-discovering existing .vdjstems files)
+  const rawProjectMediaPaths = useMemo(() => {
+    const paths = new Set<string>();
+    if (doc.source) paths.add(doc.source);
+    for (const vc of doc.videoClips) {
+      if (vc.source) paths.add(vc.source);
+    }
+    return Array.from(paths);
+  }, [doc.source, doc.videoClips]);
+
+  const rawProjectMediaKey = rawProjectMediaPaths.join('|');
+
+  // Subscribe to VirtualDJ .vdjstems detection/demux updates
+  useEffect(() => {
+    if (!window.vdjApi) return;
+    window.vdjApi.getAllStems().then((entries) => {
+      if (entries) setStemsMap(entries);
+    });
+    return window.vdjApi.onStemsUpdated((entries) => {
+      setStemsMap(entries);
+    });
+  }, []);
+
+  // Automatically locate & load existing .vdjstems files for base track + video clips
+  useEffect(() => {
+    if (!window.vdjApi || rawProjectMediaPaths.length === 0) return;
+    window.vdjApi.prepareStems(rawProjectMediaPaths).then((entries) => {
+      if (entries) setStemsMap(entries);
+    });
+  }, [rawProjectMediaKey]);
+
+  // Automatically load existing VirtualDJ synced lyrics from extra.db (read-only) or sidecar .lrc
+  useEffect(() => {
+    let cancelled = false;
+    if (!window.vdjApi || (!doc.source && !doc.meta.audioSig)) {
+      setTrackLyrics(null);
+      return;
+    }
+    window.vdjApi
+      .lookupVdjLyrics({ filePath: doc.source, audioSig: doc.meta.audioSig })
+      .then((res) => {
+        if (cancelled) return;
+        if (!res || !res.rawText) {
+          setTrackLyrics(null);
+          return;
+        }
+        const parsed = parseVdjLyricsText(res.rawText);
+        if (parsed.lines.length === 0) {
+          setTrackLyrics(null);
+          return;
+        }
+        setTrackLyrics({
+          source: res.source,
+          audioSig: res.audioSig,
+          dbPath: res.dbPath,
+          words: parsed.words,
+          lines: parsed.lines,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setTrackLyrics(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [doc.source, doc.meta.audioSig]);
+
+  const getLayerStemMode = useCallback(
+    (layerIdx: number): StemMode =>
+      videoLayers.find((l) => l.index === layerIdx)?.stemMode ?? 'full',
+    [videoLayers]
+  );
+
+  // Decode 100Hz waveforms for active per-track stem mode of base track + every video clip!
+  const allMediaPathsToDecode = useMemo(() => {
+    const paths: string[] = [];
+    if (doc.source) {
+      paths.push(resolveStemPath(doc.source, baseStemMode));
+    }
+    for (const vc of doc.videoClips) {
+      if (vc.source) {
+        const layerMode = getLayerStemMode(vc.layer ?? 0);
+        paths.push(resolveStemPath(vc.source, layerMode));
+      }
+    }
+    return paths;
+  }, [doc.source, doc.videoClips, baseStemMode, getLayerStemMode, resolveStemPath]);
+
+  const waveformStore = useWaveformStore(allMediaPathsToDecode);
+  const activeBaseWaveformPath = doc.source
+    ? resolveStemPath(doc.source, baseStemMode)
+    : '';
+  const baseWaveform = activeBaseWaveformPath
+    ? waveformStore[activeBaseWaveformPath]
+    : undefined;
+
+  const sourceDuration = useMemo(() => {
+    const clipMax = Math.max(
+      0,
+      ...doc.videoClips.map((c) => c.pos + c.length),
+      ...doc.audioEdits.map((e) => e.pos + e.length)
+    );
+    return Math.max(
+      mediaDuration,
+      baseWaveform?.duration || 0,
+      doc.meta.songLength || 0,
+      clipMax
+    );
+  }, [mediaDuration, baseWaveform?.duration, doc.meta.songLength, doc.videoClips, doc.audioEdits]);
+
+  const editedDuration = useMemo(
+    () => computeEditedDuration(sourceDuration, doc.audioEdits),
+    [sourceDuration, doc.audioEdits]
+  );
+
+  const hiddenVideoLayers = useMemo(() => {
+    const s = new Set<number>();
+    for (const l of videoLayers) {
+      if (!l.visible) s.add(l.index);
+    }
+    return s;
+  }, [videoLayers]);
+
+  // Subscribe to background video cache updates from Electron main process
+  useEffect(() => {
+    if (!window.vdjApi) return;
+    window.vdjApi.getCacheSummary().then((sum) => {
+      if (sum) setCacheSummary(sum);
+    });
+    const unsub = window.vdjApi.onCacheUpdated((sum) => {
+      setCacheSummary(sum);
+    });
+    return unsub;
+  }, []);
+
+  // Collect all unique video files in the project (clips, media bin, and base track if video)
+  const projectVideoSources = useMemo(() => {
+    const set = new Set<string>();
+    if (doc.source && isVideoPath(doc.source)) set.add(doc.source);
+    for (const vc of doc.videoClips) {
+      if (vc.source && isVideoPath(vc.source)) set.add(vc.source);
+    }
+    for (const mb of mediaBin) {
+      if (mb.path && isVideoPath(mb.path)) set.add(mb.path);
+    }
+    return Array.from(set);
+  }, [doc.source, doc.videoClips, mediaBin]);
+
+  const projectVideoSourcesKey = projectVideoSources.join('|');
+
+  // Auto-inspect or auto-cache project videos in the background
+  useEffect(() => {
+    if (!window.vdjApi || projectVideoSources.length === 0) return;
+    if (autoCache) {
+      window.vdjApi.requestVideoCache(projectVideoSources).then((sum) => {
+        if (sum) setCacheSummary(sum);
+      });
+    } else {
+      window.vdjApi.inspectCacheSources(projectVideoSources).then((sum) => {
+        if (sum) setCacheSummary(sum);
+      });
+    }
+  }, [projectVideoSourcesKey, autoCache]);
+
+  const playback = usePlaybackEngine({
+    baseSourcePath: doc.source,
+    baseIsVideo,
+    duration: sourceDuration,
+    audioEdits: doc.audioEdits,
+    videoClips: doc.videoClips,
+    videoLayers,
+    cacheSummary,
+    useCachedProxies,
+    stemsMap,
+    baseStemMode,
+    previewEdited,
+    masterVolume,
+    masterMuted,
+    audioMixBalance,
+    baseAudioMuted,
+    baseAudioSolo,
+    baseAudioRef,
+    baseAcapellaRef,
+    baseInstrumentalRef,
+    layerStemAudioRefs,
+    layerDeckRefs,
+  });
+
+  // Load a parsed VdjEditDocument + hydrate Media Bin, layers & VirtualDJ beatgrid
+  const loadDocument = useCallback(
+    async (parsed: VdjEditDocument, filePath: string | null) => {
+      playback.pause();
+      setLoadBarDismissed(false);
+      const displayName = filePath
+        ? filePath.split(/[\\/]/).pop() ?? 'Project'
+        : 'Project';
+      setOpeningState({
+        active: true,
+        title: `Loading ${displayName}`,
+        detail: 'Reading VirtualDJ beatgrid & hot cues…',
+        progress: 22,
+      });
+
+      try {
+        let enrichedMeta = parsed.meta;
+
+        if (!enrichedMeta.bpm && parsed.source && window.vdjApi) {
+          try {
+            const dbMeta = await window.vdjApi.lookupVdjTrackMeta(parsed.source);
+            if (dbMeta) {
+              enrichedMeta = {
+                ...dbMeta,
+                ...enrichedMeta,
+                cues: enrichedMeta.cues.length > 0 ? enrichedMeta.cues : dbMeta.cues,
+              };
+            }
+          } catch {
+            // ignore
+          }
+        }
+
+        const maxLayer = parsed.videoClips.reduce((m, c) => Math.max(m, c.layer ?? 0), 0);
+        const layerCount = Math.max(2, parsed.videoLayerCount ?? 2, maxLayer + 1);
+        const initialPhases =
+          parsed.songPhases && parsed.songPhases.length > 0
+            ? parsed.songPhases
+            : extractSongPhasesFromCues(enrichedMeta.cues);
+        const finalDoc: VdjEditDocument = {
+          ...parsed,
+          videoLayerCount: layerCount,
+          songPhases: initialPhases,
+          meta: enrichedMeta,
+        };
+
+        setOpeningState({
+          active: true,
+          title: `Loading ${displayName}`,
+          detail: 'Initializing multi-layer timeline…',
+          progress: 48,
+        });
+
+        setDoc(finalDoc);
+        setVideoLayers(buildDefaultLayers(layerCount));
+        setPast([]);
+        setFuture([]);
+        setCurrentFilePath(filePath);
+        setDirty(false);
+        setSelection(null);
+        setMediaDuration(enrichedMeta.songLength ?? 0);
+        setBpm(enrichedMeta.bpm ? Number(enrichedMeta.bpm.toFixed(3)) : 120);
+        setPhase(enrichedMeta.phase ?? enrichedMeta.beatgridPos ?? 0);
+        playback.seek(0);
+
+        const uniqueClipSources: { source: string; size: number }[] = [];
+        for (const vc of finalDoc.videoClips) {
+          if (!vc.source) continue;
+          if (
+            uniqueClipSources.some(
+              (u) => u.source.toLowerCase() === vc.source.toLowerCase()
+            )
+          ) {
+            continue;
+          }
+          uniqueClipSources.push({ source: vc.source, size: vc.sourcesize });
+        }
+
+        const binItems: MediaBinItem[] = [];
+        for (let i = 0; i < uniqueClipSources.length; i++) {
+          const { source, size } = uniqueClipSources[i];
+          const clipName = source.split(/[\\/]/).pop() ?? source;
+          setOpeningState({
+            active: true,
+            title: `Loading ${displayName}`,
+            detail: `Scanning clip metadata (${i + 1}/${uniqueClipSources.length}): ${clipName}`,
+            progress: Math.round(52 + ((i + 1) / Math.max(1, uniqueClipSources.length)) * 42),
+          });
+          let vdjMeta = null;
+          if (window.vdjApi) {
+            try {
+              vdjMeta = await window.vdjApi.lookupVdjTrackMeta(source);
+            } catch {
+              // ignore
+            }
+          }
+          binItems.push({
+            id: createClipId('bin'),
+            path: source,
+            name: clipName,
+            size,
+            kind: 'video',
+            bpm: vdjMeta?.bpm,
+            beatDuration: vdjMeta?.beatDuration,
+            beatgridPos: vdjMeta?.beatgridPos,
+          });
+        }
+
+        setMediaBin(binItems);
+        setActiveSourceBinId(binItems[0]?.id ?? null);
+        setBaseStemMode('full');
+        setMonitorTab('program');
+        setOpeningState({
+          active: true,
+          title: `Loading ${displayName}`,
+          detail: 'Preparing waveforms & playback cache…',
+          progress: 100,
+        });
+      } finally {
+        setOpeningState({ active: false, title: '', detail: '', progress: 0 });
+      }
+    },
+    [playback]
+  );
+
+  // Layer Controls
+  const handleAddVideoLayer = useCallback(() => {
+    setVideoLayers((prev) => {
+      const nextIdx = prev.length;
+      return [
+        ...prev,
+        {
+          index: nextIdx,
+          name: `Video Layer ${nextIdx + 1}`,
+          visible: true,
+          audioMuted: true,
+          audioSolo: false,
+          audioVolume: 0.85,
+          stemMode: 'full',
+        },
+      ];
+    });
+    setDoc((prev) => ({
+      ...prev,
+      videoLayerCount: Math.max(prev.videoLayerCount, videoLayers.length + 1),
+    }));
+  }, [videoLayers.length]);
+
+  const handleChangeLayerStemMode = useCallback((layerIdx: number, mode: StemMode) => {
+    setVideoLayers((prev) =>
+      prev.map((l) => (l.index === layerIdx ? { ...l, stemMode: mode } : l))
+    );
+  }, []);
+
+  const handleToggleLayerVisible = useCallback((layerIdx: number) => {
+    setVideoLayers((prev) =>
+      prev.map((l) => (l.index === layerIdx ? { ...l, visible: !l.visible } : l))
+    );
+  }, []);
+
+  const handleToggleLayerAudioMute = useCallback((layerIdx: number) => {
+    setVideoLayers((prev) =>
+      prev.map((l) => (l.index === layerIdx ? { ...l, audioMuted: !l.audioMuted } : l))
+    );
+  }, []);
+
+  const handleToggleLayerAudioSolo = useCallback((layerIdx: number) => {
+    setVideoLayers((prev) =>
+      prev.map((l) => (l.index === layerIdx ? { ...l, audioSolo: !l.audioSolo } : l))
+    );
+  }, []);
+
+  // File Operations
+  const handleNew = useCallback(() => {
+    playback.pause();
+    setDoc(createEmptyDocument());
+    setVideoLayers(buildDefaultLayers(2));
+    setPast([]);
+    setFuture([]);
+    setCurrentFilePath(null);
+    setDirty(false);
+    setSelection(null);
+    setMediaBin([]);
+    setActiveSourceBinId(null);
+    setMediaDuration(0);
+    setBpm(120);
+    setPhase(0);
+    playback.seek(0);
+    showToast('Started new .vdjedit project');
+  }, [playback, showToast]);
+
+  const handleOpen = useCallback(async () => {
+    if (!window.vdjApi) return;
+    const res = await window.vdjApi.openVdjEditDialog();
+    if (!res) return;
+    try {
+      const parsed = parseVdjEditXml(res.content);
+      await loadDocument(parsed, res.filePath);
+      showToast(`Opened ${res.filePath.split(/[\\/]/).pop()}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to parse .vdjedit');
+    }
+  }, [loadDocument, showToast]);
+
+  const handleOpenLibrary = useCallback(async () => {
+    setShowLibraryModal(true);
+    if (!window.vdjApi) return;
+    setLibraryLoading(true);
+    try {
+      const entries = await window.vdjApi.listVdjLibraryEdits(false);
+      setLibraryEntries(entries);
+    } finally {
+      setLibraryLoading(false);
+    }
+  }, []);
+
+  const handleRefreshLibrary = useCallback(async () => {
+    if (!window.vdjApi) return;
+    setLibraryLoading(true);
+    try {
+      const entries = await window.vdjApi.listVdjLibraryEdits(true);
+      setLibraryEntries(entries);
+      showToast(`Refreshed VirtualDJ Library (${entries.length} edits cached)`);
+    } finally {
+      setLibraryLoading(false);
+    }
+  }, [showToast]);
+
+  const handleOpenLibraryPath = useCallback(
+    async (filePath: string) => {
+      if (!window.vdjApi) return;
+      setShowLibraryModal(false);
+      setLoadBarDismissed(false);
+      const shortName = filePath.split(/[\\/]/).pop() ?? filePath;
+      setOpeningState({
+        active: true,
+        title: `Loading ${shortName}`,
+        detail: 'Reading .vdjedit file from disk…',
+        progress: 12,
+      });
+      try {
+        const res = await window.vdjApi.readTextFile(filePath);
+        const parsed = parseVdjEditXml(res.content);
+        await loadDocument(parsed, res.filePath);
+        showToast(`Loaded ${shortName}`);
+      } catch (err) {
+        setOpeningState({ active: false, title: '', detail: '', progress: 0 });
+        showToast(err instanceof Error ? err.message : 'Could not open file');
+      }
+    },
+    [loadDocument, showToast]
+  );
+
+  const handleDeleteLibraryPath = useCallback(
+    async (filePath: string) => {
+      if (!window.vdjApi) return;
+      const shortName = filePath.split(/[\\/]/).pop() ?? filePath;
+      try {
+        const res = await window.vdjApi.deleteVdjEditFile(filePath);
+        setLibraryEntries((prev) =>
+          prev.filter((e) => e.filePath.toLowerCase() !== filePath.toLowerCase())
+        );
+        if (currentFilePath && currentFilePath.toLowerCase() === filePath.toLowerCase()) {
+          setCurrentFilePath(null);
+          setDirty(true);
+        }
+        if (res.existed) {
+          showToast(
+            res.trashed
+              ? `Moved "${shortName}" to Recycle Bin`
+              : `Deleted "${shortName}"`
+          );
+        } else {
+          showToast(`Removed missing entry "${shortName}" from library list`);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : `Could not delete ${shortName}`);
+      }
+    },
+    [currentFilePath, showToast]
+  );
+
+  const handleRenameLibraryPath = useCallback(
+    async (filePath: string, newBaseName: string): Promise<boolean> => {
+      if (!window.vdjApi) return false;
+      try {
+        const res = await window.vdjApi.renameVdjEditFile({ filePath, newBaseName });
+        setLibraryEntries((prev) =>
+          prev
+            .map((e) =>
+              e.filePath.toLowerCase() === filePath.toLowerCase()
+                ? { ...e, filePath: res.newPath, fileName: res.fileName, exists: true }
+                : e
+            )
+            .sort((a, b) => a.fileName.localeCompare(b.fileName))
+        );
+        if (currentFilePath && currentFilePath.toLowerCase() === filePath.toLowerCase()) {
+          setCurrentFilePath(res.newPath);
+          setDoc((prev) => ({
+            ...prev,
+            meta: { ...prev.meta, filePath: res.newPath },
+          }));
+        }
+        showToast(`Renamed to "${res.fileName}"`);
+        return true;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not rename file');
+        return false;
+      }
+    },
+    [currentFilePath, showToast]
+  );
+
+  // Prepare document with original song's VirtualDJ metadata, POI hot cues, and Video FX Action POIs into <dbi>
+  const prepareXmlForSave = useCallback(
+    async (
+      targetFilePath: string
+    ): Promise<{
+      xml: string;
+      updatedDbi?: string;
+      poiCount: number;
+      actionPoiCount: number;
+      remixPoiCount: number;
+      clearedHotCueCount: number;
+    }> => {
+      const hasRichExistingDbi = Boolean(
+        doc.rawDbiXml &&
+          /<Tags\b[^>]*(?:Author|Title)=/i.test(doc.rawDbiXml) &&
+          /<Scan\b/i.test(doc.rawDbiXml)
+      );
+
+      let sourceSongXml = doc.meta.rawSongXml;
+      // Fetch original song's <Song> XML when this project doesn't already carry both <Tags> and <Scan>
+      if (!hasRichExistingDbi && !sourceSongXml && doc.source && window.vdjApi) {
+        try {
+          const dbMeta = await window.vdjApi.lookupVdjTrackMeta(doc.source);
+          if (dbMeta?.rawSongXml) {
+            sourceSongXml = dbMeta.rawSongXml;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      const baseDbiTemplate = hasRichExistingDbi
+        ? doc.rawDbiXml
+        : sourceSongXml ?? doc.rawDbiXml;
+
+      let dbiXml: string | undefined;
+      if (baseDbiTemplate) {
+        const built = buildDbiXmlForSave({
+          sourceSongOrDbiXml: baseDbiTemplate,
+          targetVdjEditPath: targetFilePath,
+          hasVideoClips: doc.videoClips.length > 0,
+          audioEdits: doc.audioEdits,
+          remapPoisFromOriginal: !hasRichExistingDbi && Boolean(sourceSongXml),
+          sourceDuration,
+        });
+        dbiXml = built.dbiXml;
+      }
+
+      const shouldClearHotCues = clearHotCuesForPhases && (doc.songPhases?.length ?? 0) > 0;
+      const clearedHotCueCount =
+        shouldClearHotCues && dbiXml
+          ? stripHotCuesAndRemixPoisFromDbi(dbiXml).removedCues
+          : 0;
+
+      const docWithDbi: VdjEditDocument = {
+        ...doc,
+        rawDbiXml: dbiXml,
+        meta: {
+          ...doc.meta,
+          filePath: targetFilePath,
+          beatDuration: doc.meta.beatDuration ?? (bpm > 0 ? 60 / bpm : undefined),
+          phase: doc.meta.phase ?? phase,
+          songLength: doc.meta.songLength ?? (sourceDuration > 0 ? sourceDuration : undefined),
+          ...(sourceSongXml ? { rawSongXml: sourceSongXml } : {}),
+        },
+      };
+
+      const xml = serializeVdjEditXml(docWithDbi, {
+        hiddenVideoLayers,
+        clearHotCues: shouldClearHotCues,
+      });
+      const finalDbiMatch = /<dbi\b[^>]*>[\s\S]*?<\/dbi>/i.exec(xml);
+      const finalDbi = finalDbiMatch ? finalDbiMatch[0] : dbiXml;
+      const finalCues = finalDbi ? parseDbiMetadata(finalDbi).cues : [];
+      const actionPoiCount = finalCues.filter((c) => c.type === 'action').length;
+      const remixPoiCount = finalCues.filter((c) => c.type === 'remix').length;
+      const hotCueCount = finalCues.filter((c) => c.type === 'cue').length;
+
+      return {
+        xml,
+        updatedDbi: finalDbi,
+        poiCount: hotCueCount,
+        actionPoiCount,
+        remixPoiCount,
+        clearedHotCueCount,
+      };
+    },
+    [doc, hiddenVideoLayers, clearHotCuesForPhases, sourceDuration, bpm, phase]
+  );
+
+  const formatSaveToast = useCallback(
+    (
+      shortName: string,
+      hotCueCount: number,
+      actionPoiCount: number,
+      remixPoiCount: number,
+      clearedHotCueCount = 0
+    ): string => {
+      const parts: string[] = [];
+      if (clearedHotCueCount > 0) parts.push(`cleared ${clearedHotCueCount} hot cues`);
+      if (hotCueCount > 0) parts.push(`${hotCueCount} Hot Cues`);
+      if (remixPoiCount > 0) parts.push(`${remixPoiCount} Remix Points`);
+      if (actionPoiCount > 0) parts.push(`${actionPoiCount} Action POIs`);
+      return parts.length > 0
+        ? `Saved ${shortName} (${parts.join(' • ')})`
+        : `Saved ${shortName}`;
+    },
+    []
+  );
+
+  const handleSaveAs = useCallback(async () => {
+    if (!window.vdjApi) return;
+    const defaultPath =
+      currentFilePath ??
+      (doc.source
+        ? doc.source.replace(/\.[^.]+$/, ' (Video Edit).vdjedit')
+        : 'Untitled.vdjedit');
+    const picked = await window.vdjApi.pickSaveVdjEditPath({ defaultPath });
+    if (!picked) return;
+
+    const { xml, updatedDbi, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount } =
+      await prepareXmlForSave(picked.filePath);
+    await window.vdjApi.writeTextFile({ filePath: picked.filePath, content: xml });
+    if (updatedDbi) {
+      const parsedMeta = parseDbiMetadata(updatedDbi);
+      setDoc((prev) => ({
+        ...prev,
+        rawDbiXml: updatedDbi,
+        meta: { ...prev.meta, ...parsedMeta, cues: parsedMeta.cues },
+      }));
+    }
+    setCurrentFilePath(picked.filePath);
+    setDirty(false);
+    const shortName = picked.filePath.split(/[\\/]/).pop() ?? picked.filePath;
+    showToast(
+      formatSaveToast(shortName, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount)
+    );
+  }, [doc.source, currentFilePath, prepareXmlForSave, formatSaveToast, showToast]);
+
+  const handleSave = useCallback(async () => {
+    if (!window.vdjApi) return;
+    if (!currentFilePath) {
+      await handleSaveAs();
+      return;
+    }
+    const { xml, updatedDbi, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount } =
+      await prepareXmlForSave(currentFilePath);
+    await window.vdjApi.writeTextFile({ filePath: currentFilePath, content: xml });
+    if (updatedDbi) {
+      const parsedMeta = parseDbiMetadata(updatedDbi);
+      setDoc((prev) => ({
+        ...prev,
+        rawDbiXml: updatedDbi,
+        meta: { ...prev.meta, ...parsedMeta, cues: parsedMeta.cues },
+      }));
+    }
+    setDirty(false);
+    const shortName = currentFilePath.split(/[\\/]/).pop() ?? currentFilePath;
+    showToast(
+      formatSaveToast(shortName, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount)
+    );
+  }, [currentFilePath, handleSaveAs, prepareXmlForSave, formatSaveToast, showToast]);
+
+  // Save as an auto-incremented brand-new filename (v2, v3, ...) so VirtualDJ immediately
+  // imports every updated Remix Point & Video FX Action POI from <dbi>!
+  const handleSaveNewVersion = useCallback(async () => {
+    if (!window.vdjApi) return;
+    const basePath =
+      currentFilePath ??
+      (doc.source ? doc.source.replace(/\.[^.]+$/, ' (SOUP! Video Edit).vdjedit') : null);
+    if (!basePath) {
+      await handleSaveAs();
+      return;
+    }
+
+    let { nextPath } = computeNextVersionedPath(basePath);
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const st = await window.vdjApi.statFile(nextPath);
+      if (!st.exists) break;
+      nextPath = computeNextVersionedPath(nextPath).nextPath;
+    }
+
+    const { xml, updatedDbi, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount } =
+      await prepareXmlForSave(nextPath);
+    await window.vdjApi.writeTextFile({ filePath: nextPath, content: xml });
+    if (updatedDbi) {
+      const parsedMeta = parseDbiMetadata(updatedDbi);
+      setDoc((prev) => ({
+        ...prev,
+        rawDbiXml: updatedDbi,
+        meta: { ...prev.meta, ...parsedMeta, cues: parsedMeta.cues },
+      }));
+    }
+    setCurrentFilePath(nextPath);
+    setDirty(false);
+    const shortName = nextPath.split(/[\\/]/).pop() ?? nextPath;
+    showToast(
+      `${formatSaveToast(shortName, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount)} • Fresh file for VDJ import`
+    );
+  }, [
+    currentFilePath,
+    doc.source,
+    handleSaveAs,
+    prepareXmlForSave,
+    formatSaveToast,
+    showToast,
+  ]);
+
+  const handleSetBaseSource = useCallback(async () => {
+    if (!window.vdjApi) return;
+    const picked = await window.vdjApi.pickMedia({
+      multi: false,
+      kind: 'audio',
+      title: 'Select Base Remix Audio/Video Track',
+    });
+    if (picked.length === 0) return;
+    setLoadBarDismissed(false);
+    const file = picked[0];
+    commitDoc((prev) => ({
+      ...prev,
+      source: file.path,
+      sourcesize: file.size,
+      songPhases:
+        prev.songPhases && prev.songPhases.length > 0
+          ? prev.songPhases
+          : file.meta?.cues
+            ? extractSongPhasesFromCues(file.meta.cues)
+            : [],
+      rawDbiXml: file.meta?.rawSongXml
+        ? buildDbiXmlForSave({
+            sourceSongOrDbiXml: file.meta.rawSongXml,
+            targetVdjEditPath:
+              currentFilePath ??
+              file.path.replace(/\.[^.]+$/, ' (Video Edit).vdjedit'),
+            hasVideoClips: prev.videoClips.length > 0,
+            audioEdits: prev.audioEdits,
+            remapPoisFromOriginal: true,
+            sourceDuration: file.meta.songLength,
+          }).dbiXml
+        : prev.rawDbiXml,
+      meta: file.meta ? { ...prev.meta, ...file.meta } : prev.meta,
+    }));
+    if (file.meta?.bpm) setBpm(Number(file.meta.bpm.toFixed(3)));
+    if (file.meta?.phase !== undefined) setPhase(file.meta.phase);
+    if (file.meta?.songLength) setMediaDuration(file.meta.songLength);
+    showToast(`Base source set to ${file.name}`);
+  }, [commitDoc, currentFilePath, showToast]);
+
+  const handleAddVideoClips = useCallback(async () => {
+    if (!window.vdjApi) return;
+    const picked = await window.vdjApi.pickMedia({
+      multi: true,
+      kind: 'video',
+      title: 'Import Video Clips (Original Music Video / B-Roll) into Media Bin',
+    });
+    if (picked.length === 0) return;
+    setLoadBarDismissed(false);
+
+    const added: MediaBinItem[] = picked.map((f) => ({
+      id: createClipId('bin'),
+      path: f.path,
+      name: f.name,
+      size: f.size,
+      kind: 'video',
+      duration: f.meta?.songLength,
+      bpm: f.meta?.bpm,
+      beatDuration: f.meta?.beatDuration,
+      beatgridPos: f.meta?.beatgridPos,
+    }));
+
+    setMediaBin((prev) => {
+      const existing = new Set(prev.map((i) => i.path.toLowerCase()));
+      const fresh = added.filter((a) => !existing.has(a.path.toLowerCase()));
+      return [...prev, ...fresh];
+    });
+    setActiveSourceBinId(added[0].id);
+    setMonitorTab('source');
+    showToast(`Added ${picked.length} video clip${picked.length > 1 ? 's' : ''} to Media Bin`);
+  }, [showToast]);
+
+  // Insert video clip onto timeline
+  const insertVideoClip = useCallback(
+    (args: {
+      item: MediaBinItem;
+      pos?: number;
+      layer?: number;
+      sourcepos?: number;
+      sourcelen?: number;
+      targetLength?: number;
+      mode?: 'normal' | 'stretch';
+    }) => {
+      const rawPos = args.pos ?? playback.currentTime;
+      const snappedPos = snapTime(rawPos, {
+        snapDivision,
+        beatDuration,
+        phase,
+      });
+      const defaultBeatsLen = beatDuration > 0 ? beatDuration * 16 : 8;
+      const length = args.targetLength ?? args.item.duration ?? defaultBeatsLen;
+      const srcLen = args.sourcelen ?? length;
+      const mode =
+        args.mode ?? (Math.abs(srcLen - length) > 0.005 ? 'stretch' : 'normal');
+
+      const newClip: VideoEditClip = {
+        id: createClipId('vid'),
+        layer: args.layer ?? 0,
+        pos: snappedPos,
+        length,
+        source: args.item.path,
+        sourcesize: args.item.size,
+        sourcepos: args.sourcepos ?? 0,
+        sourcelen: mode === 'stretch' ? srcLen : undefined,
+        mode,
+      };
+
+      commitDoc((prev) => ({
+        ...prev,
+        videoClips: [...prev.videoClips, newClip].sort((a, b) => a.pos - b.pos),
+      }));
+      setSelection({ kind: 'video', id: newClip.id });
+      showToast(`Inserted ${args.item.name} on V${newClip.layer + 1}`);
+    },
+    [playback.currentTime, snapDivision, beatDuration, phase, commitDoc, showToast]
+  );
+
+  // 1-Click Auto-Align Video Clip Audio Waveform to Base Remix Audio A1 (Per-Track Stem-Aware!)
+  const handleAutoAlignVideoClip = useCallback(
+    (clipId: string) => {
+      const clip = doc.videoClips.find((c) => c.id === clipId);
+      if (!clip) return;
+      const clipWavePath = resolveStemPath(clip.source, getLayerStemMode(clip.layer ?? 0));
+      const clipWave = waveformStore[clipWavePath] ?? waveformStore[clip.source];
+      if (!baseWaveform || baseWaveform.peaks.length === 0 || !clipWave || clipWave.peaks.length === 0) {
+        showToast('Both Base Audio and Video Clip waveforms must finish decoding first.');
+        return;
+      }
+
+      const res = findBestWaveformAlignment({
+        basePeaks: baseWaveform.peaks,
+        clipPeaks: clipWave.peaks,
+        peaksPerSec: baseWaveform.peaksPerSec,
+        clipPos: clip.pos,
+        clipLength: clip.length,
+        clipSourcePos: clip.sourcepos,
+        clipPlaybackRate: getClipPlaybackRate(clip),
+        maxShiftSec: 5.0,
+      });
+
+      if (!res) {
+        showToast('Could not find a clear audio match within ±5s — try nudging closer first.');
+        return;
+      }
+
+      commitDoc((prev) => ({
+        ...prev,
+        videoClips: prev.videoClips.map((c) =>
+          c.id === clipId ? { ...c, sourcepos: res.bestSourcePos } : c
+        ),
+      }));
+      const ms = Math.round(res.shiftSec * 1000);
+      const pct = Math.round(res.confidence * 100);
+      showToast(`Aligned audio (${ms >= 0 ? '+' : ''}${ms}ms slip • ${pct}% match)`);
+    },
+    [
+      doc.videoClips,
+      baseWaveform,
+      waveformStore,
+      getLayerStemMode,
+      resolveStemPath,
+      commitDoc,
+      showToast,
+    ]
+  );
+
+  const handleNudgeVideoSourcePos = useCallback(
+    (clipId: string, deltaSec: number) => {
+      commitDoc((prev) => ({
+        ...prev,
+        videoClips: prev.videoClips.map((c) =>
+          c.id === clipId
+            ? { ...c, sourcepos: Math.max(0, c.sourcepos + deltaSec) }
+            : c
+        ),
+      }));
+    },
+    [commitDoc]
+  );
+
+  // 2-Anchor Auto-Stretch Fit: locks Start & End waveforms to Base Audio A1 (Per-Track Stem-Aware!)
+  const handleAutoStretchFitVideoClip = useCallback(
+    (clipId: string) => {
+      const clip = doc.videoClips.find((c) => c.id === clipId);
+      if (!clip) return;
+      const clipWavePath = resolveStemPath(clip.source, getLayerStemMode(clip.layer ?? 0));
+      const clipWave = waveformStore[clipWavePath] ?? waveformStore[clip.source];
+      if (
+        !baseWaveform ||
+        baseWaveform.peaks.length === 0 ||
+        !clipWave ||
+        clipWave.peaks.length === 0
+      ) {
+        showToast('Both Base Audio and Video Clip waveforms must finish decoding first.');
+        return;
+      }
+
+      const res = findTwoAnchorStretchAlignment({
+        basePeaks: baseWaveform.peaks,
+        clipPeaks: clipWave.peaks,
+        peaksPerSec: baseWaveform.peaksPerSec,
+        clipPos: clip.pos,
+        clipLength: clip.length,
+        clipSourcePos: clip.sourcepos,
+        initialRate: getClipPlaybackRate(clip),
+        maxStartShiftSec: 4.5,
+        maxEndDriftSec: 3.5,
+      });
+
+      if (!res) {
+        showToast('Could not match both ends — try aligning Start or matching BPM first.');
+        return;
+      }
+
+      commitDoc((prev) => ({
+        ...prev,
+        videoClips: prev.videoClips.map((c) =>
+          c.id === clipId
+            ? {
+                ...c,
+                sourcepos: res.bestSourcePos,
+                sourcelen: res.bestSourceLen,
+                mode: 'stretch',
+              }
+            : c
+        ),
+      }));
+
+      const pct = Math.round(res.confidence * 100);
+      showToast(
+        `Auto-Stretch Fit: ${res.playbackRate.toFixed(3)}× speed (${pct}% match)`
+      );
+    },
+    [
+      doc.videoClips,
+      baseWaveform,
+      waveformStore,
+      getLayerStemMode,
+      resolveStemPath,
+      commitDoc,
+      showToast,
+    ]
+  );
+
+  const handleApplyVideoSpeed = useCallback(
+    (clipId: string, rate: number, anchor: 'timeline' | 'source') => {
+      commitDoc((prev) => ({
+        ...prev,
+        videoClips: prev.videoClips.map((c) =>
+          c.id === clipId ? { ...c, ...applySpeedToVideoClip(c, rate, anchor) } : c
+        ),
+      }));
+    },
+    [commitDoc]
+  );
+
+  // Insert Video FX Action POI (paired ON -> OFF) at playhead or explicit timestamp
+  const handleAddVideoFx = useCallback(
+    (presetId: VideoFxPresetId, beatsLength: number, atPos?: number) => {
+      const pos = snapTime(atPos ?? playback.currentTime, {
+        snapDivision,
+        beatDuration,
+        phase,
+      });
+      const length = beatDuration > 0 ? beatDuration * beatsLength : beatsLength * 0.5;
+      const presetDef = getVideoFxPreset(presetId);
+      const defaultSliders = getDefaultSlidersForPreset(presetId);
+      const newFx: VideoFxActionClip = {
+        id: createClipId('vfx'),
+        preset: presetId,
+        vdjName: presetDef.vdjName,
+        label: presetDef.label,
+        pos,
+        length,
+        syntax: 'video_fx_select',
+        sliderValue: presetDef.defaultSlider,
+        ...(defaultSliders ? { sliders: defaultSliders } : {}),
+      };
+      commitDoc((prev) => ({
+        ...prev,
+        videoFxClips: [...(prev.videoFxClips ?? []), newFx].sort((a, b) => a.pos - b.pos),
+      }));
+      setSelection({ kind: 'vfx', id: newFx.id });
+      showToast(`Added ${presetDef.label} Action POI (${beatsLength} beats ON→OFF)`);
+    },
+    [playback.currentTime, snapDivision, beatDuration, phase, commitDoc, showToast]
+  );
+
+  const handleMoveResizeVideoFx = useCallback(
+    (fxId: string, patch: Partial<VideoFxActionClip>, commitHistory: boolean) => {
+      if (commitHistory) {
+        if (dragSnapshotRef.current) {
+          const snap = dragSnapshotRef.current;
+          dragSnapshotRef.current = null;
+          setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), snap]);
+          setFuture([]);
+          setDirty(true);
+        }
+        return;
+      }
+      setDoc((prev) => {
+        if (!dragSnapshotRef.current) {
+          dragSnapshotRef.current = prev;
+        }
+        return {
+          ...prev,
+          videoFxClips: (prev.videoFxClips ?? []).map((f) =>
+            f.id === fxId ? { ...f, ...patch } : f
+          ),
+        };
+      });
+    },
+    []
+  );
+
+  const handleDuplicateVideoFxNext = useCallback(
+    (fxId: string) => {
+      const orig = (doc.videoFxClips ?? []).find((f) => f.id === fxId);
+      if (!orig) return;
+      const copy: VideoFxActionClip = {
+        ...orig,
+        id: createClipId('vfx'),
+        pos: orig.pos + orig.length,
+        ...(orig.sliders ? { sliders: { ...orig.sliders } } : {}),
+      };
+      commitDoc((prev) => ({
+        ...prev,
+        videoFxClips: [...(prev.videoFxClips ?? []), copy].sort((a, b) => a.pos - b.pos),
+      }));
+      setSelection({ kind: 'vfx', id: copy.id });
+    },
+    [doc.videoFxClips, commitDoc]
+  );
+
+  // Insert Track Cleaner audio edit at playhead
+  const handleMuteLyricSpan = useCallback(
+    (start: number, end: number, label: string) => {
+      const pad = 0.04;
+      const pos = Math.max(0, start - pad);
+      const length = Math.max(0.18, end - start + pad * 2);
+      const newEdit: AudioEditClip = {
+        id: createClipId('aud'),
+        kind: 'mutevocal',
+        pos,
+        length,
+      };
+      commitDoc((prev) => ({
+        ...prev,
+        audioEdits: [...prev.audioEdits, newEdit].sort((a, b) => a.pos - b.pos),
+      }));
+      setSelection({ kind: 'audio', id: newEdit.id });
+      showToast(`Muted vocals on "${label}"`);
+    },
+    [commitDoc, showToast]
+  );
+
+  const handleMuteAllExplicitLyrics = useCallback(() => {
+    if (!trackLyrics) return;
+    const explicitWords = trackLyrics.words.filter((w) => w.explicit);
+    if (explicitWords.length === 0) {
+      showToast('No explicit words detected in these lyrics.');
+      return;
+    }
+    const pad = 0.04;
+    const newEdits: AudioEditClip[] = [];
+    for (const w of explicitWords) {
+      const pos = Math.max(0, w.start - pad);
+      const length = Math.max(0.18, w.end - w.start + pad * 2);
+      // Skip if an existing mutevocal edit already covers this word
+      const alreadyCovered = doc.audioEdits.some(
+        (e) =>
+          e.kind === 'mutevocal' &&
+          e.pos <= w.start + 0.02 &&
+          e.pos + e.length >= w.end - 0.02
+      );
+      if (alreadyCovered) continue;
+      // Merge with immediately adjacent explicit word if within 0.15s
+      const prev = newEdits[newEdits.length - 1];
+      if (prev && pos <= prev.pos + prev.length + 0.15) {
+        prev.length = Math.max(prev.length, pos + length - prev.pos);
+      } else {
+        newEdits.push({
+          id: createClipId('aud'),
+          kind: 'mutevocal',
+          pos,
+          length,
+        });
+      }
+    }
+    if (newEdits.length === 0) {
+      showToast('All explicit words are already muted.');
+      return;
+    }
+    commitDoc((prev) => ({
+      ...prev,
+      audioEdits: [...prev.audioEdits, ...newEdits].sort((a, b) => a.pos - b.pos),
+    }));
+    showToast(`Added ${newEdits.length} vocal censor edits from VirtualDJ lyrics`);
+  }, [trackLyrics, doc.audioEdits, commitDoc, showToast]);
+
+  const handleAddAudioEdit = useCallback(
+    (kind: AudioEditKind, beatsLength: number, atPos?: number) => {
+      const pos = snapTime(atPos ?? playback.currentTime, {
+        snapDivision,
+        beatDuration,
+        phase,
+      });
+      const length = beatDuration > 0 ? beatDuration * beatsLength : beatsLength * 0.5;
+      const newEdit: AudioEditClip = {
+        id: createClipId('aud'),
+        kind,
+        pos,
+        length,
+        ...(kind === 'loop' ? { loop: 2 } : {}),
+      };
+      commitDoc((prev) => ({
+        ...prev,
+        audioEdits: [...prev.audioEdits, newEdit].sort((a, b) => a.pos - b.pos),
+      }));
+      setSelection({ kind: 'audio', id: newEdit.id });
+      showToast(`Added <${kind}> edit (${beatsLength} beats)`);
+    },
+    [playback.currentTime, snapDivision, beatDuration, phase, commitDoc, showToast]
+  );
+
+  // Live ripple edit updates (replaces videoClips array from drag snapshot, single undo commit on mouseUp)
+  const handleReplaceVideoClips = useCallback(
+    (nextClips: VideoEditClip[], commitHistory: boolean) => {
+      if (commitHistory) {
+        if (dragSnapshotRef.current) {
+          const snap = dragSnapshotRef.current;
+          dragSnapshotRef.current = null;
+          setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), snap]);
+          setFuture([]);
+          setDirty(true);
+        }
+        return;
+      }
+      setDoc((prev) => {
+        if (!dragSnapshotRef.current) {
+          dragSnapshotRef.current = prev;
+        }
+        return {
+          ...prev,
+          videoClips: nextClips,
+        };
+      });
+    },
+    []
+  );
+
+  // Live drag/trim/slip updates (batched undo commit on mouseUp)
+  const handleMoveResizeVideo = useCallback(
+    (clipId: string, patch: Partial<VideoEditClip>, commitHistory: boolean) => {
+      if (commitHistory) {
+        if (dragSnapshotRef.current) {
+          const snap = dragSnapshotRef.current;
+          dragSnapshotRef.current = null;
+          setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), snap]);
+          setFuture([]);
+          setDirty(true);
+        }
+        return;
+      }
+      setDoc((prev) => {
+        if (!dragSnapshotRef.current) {
+          dragSnapshotRef.current = prev;
+        }
+        return {
+          ...prev,
+          videoClips: prev.videoClips.map((c) =>
+            c.id === clipId ? { ...c, ...patch } : c
+          ),
+        };
+      });
+    },
+    []
+  );
+
+  const handleMoveResizeAudio = useCallback(
+    (editId: string, patch: Partial<AudioEditClip>, commitHistory: boolean) => {
+      if (commitHistory) {
+        if (dragSnapshotRef.current) {
+          const snap = dragSnapshotRef.current;
+          dragSnapshotRef.current = null;
+          setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), snap]);
+          setFuture([]);
+          setDirty(true);
+        }
+        return;
+      }
+      setDoc((prev) => {
+        if (!dragSnapshotRef.current) {
+          dragSnapshotRef.current = prev;
+        }
+        return {
+          ...prev,
+          audioEdits: prev.audioEdits.map((e) =>
+            e.id === editId ? { ...e, ...patch } : e
+          ),
+        };
+      });
+    },
+    []
+  );
+
+  // Split operations
+  const handleSplitVideoAt = useCallback(
+    (clipId: string, splitPos: number) => {
+      const target = doc.videoClips.find((c) => c.id === clipId);
+      if (!target) return;
+      const parts = splitVideoClipAt(target, splitPos);
+      if (!parts) return;
+      commitDoc((prev) => ({
+        ...prev,
+        videoClips: prev.videoClips
+          .flatMap((c) => (c.id === clipId ? parts : [c]))
+          .sort((a, b) => a.pos - b.pos),
+      }));
+      setSelection({ kind: 'video', id: parts[1].id });
+      showToast('Split video clip');
+    },
+    [doc.videoClips, commitDoc, showToast]
+  );
+
+  const handleSplitAudioAt = useCallback(
+    (editId: string, splitPos: number) => {
+      const target = doc.audioEdits.find((e) => e.id === editId);
+      if (!target) return;
+      const parts = splitAudioEditAt(target, splitPos);
+      if (!parts) return;
+      commitDoc((prev) => ({
+        ...prev,
+        audioEdits: prev.audioEdits
+          .flatMap((e) => (e.id === editId ? parts : [e]))
+          .sort((a, b) => a.pos - b.pos),
+      }));
+      setSelection({ kind: 'audio', id: parts[1].id });
+      showToast('Split Track Cleaner edit');
+    },
+    [doc.audioEdits, commitDoc, showToast]
+  );
+
+  const handleSplitAtPlayhead = useCallback(() => {
+    const t = playback.currentTime;
+    let didSplit = false;
+    commitDoc((prev) => {
+      const nextVideos = prev.videoClips.flatMap((c) => {
+        if (t > c.pos + 0.05 && t < c.pos + c.length - 0.05) {
+          const parts = splitVideoClipAt(c, t);
+          if (parts) {
+            didSplit = true;
+            return parts;
+          }
+        }
+        return [c];
+      });
+      const nextAudio = prev.audioEdits.flatMap((e) => {
+        if (t > e.pos + 0.05 && t < e.pos + e.length - 0.05) {
+          const parts = splitAudioEditAt(e, t);
+          if (parts) {
+            didSplit = true;
+            return parts;
+          }
+        }
+        return [e];
+      });
+      return {
+        ...prev,
+        videoClips: nextVideos.sort((a, b) => a.pos - b.pos),
+        audioEdits: nextAudio.sort((a, b) => a.pos - b.pos),
+      };
+    });
+    if (didSplit) showToast('Split clip at playhead');
+  }, [playback.currentTime, commitDoc, showToast]);
+
+  const handleDeleteTarget = useCallback(
+    (target: NonNullable<SelectionTarget>, forceRipple = false, silent = false) => {
+      if (target.kind === 'video') {
+        if (forceRipple || tool === 'ripple') {
+          const res = applyRippleDelete(doc.videoClips, target.id);
+          commitDoc((prev) => ({
+            ...prev,
+            videoClips: applyRippleDelete(prev.videoClips, target.id).clips,
+          }));
+          setSelection((prev) => (prev?.kind === 'video' && prev.id === target.id ? null : prev));
+          if (!silent) {
+            showToast(
+              res.shiftedCount > 0
+                ? `Ripple deleted clip (closed ${res.closedGap.toFixed(2)}s gap across ${res.shiftedCount} clip${res.shiftedCount === 1 ? '' : 's'})`
+                : 'Deleted video clip'
+            );
+          }
+          return;
+        }
+        commitDoc((prev) => ({
+          ...prev,
+          videoClips: prev.videoClips.filter((c) => c.id !== target.id),
+        }));
+      } else if (target.kind === 'vfx') {
+        commitDoc((prev) => ({
+          ...prev,
+          videoFxClips: (prev.videoFxClips ?? []).filter((f) => f.id !== target.id),
+        }));
+      } else if (target.kind === 'phase') {
+        commitDoc((prev) => ({
+          ...prev,
+          songPhases: (prev.songPhases ?? []).filter((p) => p.id !== target.id),
+        }));
+      } else {
+        commitDoc((prev) => ({
+          ...prev,
+          audioEdits: prev.audioEdits.filter((e) => e.id !== target.id),
+        }));
+      }
+      setSelection((prev) =>
+        prev?.kind === target.kind && prev.id === target.id ? null : prev
+      );
+    },
+    [tool, doc.videoClips, commitDoc, showToast]
+  );
+
+  const handleDeleteSelection = useCallback(
+    (forceRipple = false) => {
+      if (!selection) return;
+      handleDeleteTarget(selection, forceRipple);
+    },
+    [selection, handleDeleteTarget]
+  );
+
+  // Timeline Clipboard: Copy, Cut, Paste, Duplicate (Video, Video FX, Track Cleaner Audio, Song Phases)
+  const buildClipboardFromTarget = useCallback(
+    (target: NonNullable<SelectionTarget>): { item: TimelineClipboardItem; label: string } | null => {
+      if (target.kind === 'video') {
+        const clip = doc.videoClips.find((c) => c.id === target.id);
+        if (!clip) return null;
+        const name = clip.source.split(/[\\/]/).pop() ?? 'Video Clip';
+        return {
+          item: { kind: 'video', clip: { ...clip } },
+          label: `video clip "${name}"`,
+        };
+      }
+      if (target.kind === 'vfx') {
+        const clip = (doc.videoFxClips ?? []).find((f) => f.id === target.id);
+        if (!clip) return null;
+        return {
+          item: {
+            kind: 'vfx',
+            clip: {
+              ...clip,
+              ...(clip.sliders ? { sliders: { ...clip.sliders } } : {}),
+            },
+          },
+          label: `${clip.label} FX`,
+        };
+      }
+      if (target.kind === 'audio') {
+        const clip = doc.audioEdits.find((e) => e.id === target.id);
+        if (!clip) return null;
+        return {
+          item: { kind: 'audio', clip: { ...clip } },
+          label: `<${clip.kind}> audio edit`,
+        };
+      }
+      const clip = (doc.songPhases ?? []).find((p) => p.id === target.id);
+      if (!clip) return null;
+      return {
+        item: { kind: 'phase', clip: { ...clip } },
+        label: `"${clip.name}" phase`,
+      };
+    },
+    [doc.videoClips, doc.videoFxClips, doc.audioEdits, doc.songPhases]
+  );
+
+  const handleCopyClip = useCallback(
+    (target?: SelectionTarget) => {
+      const resolved = target ?? selection;
+      if (!resolved) return;
+      const built = buildClipboardFromTarget(resolved);
+      if (!built) return;
+      setClipboard(built.item);
+      showToast(`Copied ${built.label} (Ctrl+V to paste)`);
+    },
+    [selection, buildClipboardFromTarget, showToast]
+  );
+
+  const handleCutClip = useCallback(
+    (target?: SelectionTarget, forceRipple = false) => {
+      const resolved = target ?? selection;
+      if (!resolved) return;
+      const built = buildClipboardFromTarget(resolved);
+      if (!built) return;
+      setClipboard(built.item);
+      handleDeleteTarget(resolved, forceRipple, true);
+      showToast(
+        forceRipple || (resolved.kind === 'video' && tool === 'ripple')
+          ? `Ripple cut ${built.label} (Ctrl+V to paste)`
+          : `Cut ${built.label} (Ctrl+V to paste)`
+      );
+    },
+    [selection, buildClipboardFromTarget, handleDeleteTarget, tool, showToast]
+  );
+
+  const handlePasteClip = useCallback(
+    (opts?: { atPos?: number; targetLayer?: number }) => {
+      if (!clipboard) {
+        showToast('Clipboard is empty — copy a clip first (Ctrl+C)');
+        return;
+      }
+      const rawPos = Math.max(0, opts?.atPos ?? playback.currentTime);
+      const snappedPos = Math.max(
+        0,
+        snapTime(rawPos, {
+          snapDivision:
+            clipboard.kind === 'phase' ? (snapDivision > 0 ? snapDivision : 4) : snapDivision,
+          beatDuration,
+          phase,
+          maxDuration: sourceDuration > 0 ? sourceDuration : undefined,
+        })
+      );
+
+      if (clipboard.kind === 'video') {
+        const maxLayer = Math.max(0, videoLayers.length - 1);
+        const layer = clamp(
+          opts?.targetLayer !== undefined ? opts.targetLayer : (clipboard.clip.layer ?? 0),
+          0,
+          maxLayer
+        );
+        const pasted: VideoEditClip = {
+          ...clipboard.clip,
+          id: createClipId('vid'),
+          pos: snappedPos,
+          layer,
+        };
+        commitDoc((prev) => ({
+          ...prev,
+          videoClips: [...prev.videoClips, pasted].sort((a, b) => a.pos - b.pos),
+        }));
+        setSelection({ kind: 'video', id: pasted.id });
+        const name = pasted.source.split(/[\\/]/).pop() ?? 'Video Clip';
+        showToast(`Pasted "${name}" on V${layer + 1} at ${formatTimecode(snappedPos)}`);
+        return;
+      }
+
+      if (clipboard.kind === 'vfx') {
+        const pasted: VideoFxActionClip = {
+          ...clipboard.clip,
+          id: createClipId('vfx'),
+          pos: snappedPos,
+          ...(clipboard.clip.sliders ? { sliders: { ...clipboard.clip.sliders } } : {}),
+        };
+        commitDoc((prev) => ({
+          ...prev,
+          videoFxClips: [...(prev.videoFxClips ?? []), pasted].sort((a, b) => a.pos - b.pos),
+        }));
+        setSelection({ kind: 'vfx', id: pasted.id });
+        showToast(`Pasted ${pasted.label} FX at ${formatTimecode(snappedPos)}`);
+        return;
+      }
+
+      if (clipboard.kind === 'audio') {
+        const pasted: AudioEditClip = {
+          ...clipboard.clip,
+          id: createClipId('aud'),
+          pos: snappedPos,
+        };
+        commitDoc((prev) => ({
+          ...prev,
+          audioEdits: [...prev.audioEdits, pasted].sort((a, b) => a.pos - b.pos),
+        }));
+        setSelection({ kind: 'audio', id: pasted.id });
+        showToast(`Pasted <${pasted.kind}> edit at ${formatTimecode(snappedPos)}`);
+        return;
+      }
+
+      // Song Phase
+      const existing = doc.songPhases ?? [];
+      const pasted: SongPhaseMarker = {
+        ...clipboard.clip,
+        id: createClipId('phase'),
+        name: nextPhaseNameForKind(clipboard.clip.kind, existing),
+        pos: snappedPos,
+      };
+      commitDoc((prev) => ({
+        ...prev,
+        songPhases: [...(prev.songPhases ?? []), pasted].sort((a, b) => a.pos - b.pos),
+      }));
+      setSelection({ kind: 'phase', id: pasted.id });
+      showToast(`Pasted "${pasted.name}" phase at ${formatTimecode(snappedPos)}`);
+    },
+    [
+      clipboard,
+      playback.currentTime,
+      snapDivision,
+      beatDuration,
+      phase,
+      sourceDuration,
+      videoLayers.length,
+      doc.songPhases,
+      commitDoc,
+      showToast,
+    ]
+  );
+
+  // Song Phase (VirtualDJ Remix POI) handlers — Algoriddim djay-style structural sections
+  const handleAutoDetectPhases = useCallback(() => {
+    if (!baseWaveform || baseWaveform.peaks.length === 0 || sourceDuration <= 0) {
+      showToast('Wait for base audio waveform to finish decoding first.');
+      return;
+    }
+    const stemBundle = doc.source ? stemsMap[doc.source] : undefined;
+    const vocalEntry =
+      stemBundle?.status === 'ready' && stemBundle.acapellaPath
+        ? waveformStore[stemBundle.acapellaPath]
+        : undefined;
+
+    const detected = detectSongPhasesFromWaveform({
+      peaks: baseWaveform.peaks,
+      peaksPerSec: baseWaveform.peaksPerSec,
+      duration: sourceDuration,
+      beatDuration,
+      phase,
+      audioEdits: doc.audioEdits,
+      vocalPeaks: vocalEntry?.peaks,
+      vocalPeaksPerSec: vocalEntry?.peaksPerSec,
+      createId: () => createClipId('phase'),
+    });
+
+    if (detected.length === 0) {
+      showToast('Track is too short to auto-detect song phases.');
+      return;
+    }
+    commitDoc((prev) => ({
+      ...prev,
+      songPhases: detected,
+    }));
+    setSelection({ kind: 'phase', id: detected[0].id });
+    showToast(
+      `Detected ${detected.length} Song Phases (${detected.map((p) => p.name).join(' → ')})`
+    );
+  }, [
+    baseWaveform,
+    sourceDuration,
+    doc.source,
+    doc.audioEdits,
+    stemsMap,
+    waveformStore,
+    beatDuration,
+    phase,
+    commitDoc,
+    showToast,
+  ]);
+
+  const handleAddSongPhase = useCallback(
+    (kind: SongPhaseKind, atPos?: number) => {
+      const targetPos = snapTime(atPos ?? playback.currentTime, {
+        snapDivision: snapDivision > 0 ? snapDivision : 4,
+        beatDuration,
+        phase,
+        maxDuration: sourceDuration,
+      });
+      const preset = getSongPhasePreset(kind);
+      const existing = doc.songPhases ?? [];
+      const newPhase: SongPhaseMarker = {
+        id: createClipId('phase'),
+        kind,
+        name: nextPhaseNameForKind(kind, existing),
+        pos: Math.max(0, targetPos),
+        color: preset.color,
+        vdjColor: preset.vdjColor,
+      };
+      commitDoc((prev) => ({
+        ...prev,
+        songPhases: [...(prev.songPhases ?? []), newPhase].sort((a, b) => a.pos - b.pos),
+      }));
+      setSelection({ kind: 'phase', id: newPhase.id });
+      showToast(`Added "${newPhase.name}" Phase (VDJ Remix POI)`);
+    },
+    [
+      playback.currentTime,
+      snapDivision,
+      beatDuration,
+      phase,
+      sourceDuration,
+      doc.songPhases,
+      commitDoc,
+      showToast,
+    ]
+  );
+
+  const handleMoveSongPhase = useCallback(
+    (phaseId: string, newPos: number, commitHistory: boolean) => {
+      if (commitHistory) {
+        if (dragSnapshotRef.current) {
+          const snap = dragSnapshotRef.current;
+          dragSnapshotRef.current = null;
+          setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), snap]);
+          setFuture([]);
+          setDirty(true);
+        }
+        return;
+      }
+      setDoc((prev) => {
+        if (!dragSnapshotRef.current) {
+          dragSnapshotRef.current = prev;
+        }
+        return {
+          ...prev,
+          songPhases: (prev.songPhases ?? [])
+            .map((p) => (p.id === phaseId ? { ...p, pos: Math.max(0, newPos) } : p))
+            .sort((a, b) => a.pos - b.pos),
+        };
+      });
+    },
+    []
+  );
+
+  const handleDeleteVdjCue = useCallback(
+    (cue: VdjCuePoint) => {
+      const targetType = (cue.type || 'cue').toLowerCase();
+      commitDoc((prev) => {
+        let removedOne = false;
+        const nextCues = prev.meta.cues.filter((c) => {
+          if (removedOne) return true;
+          const sameType = (c.type || 'cue').toLowerCase() === targetType;
+          const samePos = Math.abs(c.pos - cue.pos) <= 0.003;
+          const sameNum = cue.num === undefined || c.num === cue.num;
+          const sameName = cue.name === undefined || c.name === cue.name;
+          if (sameType && samePos && sameNum && sameName) {
+            removedOne = true;
+            return false;
+          }
+          return true;
+        });
+
+        const nextRawDbi = prev.rawDbiXml
+          ? removeCueFromDbi(prev.rawDbiXml, cue).dbiXml
+          : prev.rawDbiXml;
+        const nextRawSong = prev.meta.rawSongXml
+          ? removeCueFromDbi(prev.meta.rawSongXml, cue).dbiXml
+          : prev.meta.rawSongXml;
+
+        // If user deleted a remix POI from the Cues list, remove matching Song Phase too
+        let nextPhases = prev.songPhases;
+        if (targetType === 'remix' && prev.songPhases) {
+          let removedPhase = false;
+          nextPhases = prev.songPhases.filter((p) => {
+            if (removedPhase) return true;
+            if (
+              Math.abs(p.pos - cue.pos) <= 0.05 &&
+              (!cue.name || p.name === cue.name)
+            ) {
+              removedPhase = true;
+              return false;
+            }
+            return true;
+          });
+        }
+
+        return {
+          ...prev,
+          rawDbiXml: nextRawDbi,
+          songPhases: nextPhases,
+          meta: {
+            ...prev.meta,
+            cues: nextCues,
+            ...(nextRawSong !== undefined ? { rawSongXml: nextRawSong } : {}),
+          },
+        };
+      });
+
+      const label = cue.name ? `"${cue.name}"` : cue.num !== undefined ? `#${cue.num}` : cue.type;
+      showToast(`Deleted VDJ ${targetType === 'cue' ? 'Hot Cue' : targetType} ${label} (Ctrl+Z to undo)`);
+    },
+    [commitDoc, showToast]
+  );
+
+  const handleClearAllHotCues = useCallback(() => {
+    const count = doc.meta.cues.filter((c) => (c.type || 'cue').toLowerCase() === 'cue').length;
+    if (count === 0) {
+      showToast('No VirtualDJ Hot Cues to clear.');
+      return;
+    }
+    commitDoc((prev) => ({
+      ...prev,
+      rawDbiXml: prev.rawDbiXml
+        ? stripHotCuesOnlyFromDbi(prev.rawDbiXml).dbiXml
+        : prev.rawDbiXml,
+      meta: {
+        ...prev.meta,
+        cues: prev.meta.cues.filter((c) => (c.type || 'cue').toLowerCase() !== 'cue'),
+        ...(prev.meta.rawSongXml
+          ? { rawSongXml: stripHotCuesOnlyFromDbi(prev.meta.rawSongXml).dbiXml }
+          : {}),
+      },
+    }));
+    showToast(`Deleted ${count} VDJ Hot Cue${count === 1 ? '' : 's'} (Ctrl+Z to undo)`);
+  }, [doc.meta.cues, commitDoc, showToast]);
+
+  const handleDuplicateVideoNext = useCallback(
+    (clipId: string) => {
+      const orig = doc.videoClips.find((c) => c.id === clipId);
+      if (!orig) return;
+      const newId = createClipId('vid');
+      if (tool === 'ripple') {
+        commitDoc((prev) => ({
+          ...prev,
+          videoClips: applyRippleDuplicateNext(prev.videoClips, clipId, newId).clips,
+        }));
+        setSelection({ kind: 'video', id: newId });
+        showToast('Ripple duplicated clip (shifted downstream clips right)');
+        return;
+      }
+      const copy: VideoEditClip = {
+        ...orig,
+        id: newId,
+        pos: orig.pos + orig.length,
+      };
+      commitDoc((prev) => ({
+        ...prev,
+        videoClips: [...prev.videoClips, copy].sort((a, b) => a.pos - b.pos),
+      }));
+      setSelection({ kind: 'video', id: copy.id });
+    },
+    [doc.videoClips, tool, commitDoc, showToast]
+  );
+
+  const handleDuplicateClip = useCallback(
+    (target?: SelectionTarget) => {
+      const resolved = target ?? selection;
+      if (!resolved) return;
+      if (resolved.kind === 'video') {
+        handleDuplicateVideoNext(resolved.id);
+        return;
+      }
+      if (resolved.kind === 'vfx') {
+        handleDuplicateVideoFxNext(resolved.id);
+        return;
+      }
+      if (resolved.kind === 'audio') {
+        const orig = doc.audioEdits.find((e) => e.id === resolved.id);
+        if (!orig) return;
+        const copy: AudioEditClip = {
+          ...orig,
+          id: createClipId('aud'),
+          pos: orig.pos + orig.length,
+        };
+        commitDoc((prev) => ({
+          ...prev,
+          audioEdits: [...prev.audioEdits, copy].sort((a, b) => a.pos - b.pos),
+        }));
+        setSelection({ kind: 'audio', id: copy.id });
+        showToast(`Duplicated <${orig.kind}> edit`);
+        return;
+      }
+      const orig = (doc.songPhases ?? []).find((p) => p.id === resolved.id);
+      if (!orig) return;
+      const offset = beatDuration > 0 ? beatDuration * 4 : 2;
+      const nextPos = Math.min(
+        sourceDuration > 0 ? Math.max(0, sourceDuration - 0.1) : orig.pos + offset,
+        orig.pos + offset
+      );
+      const copy: SongPhaseMarker = {
+        ...orig,
+        id: createClipId('phase'),
+        name: nextPhaseNameForKind(orig.kind, doc.songPhases ?? []),
+        pos: nextPos,
+      };
+      commitDoc((prev) => ({
+        ...prev,
+        songPhases: [...(prev.songPhases ?? []), copy].sort((a, b) => a.pos - b.pos),
+      }));
+      setSelection({ kind: 'phase', id: copy.id });
+      showToast(`Duplicated "${copy.name}" phase`);
+    },
+    [
+      selection,
+      handleDuplicateVideoNext,
+      handleDuplicateVideoFxNext,
+      doc.audioEdits,
+      doc.songPhases,
+      beatDuration,
+      sourceDuration,
+      commitDoc,
+      showToast,
+    ]
+  );
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isInput =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if (e.key === 'F1') {
+        e.preventDefault();
+        setShowManualModal((prev) => !prev);
+        return;
+      }
+      if (e.key === 'F11') {
+        e.preventDefault();
+        window.vdjApi?.toggleFullscreen().then(setIsFullscreen).catch(() => {});
+        return;
+      }
+      if (e.key === 'Escape') {
+        setShowManualModal(false);
+        setShowXmlModal(false);
+        setShowLibraryModal(false);
+        setShowCacheModal(false);
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (e.altKey) handleSaveNewVersion();
+        else if (e.shiftKey) handleSaveAs();
+        else handleSave();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        handleOpen();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        handleNew();
+        return;
+      }
+
+      if (isInput) return;
+
+      // Standard timeline clip clipboard shortcuts: Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+D
+      if (e.ctrlKey || e.metaKey) {
+        const key = e.key.toLowerCase();
+        const hasTextSelection = Boolean(window.getSelection()?.toString());
+        if (key === 'c') {
+          if (!hasTextSelection && selection) {
+            e.preventDefault();
+            handleCopyClip();
+          }
+          return;
+        }
+        if (key === 'x') {
+          if (!hasTextSelection && selection) {
+            e.preventDefault();
+            handleCutClip(undefined, e.shiftKey);
+          }
+          return;
+        }
+        if (key === 'v') {
+          if (clipboard) {
+            e.preventDefault();
+            handlePasteClip();
+          }
+          return;
+        }
+        if (key === 'd') {
+          if (selection) {
+            e.preventDefault();
+            handleDuplicateClip();
+          }
+          return;
+        }
+        return;
+      }
+
+      if (e.altKey) return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        playback.togglePlay();
+      } else if (e.key.toLowerCase() === 'v') {
+        setTool('select');
+      } else if (e.key.toLowerCase() === 'b') {
+        setTool('ripple');
+      } else if (e.key.toLowerCase() === 'y') {
+        setTool('slip');
+      } else if (e.key.toLowerCase() === 'r') {
+        setTool('stretch');
+      } else if (e.key.toLowerCase() === 'c') {
+        setTool('razor');
+      } else if (e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSplitAtPlayhead();
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        handleDeleteSelection(e.shiftKey);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        playback.seek(playback.currentTime - beatDuration * (e.shiftKey ? 4 : 1));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        playback.seek(playback.currentTime + beatDuration * (e.shiftKey ? 4 : 1));
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        playback.seek(0);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    handleUndo,
+    handleRedo,
+    handleSave,
+    handleSaveAs,
+    handleSaveNewVersion,
+    handleOpen,
+    handleNew,
+    selection,
+    clipboard,
+    handleCopyClip,
+    handleCutClip,
+    handlePasteClip,
+    handleDuplicateClip,
+    playback,
+    handleSplitAtPlayhead,
+    handleDeleteSelection,
+    beatDuration,
+  ]);
+
+  const activeSourceBinItem =
+    mediaBin.find((b) => b.id === activeSourceBinId) ?? null;
+
+  const selectedVideoClip =
+    selection?.kind === 'video'
+      ? doc.videoClips.find((c) => c.id === selection.id) ?? null
+      : null;
+
+  const selectedClipSourceBpm = selectedVideoClip
+    ? mediaBin.find(
+        (b) => b.path.toLowerCase() === selectedVideoClip.source.toLowerCase()
+      )?.bpm
+    : undefined;
+
+  const canAutoAlign = Boolean(
+    selectedVideoClip &&
+      baseWaveform &&
+      baseWaveform.peaks.length > 0 &&
+      (waveformStore[
+        resolveStemPath(selectedVideoClip.source, getLayerStemMode(selectedVideoClip.layer ?? 0))
+      ]?.peaks.length > 0 ||
+        waveformStore[selectedVideoClip.source]?.peaks.length > 0)
+  );
+
+  const baseStemBundle = doc.source ? stemsMap[doc.source] : undefined;
+
+  const handleLinkStemsForPath = useCallback(
+    async (sourcePath: string) => {
+      if (!window.vdjApi || !sourcePath) return;
+      setLoadBarDismissed(false);
+      const entry = await window.vdjApi.pickAndLinkStems(sourcePath);
+      if (!entry) return;
+      if (entry.status === 'ready') {
+        showToast('Linked VirtualDJ .vdjstems (Acapella & Instrumental ready)');
+      } else if (entry.error) {
+        showToast(entry.error);
+      }
+    },
+    [showToast]
+  );
+
+  const activeVideoFx = useMemo(
+    () =>
+      (doc.videoFxClips ?? []).filter(
+        (fx) =>
+          playback.currentTime >= fx.pos &&
+          playback.currentTime < fx.pos + fx.length
+      ),
+    [doc.videoFxClips, playback.currentTime]
+  );
+
+  const generatedXml = useMemo(
+    () =>
+      serializeVdjEditXml(doc, {
+        hiddenVideoLayers,
+        clearHotCues: clearHotCuesForPhases && (doc.songPhases?.length ?? 0) > 0,
+      }),
+    [doc, hiddenVideoLayers, clearHotCuesForPhases]
+  );
+
+  // Header Cache Status Pill state
+  const { cacheStatusLabel, cacheStatusKind } = useMemo<{
+    cacheStatusLabel: string;
+    cacheStatusKind: 'ready' | 'caching' | 'idle' | 'off';
+  }>(() => {
+    if (!useCachedProxies) {
+      return { cacheStatusLabel: 'Cache: Off', cacheStatusKind: 'off' };
+    }
+    if (projectVideoSources.length === 0) {
+      return { cacheStatusLabel: 'Cache', cacheStatusKind: 'idle' };
+    }
+    const entries = projectVideoSources.map((s) => cacheSummary?.entries[s]);
+    const active = entries.find((e) => e?.status === 'caching');
+    if (active) {
+      return {
+        cacheStatusLabel: `Caching ${active.progress}%`,
+        cacheStatusKind: 'caching',
+      };
+    }
+    const queued = entries.some((e) => e?.status === 'queued');
+    if (queued) {
+      return { cacheStatusLabel: 'Caching…', cacheStatusKind: 'caching' };
+    }
+    const readyCount = entries.filter((e) => e?.status === 'ready').length;
+    if (readyCount === projectVideoSources.length) {
+      return {
+        cacheStatusLabel: `Cached ${readyCount}/${projectVideoSources.length}`,
+        cacheStatusKind: 'ready',
+      };
+    }
+    return {
+      cacheStatusLabel: `Cache ${readyCount}/${projectVideoSources.length}`,
+      cacheStatusKind: 'idle',
+    };
+  }, [useCachedProxies, projectVideoSources, cacheSummary]);
+
+  const handleCacheAll = useCallback(async () => {
+    if (!window.vdjApi || projectVideoSources.length === 0) return;
+    setLoadBarDismissed(false);
+    const sum = await window.vdjApi.requestVideoCache(projectVideoSources);
+    if (sum) setCacheSummary(sum);
+    showToast('Started background video proxy caching');
+  }, [projectVideoSources, showToast]);
+
+  const handleChangeCacheQuality = useCallback(
+    async (q: CacheQuality) => {
+      if (!window.vdjApi) return;
+      const sum = await window.vdjApi.setCacheQuality(q);
+      if (sum) setCacheSummary(sum);
+      if (autoCache && projectVideoSources.length > 0) {
+        const sum2 = await window.vdjApi.requestVideoCache(projectVideoSources);
+        if (sum2) setCacheSummary(sum2);
+      }
+    },
+    [autoCache, projectVideoSources]
+  );
+
+  const handleClearCache = useCallback(async () => {
+    if (!window.vdjApi) return;
+    const sum = await window.vdjApi.clearVideoCache();
+    if (sum) setCacheSummary(sum);
+    showToast('Cleared video proxy cache');
+  }, [showToast]);
+
+  const handleCancelCache = useCallback(async () => {
+    if (!window.vdjApi) return;
+    const sum = await window.vdjApi.cancelVideoCache();
+    if (sum) setCacheSummary(sum);
+    showToast('Stopped background caching');
+  }, [showToast]);
+
+  // Aggregate live loading progress across project open, waveform decoding, and proxy caching
+  const uniqueWaveformPaths = useMemo(
+    () => Array.from(new Set(allMediaPathsToDecode.filter(Boolean))),
+    [allMediaPathsToDecode]
+  );
+  const waveformTotal = uniqueWaveformPaths.length;
+  const waveformDone = uniqueWaveformPaths.filter(
+    (p) => waveformStore[p] && !waveformStore[p].loading
+  ).length;
+  const activeWaveformFile =
+    uniqueWaveformPaths.find((p) => !waveformStore[p] || waveformStore[p].loading) ?? null;
+
+  const cacheTotal = useCachedProxies ? projectVideoSources.length : 0;
+  const cacheReady = useCachedProxies
+    ? projectVideoSources.filter((s) => cacheSummary?.entries[s]?.status === 'ready').length
+    : 0;
+  const activeCacheEntry = useCachedProxies
+    ? projectVideoSources
+        .map((s) => cacheSummary?.entries[s])
+        .find((e) => e?.status === 'caching' || e?.status === 'queued') ?? null
+    : null;
+  const cacheActivePercent = activeCacheEntry
+    ? activeCacheEntry.status === 'caching'
+      ? activeCacheEntry.progress
+      : 0
+    : null;
+  const cacheActiveFile = activeCacheEntry?.sourcePath ?? null;
+
+  const anyProjectLoading =
+    openingState.active ||
+    (waveformTotal > 0 && waveformDone < waveformTotal) ||
+    cacheActivePercent !== null;
+
+  // Auto-show "Project Ready" briefly when loading completes
+  useEffect(() => {
+    if (anyProjectLoading) {
+      wasBusyRef.current = true;
+      setJustFinishedLoading(false);
+    } else if (wasBusyRef.current) {
+      wasBusyRef.current = false;
+      setJustFinishedLoading(true);
+      const timer = setTimeout(() => setJustFinishedLoading(false), 2400);
+      return () => clearTimeout(timer);
+    }
+  }, [anyProjectLoading]);
+
+  const showLoadStrip = !loadBarDismissed && (anyProjectLoading || justFinishedLoading);
+
+  return (
+    <div
+      className={`app-shell ${showLoadStrip ? 'has-load-strip' : ''} ${activeSplitter ? 'is-resizing' : ''}`}
+      style={
+        {
+          '--media-bin-w': `${panelLayout.mediaWidth}px`,
+          '--inspector-w': `${panelLayout.inspectorWidth}px`,
+          '--timeline-h': `${panelLayout.timelineHeight}px`,
+        } as React.CSSProperties
+      }
+    >
+      <HeaderBar
+        currentFilePath={currentFilePath}
+        dirty={dirty}
+        bpm={bpm}
+        snapDivision={snapDivision}
+        sourceDuration={sourceDuration}
+        editedDuration={editedDuration}
+        canUndo={past.length > 0}
+        canRedo={future.length > 0}
+        onNew={handleNew}
+        onOpen={handleOpen}
+        onOpenLibrary={handleOpenLibrary}
+        onSave={handleSave}
+        onSaveNewVersion={handleSaveNewVersion}
+        onSaveAs={handleSaveAs}
+        onInspectXml={() => setShowXmlModal(true)}
+        onOpenManual={() => setShowManualModal(true)}
+        onOpenCache={() => setShowCacheModal(true)}
+        cacheStatusLabel={cacheStatusLabel}
+        cacheStatusKind={cacheStatusKind}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onChangeBpm={setBpm}
+        onChangeSnap={setSnapDivision}
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={() => {
+          window.vdjApi?.toggleFullscreen().then(setIsFullscreen).catch(() => {});
+        }}
+        onMinimizeWindow={() => {
+          window.vdjApi?.minimizeWindow().catch(() => {});
+        }}
+        onCloseWindow={() => {
+          window.vdjApi?.closeWindow().catch(() => {});
+        }}
+      />
+
+      <ProjectLoadingBar
+        opening={openingState}
+        waveformTotal={waveformTotal}
+        waveformDone={waveformDone}
+        activeWaveformFile={activeWaveformFile}
+        cacheTotal={cacheTotal}
+        cacheReady={cacheReady}
+        cacheActivePercent={cacheActivePercent}
+        cacheActiveFile={cacheActiveFile}
+        justFinished={justFinishedLoading}
+        dismissed={loadBarDismissed}
+        onDismiss={() => setLoadBarDismissed(true)}
+        onOpenCacheManager={() => setShowCacheModal(true)}
+      />
+
+      <main className="workspace-top">
+        <MediaBin
+          baseSourcePath={doc.source}
+          baseSourceSize={doc.sourcesize}
+          items={mediaBin}
+          activeSourceBinId={activeSourceBinId}
+          onSetBaseSource={handleSetBaseSource}
+          onAddVideoClips={handleAddVideoClips}
+          onSelectBinItem={(item) => {
+            setActiveSourceBinId(item.id);
+            setMonitorTab('source');
+          }}
+          onInsertAtPlayhead={(item) => insertVideoClip({ item })}
+          onRemoveBinItem={(id) => {
+            setMediaBin((prev) => prev.filter((i) => i.id !== id));
+            if (activeSourceBinId === id) setActiveSourceBinId(null);
+          }}
+        />
+
+        <div
+          className={`panel-splitter splitter-vertical ${activeSplitter === 'media' ? 'active' : ''}`}
+          role="separator"
+          aria-orientation="vertical"
+          title="Drag to resize Media Pool • Double-click to reset"
+          onMouseDown={(e) => startPanelResize('media', e)}
+          onDoubleClick={() =>
+            setPanelLayout((prev) => ({ ...prev, mediaWidth: DEFAULT_MEDIA_W }))
+          }
+        >
+          <span className="splitter-grip" />
+        </div>
+
+        <ProgramMonitor
+          baseSourcePath={doc.source}
+          baseIsVideo={baseIsVideo}
+          currentTime={playback.currentTime}
+          duration={sourceDuration}
+          beatDuration={beatDuration}
+          phase={phase}
+          isPlaying={playback.isPlaying}
+          previewEdited={previewEdited}
+          masterVolume={masterVolume}
+          masterMuted={masterMuted}
+          audioMixBalance={audioMixBalance}
+          videoLayers={videoLayers}
+          layerDecks={playback.layerDecks}
+          cacheSummary={cacheSummary}
+          useCachedProxies={useCachedProxies}
+          baseStemBundle={baseStemBundle}
+          baseStemMode={baseStemMode}
+          layerStemUrls={playback.layerStemUrls}
+          activeVideoClip={playback.activeVideoClip}
+          activeVideoFx={activeVideoFx}
+          activeAudioEdits={playback.activeAudioEdits}
+          loopProgress={playback.loopProgress}
+          waveformError={baseWaveform?.error ?? null}
+          baseAudioRef={baseAudioRef}
+          baseAcapellaRef={baseAcapellaRef}
+          baseInstrumentalRef={baseInstrumentalRef}
+          layerStemAudioRefs={layerStemAudioRefs}
+          layerDeckRefs={layerDeckRefs}
+          sourceBinItem={activeSourceBinItem}
+          monitorTab={monitorTab}
+          lyrics={trackLyrics}
+          showLyricsOverlay={showLyricsOverlay}
+          allAudioEdits={doc.audioEdits}
+          onToggleLyricsOverlay={() => setShowLyricsOverlay((v) => !v)}
+          onMuteLyricSpan={handleMuteLyricSpan}
+          onMuteAllExplicitLyrics={handleMuteAllExplicitLyrics}
+          onChangeMonitorTab={setMonitorTab}
+          onChangeBaseStemMode={setBaseStemMode}
+          onLinkBaseStems={() => handleLinkStemsForPath(doc.source)}
+          onTogglePlay={playback.togglePlay}
+          onSeek={playback.seek}
+          onTogglePreviewEdited={() => setPreviewEdited((p) => !p)}
+          onChangeMasterVolume={(v) => {
+            setMasterVolume(v);
+            if (v > 0 && masterMuted) setMasterMuted(false);
+          }}
+          onToggleMasterMute={() => setMasterMuted((m) => !m)}
+          onChangeAudioMixBalance={setAudioMixBalance}
+          onBaseDurationKnown={(d) => setMediaDuration(d)}
+          onInsertTrimmedClip={({ item, sourcepos, sourcelen, targetLength, mode, layer }) =>
+            insertVideoClip({ item, sourcepos, sourcelen, targetLength, mode, layer })
+          }
+        />
+
+        <div
+          className={`panel-splitter splitter-vertical ${activeSplitter === 'inspector' ? 'active' : ''}`}
+          role="separator"
+          aria-orientation="vertical"
+          title="Drag to resize Inspector • Double-click to reset"
+          onMouseDown={(e) => startPanelResize('inspector', e)}
+          onDoubleClick={() =>
+            setPanelLayout((prev) => ({ ...prev, inspectorWidth: DEFAULT_INSPECTOR_W }))
+          }
+        >
+          <span className="splitter-grip" />
+        </div>
+
+        <InspectorPanel
+          selection={selection}
+          videoClips={doc.videoClips}
+          videoFxClips={doc.videoFxClips ?? []}
+          songPhases={doc.songPhases ?? []}
+          videoLayers={videoLayers}
+          audioEdits={doc.audioEdits}
+          meta={doc.meta}
+          trackBpm={bpm}
+          selectedClipSourceBpm={selectedClipSourceBpm}
+          selectedClipStemBundle={
+            selectedVideoClip ? stemsMap[selectedVideoClip.source] : undefined
+          }
+          selectedLayerStemMode={
+            selectedVideoClip ? getLayerStemMode(selectedVideoClip.layer ?? 0) : 'full'
+          }
+          beatDuration={beatDuration}
+          phase={phase}
+          canAutoAlign={canAutoAlign}
+          onChangeLayerStemMode={handleChangeLayerStemMode}
+          onLinkClipStems={handleLinkStemsForPath}
+          onAutoAlignVideoClip={handleAutoAlignVideoClip}
+          onAutoStretchFitVideoClip={handleAutoStretchFitVideoClip}
+          onApplyVideoSpeed={handleApplyVideoSpeed}
+          onNudgeVideoSourcePos={handleNudgeVideoSourcePos}
+          onUpdateVideoClip={(id, patch) =>
+            commitDoc((prev) => ({
+              ...prev,
+              videoClips: prev.videoClips.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+            }))
+          }
+          onDeleteVideoClip={(id) => {
+            commitDoc((prev) => ({
+              ...prev,
+              videoClips: prev.videoClips.filter((c) => c.id !== id),
+            }));
+            setSelection(null);
+          }}
+          onDuplicateVideoNext={handleDuplicateVideoNext}
+          onUpdateVideoFx={(id, patch) =>
+            commitDoc((prev) => ({
+              ...prev,
+              videoFxClips: (prev.videoFxClips ?? []).map((f) =>
+                f.id === id ? { ...f, ...patch } : f
+              ),
+            }))
+          }
+          onDeleteVideoFx={(id) => {
+            commitDoc((prev) => ({
+              ...prev,
+              videoFxClips: (prev.videoFxClips ?? []).filter((f) => f.id !== id),
+            }));
+            setSelection(null);
+          }}
+          onDuplicateVideoFxNext={handleDuplicateVideoFxNext}
+          onUpdateSongPhase={(id, patch) => {
+            commitDoc((prev) => ({
+              ...prev,
+              songPhases: (prev.songPhases ?? [])
+                .map((p) => (p.id === id ? { ...p, ...patch } : p))
+                .sort((a, b) => a.pos - b.pos),
+            }));
+          }}
+          onDeleteSongPhase={(id) => {
+            commitDoc((prev) => ({
+              ...prev,
+              songPhases: (prev.songPhases ?? []).filter((p) => p.id !== id),
+            }));
+            setSelection(null);
+          }}
+          onUpdateAudioEdit={(id, patch) =>
+            commitDoc((prev) => ({
+              ...prev,
+              audioEdits: prev.audioEdits.map((e) => (e.id === id ? { ...e, ...patch } : e)),
+            }))
+          }
+          onDeleteAudioEdit={(id) => {
+            commitDoc((prev) => ({
+              ...prev,
+              audioEdits: prev.audioEdits.filter((e) => e.id !== id),
+            }));
+            setSelection(null);
+          }}
+          onChangePhase={setPhase}
+          onJumpToTime={(t) => playback.seek(t)}
+          onDeleteCue={handleDeleteVdjCue}
+          onClearAllHotCues={handleClearAllHotCues}
+        />
+      </main>
+
+      <div
+        className={`panel-splitter splitter-horizontal ${activeSplitter === 'timeline' ? 'active' : ''}`}
+        role="separator"
+        aria-orientation="horizontal"
+        title="Drag to resize Timeline height • Double-click to reset"
+        onMouseDown={(e) => startPanelResize('timeline', e)}
+        onDoubleClick={() =>
+          setPanelLayout((prev) => ({ ...prev, timelineHeight: DEFAULT_TIMELINE_H }))
+        }
+      >
+        <span className="splitter-grip" />
+      </div>
+
+      <Timeline
+        theme={theme}
+        duration={sourceDuration}
+        currentTime={playback.currentTime}
+        beatDuration={beatDuration}
+        phase={phase}
+        snapDivision={snapDivision}
+        tool={tool}
+        cues={doc.meta.cues}
+        onDeleteCue={handleDeleteVdjCue}
+        baseWaveform={baseWaveform}
+        waveformStore={waveformStore}
+        stemsMap={stemsMap}
+        baseSourcePath={doc.source}
+        baseStemMode={baseStemMode}
+        resolveClipWaveformPath={(src, layerIdx) =>
+          resolveStemPath(src, getLayerStemMode(layerIdx))
+        }
+        cacheSummary={cacheSummary}
+        useCachedProxies={useCachedProxies}
+        videoLayers={videoLayers}
+        videoClips={doc.videoClips}
+        videoFxClips={doc.videoFxClips ?? []}
+        songPhases={doc.songPhases ?? []}
+        lyrics={trackLyrics}
+        onMuteLyricSpan={handleMuteLyricSpan}
+        clearHotCuesForPhases={clearHotCuesForPhases}
+        onToggleClearHotCuesForPhases={() =>
+          setClearHotCuesForPhases((v) => {
+            const next = !v;
+            showToast(
+              next
+                ? 'Clearing existing Hot Cues + old Remix Points before writing Song Phases'
+                : 'Keeping Hot Cues intact • Clearing only old Remix Points before writing Song Phases'
+            );
+            return next;
+          })
+        }
+        audioEdits={doc.audioEdits}
+        selection={selection}
+        clipboard={clipboard}
+        baseAudioMuted={baseAudioMuted}
+        baseAudioSolo={baseAudioSolo}
+        showWaveformOverlay={showWaveformOverlay}
+        onToggleWaveformOverlay={() => setShowWaveformOverlay((v) => !v)}
+        onToggleBaseAudioMute={() => setBaseAudioMuted((m) => !m)}
+        onToggleBaseAudioSolo={() => setBaseAudioSolo((s) => !s)}
+        onChangeBaseStemMode={setBaseStemMode}
+        onChangeLayerStemMode={handleChangeLayerStemMode}
+        onAddVideoLayer={handleAddVideoLayer}
+        onToggleLayerVisible={handleToggleLayerVisible}
+        onToggleLayerAudioMute={handleToggleLayerAudioMute}
+        onToggleLayerAudioSolo={handleToggleLayerAudioSolo}
+        onSelect={setSelection}
+        onChangeTool={setTool}
+        onSeek={playback.seek}
+        onAutoDetectPhases={handleAutoDetectPhases}
+        onAddSongPhase={handleAddSongPhase}
+        onMoveSongPhase={handleMoveSongPhase}
+        onAddVideoFx={handleAddVideoFx}
+        onAddAudioEdit={handleAddAudioEdit}
+        onSplitAtPlayhead={handleSplitAtPlayhead}
+        onSplitVideoAt={handleSplitVideoAt}
+        onSplitAudioAt={handleSplitAudioAt}
+        onMoveResizeVideo={handleMoveResizeVideo}
+        onReplaceVideoClips={handleReplaceVideoClips}
+        onMoveResizeVideoFx={handleMoveResizeVideoFx}
+        onMoveResizeAudio={handleMoveResizeAudio}
+        onCopyClip={handleCopyClip}
+        onCutClip={handleCutClip}
+        onPasteClip={handlePasteClip}
+        onDuplicateClip={handleDuplicateClip}
+        onDeleteTarget={handleDeleteTarget}
+        onAutoAlignVideoClip={handleAutoAlignVideoClip}
+        onResetVideoSpeed={(clipId) => handleApplyVideoSpeed(clipId, 1, 'timeline')}
+        onDropBinItemAt={(binId, pos, layer) => {
+          const item = mediaBin.find((b) => b.id === binId);
+          if (item) insertVideoClip({ item, pos, layer });
+        }}
+      />
+
+      {showXmlModal && (
+        <XmlModal xml={generatedXml} onClose={() => setShowXmlModal(false)} />
+      )}
+
+      {showLibraryModal && (
+        <LibraryModal
+          entries={libraryEntries}
+          loading={libraryLoading}
+          onRefresh={handleRefreshLibrary}
+          onSelect={handleOpenLibraryPath}
+          onRename={handleRenameLibraryPath}
+          onDelete={handleDeleteLibraryPath}
+          onClose={() => setShowLibraryModal(false)}
+        />
+      )}
+
+      {showManualModal && (
+        <ManualModal onClose={() => setShowManualModal(false)} />
+      )}
+
+      {showCacheModal && (
+        <CacheModal
+          summary={cacheSummary}
+          projectVideoSources={projectVideoSources}
+          autoCache={autoCache}
+          useCachedProxies={useCachedProxies}
+          onToggleAutoCache={() => setAutoCache((v) => !v)}
+          onToggleUseCachedProxies={() => setUseCachedProxies((v) => !v)}
+          onChangeQuality={handleChangeCacheQuality}
+          onCacheAll={handleCacheAll}
+          onCancelQueue={handleCancelCache}
+          onClearCache={handleClearCache}
+          onClose={() => setShowCacheModal(false)}
+        />
+      )}
+
+      {toast && <div className="toast">{toast}</div>}
+    </div>
+  );
+};

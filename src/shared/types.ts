@@ -1,0 +1,276 @@
+export type AudioEditKind = 'cut' | 'mutevocal' | 'reverse' | 'loop';
+
+export interface AudioEditClip {
+  id: string;
+  kind: AudioEditKind;
+  /** Position on the source audio timeline in seconds */
+  pos: number;
+  /** Length on the source audio timeline in seconds */
+  length: number;
+  /** For 'loop' edits: total play count (e.g. loop="3" repeats the section) */
+  loop?: number;
+  /** Optional extra attributes preserved verbatim on round-trip */
+  extraAttrs?: Record<string, string>;
+}
+
+export type VideoClipMode = 'normal' | 'stretch';
+
+export interface VideoEditClip {
+  id: string;
+  /** Video layer index (0 = V1 bottom, 1 = V2 middle, 2 = V3 top...) */
+  layer: number;
+  /** Position on the timeline in seconds */
+  pos: number;
+  /** Duration on the timeline in seconds */
+  length: number;
+  /** Absolute file path to the video file */
+  source: string;
+  /** File size in bytes (VirtualDJ uses this to verify the file) */
+  sourcesize: number;
+  /** Start offset inside the source video file in seconds */
+  sourcepos: number;
+  /** Source duration in seconds (used when mode === 'stretch') */
+  sourcelen?: number;
+  /** 'normal' plays at 1x speed; 'stretch' scales playback rate to sourcelen / length */
+  mode: VideoClipMode;
+  /** Optional extra attributes preserved verbatim on round-trip */
+  extraAttrs?: Record<string, string>;
+}
+
+export interface VideoLayerState {
+  index: number;
+  name: string;
+  visible: boolean;
+  audioMuted: boolean;
+  audioSolo: boolean;
+  audioVolume: number;
+  stemMode: StemMode;
+}
+
+export interface VdjCuePoint {
+  name?: string;
+  pos: number;
+  num?: number;
+  type: string;
+  point?: string;
+  color?: string;
+  action?: string;
+}
+
+export interface VdjTrackMeta {
+  filePath?: string;
+  fileSize?: number;
+  author?: string;
+  title?: string;
+  genre?: string;
+  remix?: string;
+  key?: string;
+  /** VirtualDJ stores Bpm as seconds-per-beat (e.g., 0.5 = 120 BPM) */
+  beatDuration?: number;
+  /** Derived BPM = 60 / beatDuration */
+  bpm?: number;
+  /** Beatgrid phase anchor in seconds */
+  phase?: number;
+  /** Primary beatgrid POI position in seconds */
+  beatgridPos?: number;
+  songLength?: number;
+  /** VirtualDJ 24-char URL-safe Base64 audio fingerprint used as lid key in extra.db */
+  audioSig?: string;
+  cues: VdjCuePoint[];
+  /** Verbatim <Song>...</Song> XML from VirtualDJ database.xml for lossless <dbi> export */
+  rawSongXml?: string;
+}
+
+export interface LyricWord {
+  id: string;
+  start: number;
+  end: number;
+  text: string;
+  explicit?: boolean;
+}
+
+export interface LyricLine {
+  id: string;
+  start: number;
+  end: number;
+  words: LyricWord[];
+  text: string;
+  hasExplicit?: boolean;
+}
+
+export interface TrackLyricsData {
+  source: 'vdj-extra-db' | 'lrc-file';
+  audioSig?: string;
+  dbPath?: string;
+  words: LyricWord[];
+  lines: LyricLine[];
+}
+
+export type VideoFxPresetId =
+  | 'colorize'
+  | 'negative'
+  | 'strobe'
+  | 'blur'
+  | 'boom'
+  | 'shake'
+  | 'blur_bars'
+  | 'video_rotation'
+  | 'sepia'
+  | 'solarize'
+  | 'mirror'
+  | 'custom';
+
+export type VdjFxScriptSyntax = 'effect_active' | 'video_fx_select' | 'custom';
+
+export interface VideoFxActionClip {
+  id: string;
+  preset: VideoFxPresetId;
+  /** Exact VirtualDJ effect name used in VDJScript (e.g., "colorize", "negative") */
+  vdjName: string;
+  /** Display label shown on timeline & POI Name (e.g., "Colorize") */
+  label: string;
+  /** Timeline start position where the ON Action POI fires (seconds) */
+  pos: number;
+  /** Duration until the OFF Action POI fires (seconds) */
+  length: number;
+  /** VDJScript syntax style */
+  syntax: VdjFxScriptSyntax;
+  /** Legacy single slider 1 value 0..100 (kept in sync with sliders[1]) */
+  sliderValue?: number;
+  /** Multi-slider values indexed by 1-based VirtualDJ slider number (e.g. Colorize 1..5) */
+  sliders?: Record<number, number>;
+  /** Custom ON VDJScript when syntax === 'custom' */
+  customOnAction?: string;
+  /** Custom OFF VDJScript when syntax === 'custom' */
+  customOffAction?: string;
+}
+
+export type SongPhaseKind =
+  | 'intro'
+  | 'verse'
+  | 'build'
+  | 'chorus'
+  | 'drop'
+  | 'breakdown'
+  | 'bridge'
+  | 'outro'
+  | 'custom';
+
+export interface SongPhaseMarker {
+  id: string;
+  kind: SongPhaseKind;
+  /** POI Name exported as <Poi Name="..." Type="remix" /> in VirtualDJ */
+  name: string;
+  /** Timeline start position in seconds */
+  pos: number;
+  /** Display hex color (e.g., "#4a8ee6") */
+  color: string;
+  /** VirtualDJ 32-bit ARGB decimal color string (e.g., "4283074278") */
+  vdjColor: string;
+}
+
+export interface VdjEditDocument {
+  /** Path to the base audio or video source file */
+  source: string;
+  /** Byte size of the base source file */
+  sourcesize: number;
+  /** Extra root <edit> attributes preserved on round-trip */
+  extraEditAttrs?: Record<string, string>;
+  /** Track Cleaner / audio timeline edits (<audio>) */
+  audioEdits: AudioEditClip[];
+  /** Raw unknown child elements inside <audio> preserved verbatim */
+  rawAudioElements: string[];
+  /** Multi-layer video remix / overlay timeline clips (<video>) */
+  videoClips: VideoEditClip[];
+  /** Number of video layers in the NLE workspace (min 2 so multi-layer is ready immediately) */
+  videoLayerCount: number;
+  /** Video FX Action POI spans (exported as paired Type="action" On/Off <Poi> tags in <dbi>) */
+  videoFxClips: VideoFxActionClip[];
+  /** Song structure phase markers (exported as Type="remix" <Poi> tags in <dbi>) */
+  songPhases: SongPhaseMarker[];
+  /** Raw unknown child elements inside <video> preserved verbatim */
+  rawVideoElements: string[];
+  /** Raw <dbi>...</dbi> XML block preserved verbatim */
+  rawDbiXml?: string;
+  /** Parsed metadata from <dbi> (or VDJ database.xml lookup) */
+  meta: VdjTrackMeta;
+}
+
+export interface MediaBinItem {
+  id: string;
+  path: string;
+  name: string;
+  size: number;
+  kind: 'video' | 'audio';
+  duration?: number;
+  bpm?: number;
+  beatDuration?: number;
+  beatgridPos?: number;
+  isBaseSource?: boolean;
+}
+
+export interface VdjLibraryEditEntry {
+  filePath: string;
+  fileName: string;
+  fileSize: number;
+  author?: string;
+  title?: string;
+  songLength?: number;
+  bpm?: number;
+  exists: boolean;
+}
+
+export type SnapDivision = 0 | 0.25 | 0.5 | 1 | 2 | 4 | 8;
+
+export type EditTool = 'select' | 'ripple' | 'razor' | 'slip' | 'stretch';
+
+export type SelectionTarget =
+  | { kind: 'video'; id: string }
+  | { kind: 'audio'; id: string }
+  | { kind: 'vfx'; id: string }
+  | { kind: 'phase'; id: string }
+  | null;
+
+export type TimelineClipboardItem =
+  | { kind: 'video'; clip: VideoEditClip }
+  | { kind: 'vfx'; clip: VideoFxActionClip }
+  | { kind: 'audio'; clip: AudioEditClip }
+  | { kind: 'phase'; clip: SongPhaseMarker };
+
+export type CacheQuality = '540p' | '720p' | '1080p';
+
+export type CacheItemStatus = 'idle' | 'queued' | 'caching' | 'ready' | 'error';
+
+export interface VideoCacheEntry {
+  sourcePath: string;
+  proxyPath: string | null;
+  status: CacheItemStatus;
+  progress: number;
+  proxySizeBytes: number;
+  quality: CacheQuality;
+  error?: string;
+}
+
+export interface VideoCacheSummary {
+  ffmpegAvailable: boolean;
+  ffmpegPath: string | null;
+  cacheDir: string;
+  quality: CacheQuality;
+  totalFiles: number;
+  totalBytes: number;
+  entries: Record<string, VideoCacheEntry>;
+}
+
+export type StemMode = 'full' | 'acapella' | 'instrumental';
+
+export type StemStatus = 'none' | 'extracting' | 'ready' | 'error';
+
+export interface StemBundleEntry {
+  sourcePath: string;
+  stemsFilePath: string | null;
+  status: StemStatus;
+  availableTracks: string[];
+  acapellaPath: string | null;
+  instrumentalPath: string | null;
+  error?: string;
+}
