@@ -52,7 +52,8 @@ fn guess_slider_format(label: &str) -> &'static str {
 
 pub fn slugify_plugin_id(name: &str) -> String {
     let re = Regex::new(r"[^a-z0-9]+").unwrap();
-    let slug = re.replace_all(&name.to_lowercase(), "_");
+    let lower = name.to_lowercase();
+    let slug = re.replace_all(&lower, "_");
     let trimmed = slug.trim_matches('_');
     format!("plugin_{trimmed}")
 }
