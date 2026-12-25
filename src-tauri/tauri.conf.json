@@ -49,6 +49,7 @@
       "endpoints": [
         "https://github.com/djsoup/remix-soup/releases/latest/download/latest.json"
       ],
+      "dangerousInsecureTransportProtocol": true,
       "windows": {
         "installMode": "passive"
       }

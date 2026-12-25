@@ -286,18 +286,34 @@ fn find_manifest_platform(
     None
 }
 
-fn rewrite_manifest_platform_url(
+fn ensure_https_url(raw_url: &str, label: &str) -> Result<(), String> {
+    let parsed = Url::parse(raw_url).map_err(|e| format!("Invalid {label}: {e}"))?;
+    if parsed.scheme() != "https" {
+        return Err(format!("{label} must use https:// (got '{}').", parsed.scheme()));
+    }
+    Ok(())
+}
+
+fn rewrite_manifest_platform_urls(
     manifest: &mut serde_json::Value,
-    key: &str,
+    keys: &[&str],
     new_url: &str,
 ) -> Result<(), String> {
-    let entry = manifest
+    ensure_https_url(new_url, "Updater asset URL")?;
+    let platforms = manifest
         .get_mut("platforms")
         .and_then(|p| p.as_object_mut())
-        .and_then(|m| m.get_mut(key))
-        .and_then(|e| e.as_object_mut())
-        .ok_or_else(|| format!("Manifest missing platform entry '{key}'"))?;
-    entry.insert("url".to_string(), serde_json::Value::String(new_url.to_string()));
+        .ok_or_else(|| "Manifest missing 'platforms' object".to_string())?;
+    let mut rewritten = 0usize;
+    for key in keys {
+        if let Some(entry) = platforms.get_mut(*key).and_then(|e| e.as_object_mut()) {
+            entry.insert("url".to_string(), serde_json::Value::String(new_url.to_string()));
+            rewritten += 1;
+        }
+    }
+    if rewritten == 0 {
+        return Err(format!("Manifest missing platform entries {:?}", keys));
+    }
     Ok(())
 }
 
@@ -350,10 +366,12 @@ async fn resolve_asset_download_url(
             .get(LOCATION)
             .and_then(|v| v.to_str().ok())
             .ok_or_else(|| "GitHub release asset redirect missing Location header".to_string())?;
+        ensure_https_url(loc, "GitHub release asset redirect URL")?;
         return Ok(loc.to_string());
     }
 
     if resp.status().is_success() {
+        ensure_https_url(asset_api_url, "GitHub release asset URL")?;
         return Ok(asset_api_url.to_string());
     }
 
@@ -560,7 +578,7 @@ async fn check_for_update(
         .await
         .map_err(|e| format!("Invalid latest.json format: {e}"))?;
 
-    let Some((matched_key, asset_filename)) =
+    let Some((_, asset_filename)) =
         find_manifest_platform(&manifest, platform_manifest_keys())
     else {
         return Ok(UpdateCheckResult {
@@ -597,7 +615,7 @@ async fn check_for_update(
         &user_agent,
     )
     .await?;
-    rewrite_manifest_platform_url(&mut manifest, matched_key, &asset_signed_url)?;
+    rewrite_manifest_platform_urls(&mut manifest, platform_manifest_keys(), &asset_signed_url)?;
 
     let loopback_url = serve_manifest_once(manifest.to_string())?;
     let updater = app
@@ -1489,22 +1507,49 @@ mod tests {
         let mut manifest = serde_json::json!({
             "version": "1.0.16",
             "platforms": {
+                "windows-x86_64-nsis": {
+                    "signature": "abc",
+                    "url": "https://github.com/djsoup/remix-soup/releases/download/v1.0.16/Remix-Soup-Setup-v1.0.16.exe"
+                },
                 "windows-x86_64": {
                     "signature": "abc",
                     "url": "https://github.com/djsoup/remix-soup/releases/download/v1.0.16/Remix-Soup-Setup-v1.0.16.exe"
                 }
             }
         });
-        let (key, fname) =
-            find_manifest_platform(&manifest, &["windows-x86_64-nsis", "windows-x86_64"]).unwrap();
-        assert_eq!(key, "windows-x86_64");
+        let keys = &["windows-x86_64-nsis", "windows-x86_64"];
+        let (key, fname) = find_manifest_platform(&manifest, keys).unwrap();
+        assert_eq!(key, "windows-x86_64-nsis");
         assert_eq!(fname, "Remix-Soup-Setup-v1.0.16.exe");
 
         let presigned = "https://objects.githubusercontent.com/signed-token";
-        rewrite_manifest_platform_url(&mut manifest, key, presigned).unwrap();
+        rewrite_manifest_platform_urls(&mut manifest, keys, presigned).unwrap();
+        assert_eq!(
+            manifest["platforms"]["windows-x86_64-nsis"]["url"].as_str(),
+            Some(presigned)
+        );
         assert_eq!(
             manifest["platforms"]["windows-x86_64"]["url"].as_str(),
             Some(presigned)
         );
+    }
+
+    #[test]
+    fn rejects_non_https_updater_asset_urls() {
+        let mut manifest = serde_json::json!({
+            "version": "1.0.16",
+            "platforms": {
+                "windows-x86_64": {
+                    "signature": "abc",
+                    "url": "https://github.com/djsoup/remix-soup/releases/download/v1.0.16/Remix-Soup-Setup-v1.0.16.exe"
+                }
+            }
+        });
+        let err = rewrite_manifest_platform_urls(
+            &mut manifest,
+            &["windows-x86_64"],
+            "http://objects.githubusercontent.com/insecure",
+        );
+        assert!(err.is_err());
     }
 }
