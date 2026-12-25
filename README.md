@@ -1,10 +1,159 @@
-# Remix Soup
+<p align="center">
+  <img src="docs/images/banner.png" alt="Remix Soup — Cross-Platform VirtualDJ Video Edit Studio" width="100%" />
+</p>
 
-![Build & Release](https://github.com/djsoup/remix-soup/actions/workflows/release.yml/badge.svg)
+<p align="center">
+  <img src="https://img.shields.io/badge/Version-1.0-00D4FF?style=for-the-badge" alt="Version 1.0" />
+  <img src="https://img.shields.io/badge/Tauri_v2-Rust-F97316?style=for-the-badge&logo=tauri&logoColor=white" alt="Tauri v2 Rust" />
+  <img src="https://img.shields.io/badge/React_19-TypeScript-2563EB?style=for-the-badge&logo=react&logoColor=white" alt="React 19 TypeScript" />
+  <img src="https://img.shields.io/badge/Platforms-Windows_%7C_macOS_%7C_Linux-2DEB9B?style=for-the-badge" alt="Platforms" />
+  <img src="https://img.shields.io/badge/Format-.vdjedit-A573FF?style=for-the-badge" alt=".vdjedit Format" />
+</p>
 
-**Remix Soup** is a cross-platform **Tauri v2** + React + TypeScript non-linear video and audio edit studio built specifically for creating and editing **VirtualDJ (`.vdjedit`)** files—with multi-layer remix video editing, Ripple editing, dual-waveform alignment, per-track VirtualDJ `.vdjstems` playback, beat-locked timestretching, Song Phases (`Type="remix"`), Automix POIs (`AM` lane), interactive Synced Lyrics editing with safe `extra.db` sync, multi-slider Video FX Action POIs with custom plugin auto-discovery, full VDJ POI inspection & filtering, fast-seek proxy caching, and Track Cleaner edits.
+<p align="center">
+  <a href="https://github.com/djsoup/remix-soup/actions/workflows/release.yml">
+    <img src="https://github.com/djsoup/remix-soup/actions/workflows/release.yml/badge.svg" alt="Build & Release" />
+  </a>
+</p>
 
-See [USER_MANUAL.md](USER_MANUAL.md) for the complete studio guide.
+<p align="center">
+  <b>Cross-platform non-linear video &amp; audio edit studio built specifically for VirtualDJ (<code>.vdjedit</code>) files.</b><br/>
+  Multi-layer remix video editing • Ripple editing • Dual-waveform alignment • VDJ stems &amp; synced lyrics • Video FX &amp; Track Cleaner
+</p>
+
+<p align="center">
+  <a href="#studio-workspace">Workspace</a> •
+  <a href="#feature-spotlight">Highlights</a> •
+  <a href="#timeline-lanes">Timeline</a> •
+  <a href="#automix-pois">Automix</a> •
+  <a href="#video-fx-presets">Video FX</a> •
+  <a href="#track-cleaner-tags">Track Cleaner</a> •
+  <a href="#keyboard--mouse-shortcuts">Shortcuts</a> •
+  <a href="#desktop-downloads">Downloads</a> •
+  <a href="#signed-auto-updates">Auto-Updates</a> •
+  <a href="#local-development--builds">Dev Guide</a> •
+  <a href="USER_MANUAL.md">User Manual</a>
+</p>
+
+---
+
+## Studio Workspace
+
+<p align="center">
+  <a href="USER_MANUAL.md">
+    <img src="docs/images/ui-preview.png" alt="Remix Soup Studio Workspace Preview" width="100%" />
+  </a>
+</p>
+
+> Remix Soup combines a resizable **Media Pool**, **Program Output / Source Trimmer / Lyrics** monitor, **Inspector &amp; VDJ POIs** panel, and a multi-lane beat-synced **Timeline** in one lightweight **Tauri v2** desktop app. See the complete [USER_MANUAL.md](USER_MANUAL.md) (or press **`F1`** inside the app) for step-by-step workflows.
+
+---
+
+## Feature Spotlight
+
+<p align="center">
+  <img src="docs/images/showcase.png" alt="Remix Soup 2x2 Feature Showcase — Dual Sync, Automix and Song Phases, Lyrics Sync, and Custom VFX" width="100%" />
+</p>
+
+- **Dual-Waveform Sync &amp; `.vdjstems`:** Overlay a video clip's 100 Hz magenta waveform directly over `A1`'s cyan waveform, run 1-click **`Align Start`** or 2-anchor **`Auto-Stretch Fit`**, and switch **`Full | Aca | Inst`** stems independently per track.
+- **Song Phases &amp; 8 Automix POIs:** Auto-detect color-coded **`PH`** structure blocks (`Type="remix"`) and visually place all 8 canonical VirtualDJ **`AM`** mix-in / mix-out points (`Type="automix"`), automatically remapped around Track Cleaner edits.
+- **Word-by-Word Lyrics &amp; Safe `extra.db` Sync:** Edit phrases on the **`LY`** lane and individual karaoke word timings in the Inspector, drop precision `<mutevocal>` censors with **`Shift+Click`**, and sync safely to VirtualDJ's `extra.db` (`#CUSTOM`) with automatic backups.
+- **Custom DX11 Video FX &amp; Auto-Discovery:** Author paired **ON → OFF** Action POIs across 8 built-in custom plugin presets, 12 VirtualDJ built-in FX entries, and any `.dll` + `.ini` plugins discovered in `Plugins64\VideoEffect\`.
+
+---
+
+## Timeline Lanes
+
+Tracks stack from top to bottom and match VirtualDJ's `.vdjedit` XML and POI structure:
+
+| Badge | Lane | VDJ Representation | What It Controls |
+| :---: | :--- | :--- | :--- |
+| ![PH](https://img.shields.io/badge/PH-Song_Phases-4A86E6?style=flat-square) | **Song Phases** | `Type="remix"` POIs | Intro, Verse, Build, Chorus, Drop, Breakdown, Bridge, Outro &amp; Section markers with **`Auto Phases`** detection (Track Cleaner `<cut>`-aware) |
+| ![AM](https://img.shields.io/badge/AM-Automix_POIs-22C55E?style=flat-square) | **Automix POIs** | `Type="automix"` POIs | All 8 Mix-In / Mix-Out points with shaded zones, 2-row pin staggering, smart insert, and Beat/Bar nudging |
+| ![VFX](https://img.shields.io/badge/VFX-Action_POIs-C084FC?style=flat-square) | **Video FX POIs** | `Type="action"` POIs | Paired `video_fx_select` / `on` / `video_fx_slider` / `off` blocks with live Program Output previews |
+| ![V2](https://img.shields.io/badge/V1..Vn-Video_Layers-EC4899?style=flat-square) | **Video Layers** | `<video>` elements | Unlimited stacked video layers (`V3` > `V2` > `V1`), embedded 100 Hz waves, per-layer Eye/Mute/Solo &amp; `Full \| Aca \| Inst` stems |
+| ![LY](https://img.shields.io/badge/LY-Synced_Lyrics-38BDF8?style=flat-square) | **Lyrics** | `extra.db` `#CUSTOM` | Editable phrase pills (`[start-end] word`), inline editing, global remix shift, and 1-click vocal censoring |
+| ![A1](https://img.shields.io/badge/A1-Base_Audio-06B6D4?style=flat-square) | **Base Audio** | Source Remix Track | 100 Hz cyan waveform + selected clip's magenta overlay, beatgrid phase, and real Instrumental stem preview on `<mutevocal>` |
+| ![FX](https://img.shields.io/badge/FX-Track_Cleaner-F97316?style=flat-square) | **Track Cleaner** | `<cut>` / `<mutevocal>` / `<reverse>` / `<loop>` | Non-destructive audio/video cleanup blocks with automatic POI remapping on export |
+
+---
+
+## Automix POIs
+
+All 8 canonical VirtualDJ `Type="automix"` points defined in [`src/shared/automix.ts`](src/shared/automix.ts):
+
+| Side | Point Key | Short Label | Color | Purpose |
+| :--- | :--- | :---: | :---: | :--- |
+| **Mix-In** | `realStart` | ![Real In](https://img.shields.io/badge/Real_In-38BDF8?style=flat-square) | `#38bdf8` | First audible beat / true start of the track |
+| **Mix-In** | `cutStart` | ![Cut In](https://img.shields.io/badge/Cut_In-F97316?style=flat-square) | `#f97316` | Instant smart-cut mix-in point |
+| **Mix-In** | `fadeStart` | ![Fade In](https://img.shields.io/badge/Fade_In-22C55E?style=flat-square) | `#22c55e` | Crossfade / fade-in mix-in point |
+| **Mix-In** | `tempoStart` | ![Tempo In](https://img.shields.io/badge/Tempo_In-A855F7?style=flat-square) | `#a855f7` | Beat-matched tempo mix-in point |
+| **Mix-Out** | `tempoEnd` | ![Tempo Out](https://img.shields.io/badge/Tempo_Out-C084FC?style=flat-square) | `#c084fc` | Beat-matched tempo mix-out point |
+| **Mix-Out** | `fadeEnd` | ![Fade Out](https://img.shields.io/badge/Fade_Out-10B981?style=flat-square) | `#10b981` | Crossfade / fade-out mix-out point |
+| **Mix-Out** | `cutEnd` | ![Cut Out](https://img.shields.io/badge/Cut_Out-FB923C?style=flat-square) | `#fb923c` | Instant smart-cut mix-out point |
+| **Mix-Out** | `realEnd` | ![Real Out](https://img.shields.io/badge/Real_Out-0EA5E9?style=flat-square) | `#0ea5e9` | True end of the track before silence |
+
+---
+
+## Video FX Presets
+
+Defined in [`src/shared/videoFx.ts`](src/shared/videoFx.ts) and automatically enriched at runtime from VirtualDJ's `Plugins64\VideoEffect\*.dll` and companion `.ini` `[autoparams]` slider definitions (click **`↻`** next to `+ Add Video FX…` to rescan):
+
+### Custom DirectX 11 Plugin Presets
+
+| Preset | Badge | Sliders | Default Primary Slider |
+| :--- | :---: | :---: | :--- |
+| **Boombastic** | ![Boombastic](https://img.shields.io/badge/Boombastic-FF5722?style=flat-square) | `8` | Wet/Dry (`39%`) |
+| **Chromatic** | ![Chromatic](https://img.shields.io/badge/Chromatic-E879F9?style=flat-square) | `8` | Wet/Dry (`100%`) |
+| **ColorPop** | ![ColorPop](https://img.shields.io/badge/ColorPop-F43F5E?style=flat-square) | `10` | Wet/Dry (`100%`) |
+| **Frostbite** | ![Frostbite](https://img.shields.io/badge/Frostbite-38BDF8?style=flat-square) | `8` | Wet/Dry (`100%`) |
+| **HeatWave** | ![HeatWave](https://img.shields.io/badge/HeatWave-F97316?style=flat-square) | `8` | Wet/Dry (`100%`) |
+| **Pixelize** | ![Pixelize](https://img.shields.io/badge/Pixelize-22C55E?style=flat-square) | `8` | Wet/Dry (`45%`) |
+| **RetroVision** | ![RetroVision](https://img.shields.io/badge/RetroVision-EAB308?style=flat-square) | `8` | Wet/Dry (`100%`) |
+| **Soup** | ![Soup](https://img.shields.io/badge/Soup-FB923C?style=flat-square) | `8` | Wet/Dry (`100%`) |
+
+### Built-In VirtualDJ FX
+
+| Effect | Sliders | Effect | Sliders | Effect | Sliders |
+| :--- | :---: | :--- | :---: | :--- | :---: |
+| **Colorize** | `5` | **Boom Auto** | `2` | **Sepia** | `1` |
+| **Negative** | Toggle | **Shake** | `2` | **Solarize** | `1` |
+| **Strobe** | `2` | **Blur Black Bars** | `1` | **Mirror** | Toggle |
+| **Blur** | `1` | **Video Rotation** | `4` | **Custom FX** | Raw VDJScript |
+
+---
+
+## Track Cleaner Tags
+
+| Button | Tag | Behavior |
+| :---: | :--- | :--- |
+| ![Cut](https://img.shields.io/badge/Cut-F59E0B?style=flat-square) | `<cut pos length />` | Removes a section, skips over it in Edited preview, and shortens `Out` duration |
+| ![Mute Vox](https://img.shields.io/badge/Mute_Vox-EF4444?style=flat-square) | `<mutevocal pos length />` | Mutes vocals in VirtualDJ (plays real `.vdjstems` Instrumental in preview when available) |
+| ![Rev](https://img.shields.io/badge/Rev-A855F7?style=flat-square) | `<reverse pos length />` | Reverses short censor regions inside VirtualDJ |
+| ![Loop](https://img.shields.io/badge/Loop-10B981?style=flat-square) | `<loop pos length loop="N" />` | Repeats the marked span exactly `N` times before continuing cleanly |
+
+---
+
+## Keyboard & Mouse Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| **`Space`** | Play / Pause |
+| **`←` / `→`** (`Shift + ← / →`) | Step 1 beat (or 1 bar / 4 beats with `Shift`) |
+| **`V`** / **`B`** / **`Y`** / **`R`** / **`C`** | **Select** / **Ripple Edit** / **Slip Sync** / **Rate Stretch** / **Razor Split** |
+| **`S`** | Split clip(s) at playhead |
+| **`Ctrl + C` / `X` / `V` / `D`** | Copy / Cut (**`Shift + Ctrl + X`** Ripple Cut) / Paste / Duplicate Next |
+| **`Delete` / `Backspace`** | Delete selected item (**`Shift + Delete`** Ripple Deletes video clip from any tool) |
+| **`Shift + Drag`** / **`Ctrl + Drag`** / **`Alt + Drag`** | Quick Slip Sync / Quick Rate Stretch (edge) / Bypass beat snap |
+| **`Ctrl + Wheel`** or **`+` / `-`** | Playhead-anchored Timeline zoom (up to `320 px/sec`) |
+| **`Ctrl + Z`** / **`Ctrl + Y`** (`Ctrl + Shift + Z`) | Undo / Redo (up to 80 steps) |
+| **`Ctrl + S`** / **`Ctrl + Shift + S`** / **`Ctrl + Alt + S`** | Save / Save As / **`Save v2`** (auto-incremented `.vdjedit`) |
+| **`F11`** / **`F1`** / **`Esc`** | Toggle Borderless Fullscreen / Open User Manual / Close active modal |
+
+> [!TIP]
+> **Anti-Karaoke & Safe VirtualDJ Editing:** Use **`Save v2`** (`Ctrl+Alt+S`) when updating Song Phases, Automix POIs, or VFX on a track VirtualDJ already scanned—VirtualDJ treats the new filename as a fresh edit and imports updated POIs cleanly. When saving edited lyrics while **VirtualDJ is open**, Remix Soup stores private drafts in `vdj-video-nle/lyric-drafts/` instead of dropping automatic `.lrc` sidecars (which would flip VirtualDJ's flag from Video `0x40` to Karaoke `0x20`). Close VirtualDJ and click **Sync to VDJ** to write `#CUSTOM` lyrics into `extra.db` atomically with timestamped backups.
+
+---
 
 ## Desktop Downloads
 
@@ -12,41 +161,65 @@ Every push to `main` builds and publishes incremental versioned installers on [G
 
 | Platform | Package | Notes |
 | :--- | :--- | :--- |
-| **Windows (x64)** | `Remix-Soup-Setup-v1.0.<N>.exe` | Per-user NSIS installer with WebView2 bootstrapper & silent install/uninstall smoke test |
-| **macOS (Universal)** | `Remix-Soup-macOS-Universal-v1.0.<N>.dmg` | Native Universal binary (`arm64` + `x86_64`) |
+| **Windows (x64)** | `Remix-Soup-Setup-v1.0.<N>.exe` | Per-user NSIS installer with WebView2 bootstrapper &amp; silent install/uninstall smoke test |
+| **macOS (Universal)** | `Remix-Soup-macOS-Universal-v1.0.<N>.dmg` | Native Universal binary (`arm64` + `x86_64`), plus signed `.app.tar.gz` updater bundle |
 | **Linux (x64 AppImage)** | `Remix-Soup-Linux-x64-v1.0.<N>.AppImage` | Portable AppImage built on Ubuntu 22.04 |
 | **Linux (Debian/Ubuntu)** | `Remix-Soup-Linux-x64-v1.0.<N>.deb` | Native `.deb` package |
-| **Verification** | `SHA256SUMS-v1.0.<N>.txt` | SHA-256 checksums for all release assets |
+| **Updater &amp; Verification** | `latest.json` &amp; `SHA256SUMS-v1.0.<N>.txt` | Signed Tauri updater manifest and SHA-256 checksums for all release assets |
+
+> [!NOTE]
+> **Lightweight Tauri v2 Footprint:** Powered by Rust + OS native WebView instead of bundling Chromium, signed CI release artifacts weigh in around **4.65 MB** on Windows (`.exe` zip), **25.1 MB** on macOS (Universal `.dmg` + signed `.app.tar.gz` zip), and **86.3 MB** on Linux (`.AppImage` + `.deb` zip).
+
+---
+
+## Signed Auto-Updates
+
+One minisign keypair signs Windows, macOS, and Linux updater artifacts. The public key is already configured in [`src-tauri/tauri.conf.json`](src-tauri/tauri.conf.json) (`plugins.updater.pubkey`).
+
+- **In-app updates (private repo):** Open **Updates** in the top header bar (or **Check for Updates…** in the system tray menu) and paste a fine-grained GitHub PAT with **Contents: Read-only** access to check and install signed releases from `djsoup/remix-soup`.
+- **Rotating or regenerating keys** (`signing/` is gitignored):
+  ```bash
+  npx @tauri-apps/cli signer generate -w signing/tauri-updater.key
+  ```
+  *(On **Windows PowerShell 5.1**, if execution policy blocks `npx.ps1`, run `npx.cmd @tauri-apps/cli signer generate -w signing\tauri-updater.key` or `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.)*
+  Paste `signing/tauri-updater.key.pub` into `plugins.updater.pubkey` in [`src-tauri/tauri.conf.json`](src-tauri/tauri.conf.json), and set `TAURI_SIGNING_PRIVATE_KEY` (plus `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if passphrase-protected) in GitHub Actions secrets.
+
+---
 
 ## Local Development & Builds
 
-Requirements: **Node.js 22+**, **Rust stable** (`rustc`/`cargo`), and OS WebView prerequisites (WebView2 on Windows, Xcode CLT on macOS, `libwebkit2gtk-4.1-dev` + `libayatana-appindicator3-dev` on Linux). Optional **FFmpeg / FFprobe** enables proxy video caching and `.vdjstems` demuxing.
+Requirements: **Node.js 22+**, **Rust stable** (`rustc` / `cargo`), and OS WebView prerequisites (WebView2 on Windows, Xcode Command Line Tools on macOS, `libwebkit2gtk-4.1-dev` + `libayatana-appindicator3-dev` on Linux). Optional **FFmpeg / FFprobe** enables fast-seek proxy caching and `.vdjstems` demuxing.
 
 ```bash
 npm install
-npm run typecheck    # TypeScript check
-npm test             # Vitest unit tests
-npm run build        # Production Vite renderer build
-npm run dev          # Launch Tauri v2 desktop app in dev mode
-npm run tauri:build  # Build native installer(s) for current OS
+npm run typecheck                                 # TypeScript check
+npm test                                          # Vitest unit tests
+npm run build                                     # Production Vite renderer build
+npm run dev                                       # Launch Tauri v2 desktop app in dev mode
+npm run tauri:build                               # Build native installer(s) for current OS
 cargo test --manifest-path src-tauri/Cargo.toml   # Rust backend unit tests
 ```
 
-## Signed Auto-Updates (Single Keypair for All 3 Desktops)
-
-One minisign keypair signs Windows, macOS, and Linux updater artifacts:
-
-1. Generate a keypair locally (`signing/` is gitignored):
-   ```bash
-   npx tauri signer generate -w signing/tauri-updater.key
-   ```
-2. Paste the contents of `signing/tauri-updater.key.pub` into `plugins.updater.pubkey` in `src-tauri/tauri.conf.json` and push.
-3. Add `signing/tauri-updater.key` as GitHub Actions secret `TAURI_SIGNING_PRIVATE_KEY` (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if passphrase-protected). CI automatically emits signed updater bundles and `latest.json`.
-4. Because `djsoup/remix-soup` is private, open **Updates** in the top header bar (or via the system tray menu) and paste a fine-grained GitHub PAT with **Contents: Read-only** access to check and install updates in-app.
+---
 
 ## Data Directory Compatibility
 
-Remix Soup preserves the `vdj-video-nle` data directory so existing caches and backups remain intact across upgrades:
+Remix Soup preserves the `vdj-video-nle` data directory so existing caches, library indexes, lyric drafts, and safety backups stay intact across upgrades:
+
 - **Windows:** `%APPDATA%\vdj-video-nle\`
 - **macOS:** `~/Library/Application Support/vdj-video-nle/`
 - **Linux:** `$XDG_CONFIG_HOME/vdj-video-nle/` (or `~/.config/vdj-video-nle/`)
+
+---
+
+## Repository Structure
+
+| Path | Description |
+| :--- | :--- |
+| [`src/renderer/`](src/renderer/) | React 19 UI (`App.tsx`, `styles.css`, `tauriBridge.ts`, hooks, and studio components) |
+| [`src/renderer/components/`](src/renderer/components/) | `HeaderBar`, `MediaBin`, `ProgramMonitor`, `Timeline`, `InspectorPanel`, `CacheModal`, `ManualModal`, `UpdatesModal`, `XmlModal`, `ProjectLoadingBar` |
+| [`src/shared/`](src/shared/) | Pure TS domain modules &amp; Vitest specs (`vdjedit.ts`, `timelineMath.ts`, `automix.ts`, `songPhases.ts`, `videoFx.ts`, `lyrics.ts`, `types.ts`) |
+| [`src-tauri/src/`](src-tauri/src/) | Rust Tauri v2 backend (`lib.rs`, `media_server.rs`, `paths.rs`, `vdj_database.rs`, `vdj_lyrics.rs`, `vdj_stems.rs`, `vdj_video_fx.rs`, `video_cache.rs`) |
+| [`public/`](public/) &amp; [`assets/`](assets/) | Studio icons, splash screen HTML, and splash background artwork |
+| [`.github/workflows/release.yml`](.github/workflows/release.yml) | Cross-platform CI build, signing, smoke-testing, and incremental GitHub Releases workflow |
+| [`USER_MANUAL.md`](USER_MANUAL.md) | Complete end-to-end user manual (mirrored inside the in-app **Manual** modal) |
