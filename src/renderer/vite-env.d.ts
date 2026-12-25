@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import type {
   CacheQuality,
+  InstalledVdjVideoFxPlugin,
   StemBundleEntry,
   VdjLibraryEditEntry,
   VdjTrackMeta,
@@ -49,12 +50,36 @@ export interface VdjDesktopApi {
   lookupVdjLyrics: (args: {
     filePath?: string;
     audioSig?: string;
+    editFilePath?: string;
   }) => Promise<{
-    source: 'vdj-extra-db' | 'lrc-file';
+    source: 'vdj-extra-db' | 'lrc-file' | 'edited';
     rawText: string;
     audioSig?: string;
     dbPath?: string;
+    pendingSync?: boolean;
   } | null>;
+  saveLrcFile: (args: {
+    filePath?: string;
+    defaultPath?: string;
+    content: string;
+  }) => Promise<{ filePath: string } | null>;
+  syncLyricsToVdj: (args: {
+    filePath?: string;
+    editFilePath?: string;
+    audioSig?: string;
+    existingDbPath?: string;
+    vdjWordsText: string;
+  }) => Promise<{
+    ok: boolean;
+    reason?: 'vdj-running' | 'no-audiosig' | 'no-db' | 'db-busy' | 'empty' | 'error';
+    message: string;
+    extraDbPath?: string;
+    backupPath?: string;
+    audioSig?: string;
+    wordCount?: number;
+    removedSidecarLrcCount?: number;
+  }>;
+  listInstalledVideoFx: () => Promise<InstalledVdjVideoFxPlugin[]>;
   toMediaUrl: (filePath: string) => string;
   getCacheSummary: () => Promise<VideoCacheSummary | null>;
   inspectCacheSources: (sourcePaths: string[]) => Promise<VideoCacheSummary | null>;

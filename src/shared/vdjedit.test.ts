@@ -13,8 +13,11 @@ import {
 } from './vdjedit';
 import {
   formatVdjSliderDisplay,
+  getAllVideoFxPresets,
   getDefaultSlidersForPreset,
   getVideoFxPreset,
+  matchPresetFromVdjName,
+  registerInstalledVideoFxPlugins,
 } from './videoFx';
 import {
   detectSongPhasesFromWaveform,
@@ -23,9 +26,19 @@ import {
   vdjArgbToHex,
 } from './songPhases';
 import {
+  createLyricLine,
   findActiveLyricAtTime,
   isExplicitLyricWord,
+  moveLyricLine,
   parseVdjLyricsText,
+  rebuildLyricsData,
+  resizeLyricLine,
+  serializeLyricsToLrc,
+  serializeLyricsToVdjWords,
+  shiftAllLyrics,
+  splitLyricLineAt,
+  updateLyricLineText,
+  updateLyricWord,
 } from './lyrics';
 
 const SAMPLE_AUDIO_EDIT = `<?xml version="1.0" encoding="UTF-8"?>
@@ -777,5 +790,191 @@ describe('vdjedit XML parser & serializer', () => {
     expect(cleared.dbiXml).toContain('Type="beatgrid"');
     expect(cleared.dbiXml).toContain('Name="Intro" Pos="0.02" Color="4283074278" Type="remix"');
     expect(cleared.dbiXml).toContain('Name="Colorize On"');
+  });
+
+  it('moves, resizes, edits text/words, splits, shifts, and round-trips lyrics through standard .lrc', () => {
+    const line = createLyricLine(10.0, 4.0, 'Hands up in the air', 'lyr_1');
+    expect(line.words).toHaveLength(5);
+    expect(line.start).toBe(10.0);
+    expect(line.end).toBe(14.0);
+
+    // Move preserves duration and shifts all word timestamps by +2.5s
+    const moved = moveLyricLine(line, 12.5);
+    expect(moved.start).toBe(12.5);
+    expect(moved.end).toBe(16.5);
+    expect(moved.words[0].start).toBeCloseTo(12.5, 2);
+    expect(moved.words[4].end).toBeCloseTo(16.5, 2);
+
+    // Resize proportionally scales word timings into [12.5, 20.5] (2x span)
+    const resized = resizeLyricLine(moved, 12.5, 20.5);
+    expect(resized.end - resized.start).toBeCloseTo(8.0, 2);
+    expect(resized.words[0].start).toBeCloseTo(12.5, 2);
+    expect(resized.words[4].end).toBeCloseTo(20.5, 2);
+
+    // Editing text with same word count preserves exact word timestamps + flags explicit words
+    const sameCountEdited = updateLyricLineText(resized, 'Put shit in the air');
+    expect(sameCountEdited.hasExplicit).toBe(true);
+    expect(sameCountEdited.words[1].start).toBeCloseTo(resized.words[1].start, 3);
+    expect(sameCountEdited.words[1].explicit).toBe(true);
+
+    // Editing a single word updates text and re-computes explicit state
+    const cleanWordEdited = updateLyricWord(sameCountEdited, sameCountEdited.words[1].id, {
+      text: 'hands',
+    });
+    expect(cleanWordEdited.text).toBe('Put hands in the air');
+    expect(cleanWordEdited.hasExplicit).toBe(false);
+
+    // Splitting divides words cleanly into two chronological lines
+    const split = splitLyricLineAt(cleanWordEdited, 16.0, 'lyr_2');
+    expect(split).not.toBeNull();
+    expect(split![0].words.length + split![1].words.length).toBe(5);
+    expect(split![0].start).toBeLessThan(split![1].start);
+
+    // Global shift + LRC export & reload round-trip preserves exact line spans
+    const lyricsData = rebuildLyricsData(null, split!);
+    const shifted = shiftAllLyrics(lyricsData, 1.5);
+    expect(shifted.lines[0].start).toBeCloseTo(14.0, 2);
+
+    const lrcText = serializeLyricsToLrc(shifted, { title: 'Test Remix', artist: 'DJ' });
+    expect(lrcText).toContain('[ti:Test Remix]');
+    expect(lrcText).toContain('[ar:DJ]');
+    expect(lrcText).toContain('[00:14.00]');
+
+    const reparsed = parseVdjLyricsText(lrcText);
+    expect(reparsed.lines).toHaveLength(2);
+    expect(reparsed.lines[0].text).toBe(shifted.lines[0].text);
+    expect(reparsed.lines[0].start).toBeCloseTo(shifted.lines[0].start, 1);
+    expect(reparsed.lines[1].text).toBe(shifted.lines[1].text);
+    expect(reparsed.lines[1].end).toBeCloseTo(shifted.lines[1].end, 1);
+
+    // VirtualDJ native extra.db word-by-word serialization & round-trip (#CUSTOM header)
+    const vdjWords = serializeLyricsToVdjWords(shifted);
+    expect(vdjWords.startsWith('#CUSTOM\n')).toBe(true);
+    expect(vdjWords).toContain('[14.00-');
+    expect(vdjWords).toContain('hands');
+    const reparsedVdj = parseVdjLyricsText(vdjWords);
+    expect(reparsedVdj.words).toHaveLength(5);
+    expect(reparsedVdj.words[0].start).toBeCloseTo(14.0, 2);
+  });
+
+  it('clears VirtualDJ Karaoke flag (0x20) and sets Video flag (0x40) when saving a video .vdjedit', () => {
+    const karaokeSourceSong = `<Song FilePath="D:\\Song.mp3" FileSize="4180334" Flag="301989920">
+\t<Tags Author="Jain" Title="Makeba" />
+\t<Infos SongLength="125.17" />
+\t<Scan Version="801" Bpm="0.483866" Phase="0.036" />
+</Song>`;
+    const built = buildDbiXmlForSave({
+      sourceSongOrDbiXml: karaokeSourceSong,
+      targetVdjEditPath: 'D:\\Song.vdjedit',
+      hasVideoClips: true,
+      audioEdits: [],
+      remapPoisFromOriginal: false,
+      sourceDuration: 125.17,
+    });
+    const flagMatch = /\bFlag="(\d+)"/.exec(built.dbiXml);
+    expect(flagMatch).not.toBeNull();
+    const flag = Number(flagMatch![1]);
+    expect(flag & 32).toBe(0);   // Karaoke bit (0x20) cleared!
+    expect(flag & 64).toBe(64);  // Video bit (0x40) set!
+
+    // Also verified through full serializeVdjEditXml when rawDbiXml already carries 0x60
+    const doc = parseVdjEditXml(SAMPLE_VIDEO_EDIT);
+    doc.rawDbiXml = `<dbi FilePath="D:\\Song.vdjedit" Flag="268435552"><Infos SongLength="125.17" /></dbi>`;
+    const xml = serializeVdjEditXml(doc);
+    const outFlag = Number(/<dbi\b[^>]*\bFlag="(\d+)"/.exec(xml)![1]);
+    expect(outFlag & 32).toBe(0);
+    expect(outFlag & 64).toBe(64);
+  });
+
+  it('extracts, edits, and round-trips VirtualDJ Automix POIs cleanly through <dbi>', () => {
+    const sample = `<?xml version="1.0" encoding="UTF-8"?>
+<edit source="D:\\Song.mp3" sourcesize="12345">
+\t<dbi FilePath="D:\\Song.vdjedit" Flag="64">
+\t\t<Infos SongLength="180.0" />
+\t\t<Scan Version="801" Bpm="0.5" Phase="0.036" />
+\t\t<Poi Pos="0.036" Type="automix" Point="realStart" />
+\t\t<Poi Pos="16.0" Type="automix" Point="fadeStart" />
+\t\t<Poi Pos="160.0" Type="automix" Point="fadeEnd" />
+\t\t<Poi Pos="178.5" Type="automix" Point="realEnd" />
+\t</dbi>
+</edit>`;
+
+    const doc = parseVdjEditXml(sample);
+    expect(doc.automixPois).toHaveLength(4);
+    expect(doc.automixPois!.map((a) => [a.point, a.pos])).toEqual([
+      ['realStart', 0.036],
+      ['fadeStart', 16.0],
+      ['fadeEnd', 160.0],
+      ['realEnd', 178.5],
+    ]);
+
+    // Move fadeStart to 8.0 and add tempoEnd at 144.0
+    doc.automixPois = [
+      ...doc.automixPois!.map((a) => (a.point === 'fadeStart' ? { ...a, pos: 8.0 } : a)),
+      { id: 'amx_new', point: 'tempoEnd', pos: 144.0 },
+    ];
+
+    const xml = serializeVdjEditXml(doc);
+    expect(xml).toContain('<Poi Pos="8.0" Type="automix" Point="fadeStart" />');
+    expect(xml).toContain('<Poi Pos="144.0" Type="automix" Point="tempoEnd" />');
+    expect(xml).not.toContain('Pos="16.0" Type="automix" Point="fadeStart"');
+
+    const reparsed = parseVdjEditXml(xml);
+    expect(reparsed.automixPois).toHaveLength(5);
+    expect(reparsed.automixPois!.find((a) => a.point === 'fadeStart')?.pos).toBeCloseTo(8.0, 3);
+    expect(reparsed.automixPois!.find((a) => a.point === 'tempoEnd')?.pos).toBeCloseTo(144.0, 3);
+  });
+
+  it('registers installed VirtualDJ custom VFX plugins and round-trips their multi-slider Action POIs', () => {
+    registerInstalledVideoFxPlugins([
+      {
+        id: 'plugin_soup',
+        vdjName: 'Soup',
+        label: 'Soup',
+        dllPath: 'C:\\VirtualDJ\\Plugins64\\VideoEffect\\Soup.dll',
+        sliders: [
+          { index: 1, label: 'Wet/Dry', defaultValue: 100, format: 'percent' },
+          { index: 2, label: 'Soup Depth', defaultValue: 23, format: 'percent' },
+        ],
+        buttons: [],
+      },
+      {
+        id: 'plugin_my_new_laser',
+        vdjName: 'MyNewLaser',
+        label: 'MyNewLaser',
+        dllPath: 'C:\\VirtualDJ\\Plugins64\\VideoEffect\\MyNewLaser.dll',
+        sliders: [{ index: 1, label: 'Laser Power', defaultValue: 75, format: 'percent' }],
+        buttons: [],
+      },
+    ]);
+
+    expect(matchPresetFromVdjName('Soup')).toBe('soup');
+    expect(matchPresetFromVdjName('Boombastic')).toBe('boombastic');
+    expect(matchPresetFromVdjName('MyNewLaser')).toBe('plugin_my_new_laser');
+    expect(getAllVideoFxPresets().some((p) => p.vdjName === 'MyNewLaser')).toBe(true);
+    expect(getDefaultSlidersForPreset('plugin_my_new_laser')).toEqual({ 1: 75 });
+
+    const doc = parseVdjEditXml(SAMPLE_VIDEO_EDIT);
+    doc.videoFxClips = [
+      {
+        id: 'fx_soup',
+        preset: 'soup',
+        vdjName: 'Soup',
+        label: 'Soup',
+        pos: 8.0,
+        length: 4.0,
+        syntax: 'video_fx_select',
+        sliderValue: 100,
+        sliders: { 1: 100, 2: 23 },
+      },
+    ];
+    const xml = serializeVdjEditXml(doc);
+    expect(xml).toContain(
+      `Action="video_fx_select &apos;Soup&apos; &amp; video_fx on &amp; video_fx_slider 1 100% &amp; video_fx_slider 2 23%"`
+    );
+    const reparsed = parseVdjEditXml(xml);
+    expect(reparsed.videoFxClips).toHaveLength(1);
+    expect(reparsed.videoFxClips[0].preset).toBe('soup');
+    expect(reparsed.videoFxClips[0].sliders).toEqual({ 1: 100, 2: 23 });
   });
 });

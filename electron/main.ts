@@ -12,7 +12,8 @@ import {
 } from './vdjDatabase';
 import { VideoCacheManager, type CacheQuality } from './videoCache';
 import { VdjStemsManager } from './vdjStems';
-import { lookupVdjLyrics } from './vdjLyrics';
+import { lookupVdjLyrics, syncLyricsToVdjExtraDb } from './vdjLyrics';
+import { discoverInstalledVdjVideoFx } from './vdjVideoFx';
 
 const isDev = !app.isPackaged && Boolean(process.env.VITE_DEV_SERVER_URL);
 
@@ -377,10 +378,58 @@ function writeTextFileAtomic(targetPath: string, content: string): void {
 
   ipcMain.handle(
     'vdj:lookupLyrics',
-    async (_e, args: { filePath?: string; audioSig?: string }) => {
+    async (_e, args: { filePath?: string; audioSig?: string; editFilePath?: string }) => {
       return lookupVdjLyrics(args ?? {});
     }
   );
+
+  ipcMain.handle(
+    'vdj:saveLrcFile',
+    async (_e, args: { filePath?: string; defaultPath?: string; content: string }) => {
+      const content = args?.content ?? '';
+      let targetPath = args?.filePath?.trim() ?? '';
+      if (!targetPath) {
+        const res = await dialog.showSaveDialog({
+          title: 'Save Synced Lyrics (.lrc)',
+          defaultPath: args?.defaultPath,
+          filters: [
+            { name: 'Synced Lyrics (.lrc)', extensions: ['lrc'] },
+            { name: 'All Files', extensions: ['*'] },
+          ],
+        });
+        if (res.canceled || !res.filePath) return null;
+        targetPath = res.filePath.toLowerCase().endsWith('.lrc')
+          ? res.filePath
+          : `${res.filePath}.lrc`;
+      } else {
+        if (!/\.lrc$/i.test(targetPath)) {
+          throw new Error('Safety guard: lyrics export can only write .lrc files.');
+        }
+      }
+      writeTextFileAtomic(targetPath, content);
+      return { filePath: targetPath };
+    }
+  );
+
+  ipcMain.handle(
+    'vdj:syncLyricsToExtraDb',
+    async (
+      _e,
+      args: {
+        filePath?: string;
+        editFilePath?: string;
+        audioSig?: string;
+        existingDbPath?: string;
+        vdjWordsText: string;
+      }
+    ) => {
+      return syncLyricsToVdjExtraDb(args);
+    }
+  );
+
+  ipcMain.handle('vdj:listInstalledVideoFx', async () => {
+    return discoverInstalledVdjVideoFx();
+  });
 
   ipcMain.handle('vdj:deleteEditFile', async (_e, filePath: string) => {
     if (!filePath || !/\.vdjedit$/i.test(filePath.trim())) {
@@ -439,6 +488,17 @@ function writeTextFileAtomic(targetPath: string, content: string): void {
       }
 
       await fs.promises.rename(oldPath, newPath);
+
+      // If a companion `.lrc` lyrics file exists alongside the renamed `.vdjedit`, rename it too
+      try {
+        const oldLrc = oldPath.replace(/\.vdjedit$/i, '.lrc');
+        const newLrc = newPath.replace(/\.vdjedit$/i, '.lrc');
+        if (oldLrc !== oldPath && fs.existsSync(oldLrc) && !fs.existsSync(newLrc)) {
+          await fs.promises.rename(oldLrc, newLrc);
+        }
+      } catch {
+        // Non-fatal if companion .lrc cannot be renamed
+      }
 
       // Keep embedded <dbi FilePath="..." FileSize="..."> in sync with the renamed file
       let updatedContent: string | undefined;

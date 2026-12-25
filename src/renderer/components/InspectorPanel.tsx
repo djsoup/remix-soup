@@ -1,15 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import {
   Copy,
+  Database,
   Film,
   Flag,
   Gauge,
   Layers,
   Link2,
+  MessageSquareText,
   Mic2,
   Music2,
   Repeat,
   RotateCcw,
+  Save,
   Scissors,
   Sliders,
   Sparkles,
@@ -20,11 +23,15 @@ import {
 import type {
   AudioEditClip,
   AudioEditKind,
+  AutomixPoiMarker,
+  AutomixPointKind,
+  LyricWord,
   SelectionTarget,
   SongPhaseKind,
   SongPhaseMarker,
   StemBundleEntry,
   StemMode,
+  TrackLyricsData,
   VdjCuePoint,
   VdjFxScriptSyntax,
   VdjTrackMeta,
@@ -37,10 +44,11 @@ import { formatTimecode, getClipPlaybackRate } from '../../shared/timelineMath';
 import {
   buildVdjFxActionStrings,
   formatVdjSliderDisplay,
+  getAllVideoFxPresets,
   getDefaultSlidersForPreset,
   getEffectiveFxSliders,
   getVideoFxPreset,
-  VIDEO_FX_PRESETS,
+  type VideoFxPresetDef,
 } from '../../shared/videoFx';
 import {
   getContrastTextColor,
@@ -49,13 +57,19 @@ import {
   resolveVdjCueColor,
   SONG_PHASE_PRESETS,
 } from '../../shared/songPhases';
+import { AUTOMIX_POINT_DEFS, getAutomixPointDef } from '../../shared/automix';
 import { formatVdjNumber } from '../../shared/vdjedit';
 
 interface InspectorPanelProps {
   selection: SelectionTarget;
   videoClips: VideoEditClip[];
   videoFxClips: VideoFxActionClip[];
+  videoFxPresets?: VideoFxPresetDef[];
   songPhases: SongPhaseMarker[];
+  automixPois: AutomixPoiMarker[];
+  lyrics: TrackLyricsData | null;
+  lyricsEdited?: boolean;
+  currentTime: number;
   videoLayers: VideoLayerState[];
   audioEdits: AudioEditClip[];
   meta: VdjTrackMeta;
@@ -84,6 +98,23 @@ interface InspectorPanelProps {
   onDuplicateVideoFxNext: (id: string) => void;
   onUpdateSongPhase: (id: string, patch: Partial<SongPhaseMarker>) => void;
   onDeleteSongPhase: (id: string) => void;
+  onUpdateAutomixPoi: (id: string, patch: Partial<AutomixPoiMarker>) => void;
+  onDeleteAutomixPoi: (id: string) => void;
+  onUpdateLyricLine: (
+    id: string,
+    patch: { text?: string; start?: number; end?: number; moveStart?: number }
+  ) => void;
+  onUpdateLyricWord: (
+    lineId: string,
+    wordId: string,
+    patch: Partial<Pick<LyricWord, 'text' | 'start' | 'end'>>
+  ) => void;
+  onDeleteLyricLine: (id: string) => void;
+  onDuplicateLyricNext: (id: string) => void;
+  onMuteLyricSpan: (start: number, end: number, label: string) => void;
+  onShiftAllLyrics: (deltaSec: number) => void;
+  onSaveLrcFile: () => void;
+  onSyncLyricsToVdj: () => void;
   onUpdateAudioEdit: (id: string, patch: Partial<AudioEditClip>) => void;
   onDeleteAudioEdit: (id: string) => void;
   onChangePhase: (phase: number) => void;
@@ -103,7 +134,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   selection,
   videoClips,
   videoFxClips,
+  videoFxPresets,
   songPhases,
+  automixPois,
+  lyrics,
+  lyricsEdited = false,
+  currentTime,
   videoLayers,
   audioEdits,
   meta,
@@ -128,6 +164,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onDuplicateVideoFxNext,
   onUpdateSongPhase,
   onDeleteSongPhase,
+  onUpdateAutomixPoi,
+  onDeleteAutomixPoi,
+  onUpdateLyricLine,
+  onUpdateLyricWord,
+  onDeleteLyricLine,
+  onDuplicateLyricNext,
+  onMuteLyricSpan,
+  onShiftAllLyrics,
+  onSaveLrcFile,
+  onSyncLyricsToVdj,
   onUpdateAudioEdit,
   onDeleteAudioEdit,
   onChangePhase,
@@ -169,12 +215,94 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       ? songPhases.find((p) => p.id === selection.id) ?? null
       : null;
 
-  const hotCues = meta.cues.filter(
-    (c) => c.type === 'cue' || c.type === 'remix' || c.type === 'action'
-  );
-  const pureHotCueCount = meta.cues.filter(
+  const selectedAutomix =
+    selection?.kind === 'automix'
+      ? automixPois.find((a) => a.id === selection.id) ?? null
+      : null;
+
+  const selectedLyric =
+    selection?.kind === 'lyric' && lyrics
+      ? lyrics.lines.find((l) => l.id === selection.id) ?? null
+      : null;
+
+  const [lyricTextDraft, setLyricTextDraft] = useState<string>('');
+  useEffect(() => {
+    setLyricTextDraft(selectedLyric?.text ?? '');
+  }, [selectedLyric?.id, selectedLyric?.text]);
+
+  const [poiFilter, setPoiFilter] = useState<string>('all');
+  useEffect(() => {
+    setPoiFilter('all');
+  }, [meta.filePath]);
+
+  // Show ALL VirtualDJ POIs (cue, remix, action, loop, automix, beatgrid, load, etc.) sorted chronologically
+  const allPois = [...meta.cues].sort((a, b) => a.pos - b.pos);
+  const pureHotCueCount = allPois.filter(
     (c) => (c.type || 'cue').toLowerCase() === 'cue'
   ).length;
+
+  const poiTypeCounts = allPois.reduce<Record<string, number>>((acc, c) => {
+    const t = (c.type || 'cue').toLowerCase();
+    acc[t] = (acc[t] ?? 0) + 1;
+    return acc;
+  }, {});
+  const availablePoiTypes = Object.keys(poiTypeCounts);
+  const effectivePoiFilter =
+    poiFilter === 'all' || poiTypeCounts[poiFilter] ? poiFilter : 'all';
+  const visiblePois =
+    effectivePoiFilter === 'all'
+      ? allPois
+      : allPois.filter((c) => (c.type || 'cue').toLowerCase() === effectivePoiFilter);
+
+  const formatPoiTypeLabel = (type: string): string => {
+    const t = type.toLowerCase();
+    if (t === 'cue') return 'Cue';
+    if (t === 'remix') return 'Remix';
+    if (t === 'action') return 'Action';
+    if (t === 'loop') return 'Loop';
+    if (t === 'automix') return 'Automix';
+    if (t === 'beatgrid') return 'Grid';
+    if (t === 'load') return 'Load';
+    if (t === 'skip') return 'Skip';
+    return t.charAt(0).toUpperCase() + t.slice(1);
+  };
+
+  const formatPoiDisplayName = (cue: VdjCuePoint): string => {
+    const t = (cue.type || 'cue').toLowerCase();
+    if (cue.name && cue.name.trim()) {
+      return t === 'loop' && cue.size ? `${cue.name} (${cue.size}b)` : cue.name;
+    }
+    if (cue.point && cue.point.trim()) {
+      const pretty = cue.point
+        .replace(/([a-z])([A-Z])/g, '$1 $2')
+        .replace(/^./, (ch) => ch.toUpperCase());
+      return pretty;
+    }
+    if (t === 'cue') return cue.num !== undefined ? `Hot Cue #${cue.num}` : 'Hot Cue';
+    if (t === 'remix') return 'Remix Point';
+    if (t === 'action') return cue.action ? cue.action.slice(0, 28) : 'Action POI';
+    if (t === 'loop') return cue.size ? `Saved Loop (${cue.size}b)` : 'Saved Loop';
+    if (t === 'beatgrid') {
+      const bpmVal = cue.bpm && cue.bpm > 0 ? ` (${(60 / cue.bpm).toFixed(1)} BPM)` : '';
+      return `Beatgrid Anchor${bpmVal}`;
+    }
+    if (t === 'load') return 'Load Point';
+    if (t === 'automix') return 'Automix Point';
+    return formatPoiTypeLabel(t);
+  };
+
+  const getPoiBadgeText = (cue: VdjCuePoint): string | number => {
+    const t = (cue.type || 'cue').toLowerCase();
+    if (t === 'cue') return cue.num !== undefined && cue.num >= 0 ? cue.num : '•';
+    if (t === 'remix') return 'R';
+    if (t === 'action') return '⚡';
+    if (t === 'loop') return '∞';
+    if (t === 'automix') return 'AM';
+    if (t === 'beatgrid') return 'BG';
+    if (t === 'load') return 'LD';
+    if (t === 'skip') return 'SK';
+    return t.slice(0, 2).toUpperCase();
+  };
 
   return (
     <aside className="panel inspector-panel">
@@ -739,11 +867,31 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     });
                   }}
                 >
-                  {VIDEO_FX_PRESETS.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.label}
-                    </option>
-                  ))}
+                  {(() => {
+                    const allPresets = videoFxPresets ?? getAllVideoFxPresets();
+                    const customPlugins = allPresets.filter((p) => p.category === 'custom-plugin');
+                    const builtIns = allPresets.filter((p) => p.category !== 'custom-plugin');
+                    return (
+                      <>
+                        {customPlugins.length > 0 && (
+                          <optgroup label="Custom / Installed VDJ Plugins">
+                            {customPlugins.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.label}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        <optgroup label="Built-In VirtualDJ FX">
+                          {builtIns.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.label}
+                            </option>
+                          ))}
+                        </optgroup>
+                      </>
+                    );
+                  })()}
                 </select>
               </label>
 
@@ -1205,7 +1353,391 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </div>
         )}
 
-        {!selectedVideo && !selectedAudio && !selectedVfx && !selectedPhase && (
+        {selectedLyric && (
+          <div className="insp-section">
+            <div className="insp-heading">
+              <MessageSquareText size={14} className="text-cyan" />
+              <span>Synced Lyric Line</span>
+              {selectedLyric.hasExplicit && (
+                <span className="insp-explicit-pill">Explicit</span>
+              )}
+            </div>
+
+            <label className="insp-field">
+              <span>Lyric Text (Enter or blur to apply)</span>
+              <textarea
+                className="lyric-text-editor"
+                rows={2}
+                value={lyricTextDraft}
+                onChange={(e) => setLyricTextDraft(e.target.value)}
+                onBlur={() => {
+                  const trimmed = lyricTextDraft.trim();
+                  if (trimmed && trimmed !== selectedLyric.text) {
+                    onUpdateLyricLine(selectedLyric.id, { text: trimmed });
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    const trimmed = lyricTextDraft.trim();
+                    if (trimmed && trimmed !== selectedLyric.text) {
+                      onUpdateLyricLine(selectedLyric.id, { text: trimmed });
+                    }
+                    e.currentTarget.blur();
+                  }
+                }}
+                placeholder="Type lyric line text…"
+              />
+            </label>
+
+            <div className="insp-grid-2">
+              <label className="insp-field">
+                <span>Start (s)</span>
+                <input
+                  type="number"
+                  step="0.05"
+                  min={0}
+                  value={Number(selectedLyric.start.toFixed(3))}
+                  onChange={(e) => {
+                    const v = Math.max(0, Number(e.target.value));
+                    if (Number.isFinite(v)) {
+                      onUpdateLyricLine(selectedLyric.id, {
+                        start: Math.min(v, selectedLyric.end - 0.15),
+                        end: selectedLyric.end,
+                      });
+                    }
+                  }}
+                />
+              </label>
+              <label className="insp-field">
+                <span>End (s)</span>
+                <input
+                  type="number"
+                  step="0.05"
+                  min={selectedLyric.start + 0.15}
+                  value={Number(selectedLyric.end.toFixed(3))}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v)) {
+                      onUpdateLyricLine(selectedLyric.id, {
+                        start: selectedLyric.start,
+                        end: Math.max(selectedLyric.start + 0.15, v),
+                      });
+                    }
+                  }}
+                />
+              </label>
+            </div>
+
+            <div className="insp-block">
+              <span className="insp-label">
+                Snap to Playhead ({formatTimecode(currentTime)}) • Duration{' '}
+                {(selectedLyric.end - selectedLyric.start).toFixed(2)}s
+              </span>
+              <div className="insp-actions">
+                <button
+                  className="btn btn-xs btn-ghost"
+                  onClick={() =>
+                    onUpdateLyricLine(selectedLyric.id, { moveStart: currentTime })
+                  }
+                  title="Move entire lyric line so it starts at the current playhead"
+                >
+                  Move to Playhead
+                </button>
+                <button
+                  className="btn btn-xs btn-ghost"
+                  disabled={currentTime <= selectedLyric.start + 0.15}
+                  onClick={() =>
+                    onUpdateLyricLine(selectedLyric.id, {
+                      start: selectedLyric.start,
+                      end: Math.max(selectedLyric.start + 0.15, currentTime),
+                    })
+                  }
+                  title="Extend or trim line end to the current playhead"
+                >
+                  End at Playhead
+                </button>
+              </div>
+            </div>
+
+            <div className="insp-block">
+              <span className="insp-label">Nudge This Line</span>
+              <div className="insp-actions">
+                {[-0.5, -0.1, 0.1, 0.5].map((delta) => (
+                  <button
+                    key={delta}
+                    className="btn btn-xs btn-ghost"
+                    onClick={() =>
+                      onUpdateLyricLine(selectedLyric.id, {
+                        moveStart: Math.max(0, selectedLyric.start + delta),
+                      })
+                    }
+                  >
+                    {delta > 0 ? `+${delta}s` : `${delta}s`}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {selectedLyric.words.length > 0 && (
+              <div className="insp-block">
+                <span className="insp-label">
+                  Word-by-Word Karaoke Timing ({selectedLyric.words.length})
+                </span>
+                <div className="lyric-words-editor">
+                  {selectedLyric.words.map((w) => (
+                    <div
+                      key={w.id}
+                      className={`lyric-word-row ${w.explicit ? 'explicit' : ''}`}
+                    >
+                      <input
+                        className="lyric-word-text-in"
+                        type="text"
+                        defaultValue={w.text}
+                        key={`${w.id}_${w.text}`}
+                        onBlur={(e) => {
+                          const next = e.target.value.trim();
+                          if (next !== w.text) {
+                            onUpdateLyricWord(selectedLyric.id, w.id, { text: next });
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') e.currentTarget.blur();
+                        }}
+                      />
+                      <input
+                        className="lyric-word-time-in"
+                        type="number"
+                        step="0.05"
+                        min={0}
+                        title="Word start (s)"
+                        value={Number(w.start.toFixed(2))}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          if (Number.isFinite(v)) {
+                            onUpdateLyricWord(selectedLyric.id, w.id, { start: Math.max(0, v) });
+                          }
+                        }}
+                      />
+                      <span className="lyric-word-dash">–</span>
+                      <input
+                        className="lyric-word-time-in"
+                        type="number"
+                        step="0.05"
+                        min={0}
+                        title="Word end (s)"
+                        value={Number(w.end.toFixed(2))}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          if (Number.isFinite(v)) {
+                            onUpdateLyricWord(selectedLyric.id, w.id, {
+                              end: Math.max(w.start + 0.03, v),
+                            });
+                          }
+                        }}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="insp-block">
+              <span className="insp-label">Shift ALL Lyrics (Global Remix Sync)</span>
+              <div className="insp-actions">
+                {[-0.5, -0.1, 0.1, 0.5].map((delta) => (
+                  <button
+                    key={`all_${delta}`}
+                    className="btn btn-xs btn-ghost"
+                    onClick={() => onShiftAllLyrics(delta)}
+                    title="Shift every lyric line in the track together"
+                  >
+                    {delta > 0 ? `+${delta}s` : `${delta}s`}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="insp-actions">
+              <button
+                className="btn btn-xs btn-ghost"
+                onClick={() => onJumpToTime(selectedLyric.start)}
+              >
+                Jump to Line
+              </button>
+              <button
+                className="btn btn-xs btn-ghost"
+                onClick={() => onDuplicateLyricNext(selectedLyric.id)}
+              >
+                <Copy size={12} /> Duplicate
+              </button>
+              <button
+                className="btn btn-xs btn-ghost"
+                onClick={() =>
+                  onMuteLyricSpan(
+                    selectedLyric.start,
+                    selectedLyric.end,
+                    selectedLyric.text.slice(0, 24)
+                  )
+                }
+              >
+                <VolumeX size={12} /> Mute Vocal
+              </button>
+              <button
+                className={`btn btn-xs ${lyricsEdited ? 'btn-primary' : 'btn-ghost'}`}
+                onClick={onSyncLyricsToVdj}
+                title="Write edited word-by-word lyrics into VirtualDJ extra.db (keeps track as Video, creates automatic backup)"
+              >
+                <Database size={12} /> Sync to VDJ
+              </button>
+              <button
+                className="btn btn-xs btn-ghost"
+                onClick={onSaveLrcFile}
+                title="Export external .lrc karaoke file (Save As…)"
+              >
+                <Save size={12} /> Export .lrc
+              </button>
+              <button
+                className="btn btn-xs btn-danger-soft"
+                onClick={() => onDeleteLyricLine(selectedLyric.id)}
+              >
+                <Trash2 size={12} /> Delete
+              </button>
+            </div>
+          </div>
+        )}
+
+        {selectedAutomix && (() => {
+          const def = getAutomixPointDef(selectedAutomix.point);
+          return (
+            <div className="insp-section">
+              <div className="insp-heading">
+                <Flag size={14} style={{ color: def.color }} />
+                <span>VirtualDJ Automix POI</span>
+              </div>
+
+              <label className="insp-field">
+                <span>Automix Point Type</span>
+                <select
+                  className="snap-select"
+                  value={selectedAutomix.point}
+                  onChange={(e) =>
+                    onUpdateAutomixPoi(selectedAutomix.id, {
+                      point: e.target.value as AutomixPointKind,
+                    })
+                  }
+                >
+                  {AUTOMIX_POINT_DEFS.map((d) => (
+                    <option key={d.point} value={d.point}>
+                      {d.label} ({d.point})
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <p className="insp-hint">{def.description}</p>
+
+              <label className="insp-field">
+                <span>Position (s) • {formatTimecode(selectedAutomix.pos)}</span>
+                <input
+                  type="number"
+                  step="0.05"
+                  min={0}
+                  value={Number(selectedAutomix.pos.toFixed(4))}
+                  onChange={(e) => {
+                    const v = Math.max(0, Number(e.target.value));
+                    if (Number.isFinite(v)) {
+                      onUpdateAutomixPoi(selectedAutomix.id, { pos: v });
+                    }
+                  }}
+                />
+              </label>
+
+              <div className="insp-block">
+                <span className="insp-label">Quick Position &amp; Nudge</span>
+                <div className="insp-actions">
+                  <button
+                    className="btn btn-xs btn-ghost"
+                    onClick={() =>
+                      onUpdateAutomixPoi(selectedAutomix.id, { pos: Math.max(0, currentTime) })
+                    }
+                    title="Move this Automix POI to the current playhead"
+                  >
+                    Move to Playhead ({formatTimecode(currentTime)})
+                  </button>
+                </div>
+                {beatDuration > 0 && (
+                  <div className="insp-actions">
+                    <button
+                      className="btn btn-xs btn-ghost"
+                      onClick={() =>
+                        onUpdateAutomixPoi(selectedAutomix.id, {
+                          pos: Math.max(0, selectedAutomix.pos - beatDuration * 4),
+                        })
+                      }
+                    >
+                      -1 Bar
+                    </button>
+                    <button
+                      className="btn btn-xs btn-ghost"
+                      onClick={() =>
+                        onUpdateAutomixPoi(selectedAutomix.id, {
+                          pos: Math.max(0, selectedAutomix.pos - beatDuration),
+                        })
+                      }
+                    >
+                      -1 Beat
+                    </button>
+                    <button
+                      className="btn btn-xs btn-ghost"
+                      onClick={() =>
+                        onUpdateAutomixPoi(selectedAutomix.id, {
+                          pos: selectedAutomix.pos + beatDuration,
+                        })
+                      }
+                    >
+                      +1 Beat
+                    </button>
+                    <button
+                      className="btn btn-xs btn-ghost"
+                      onClick={() =>
+                        onUpdateAutomixPoi(selectedAutomix.id, {
+                          pos: selectedAutomix.pos + beatDuration * 4,
+                        })
+                      }
+                    >
+                      +1 Bar
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="vfx-script-preview">
+                <div>
+                  <span className="vfx-tag-on">AM</span>{' '}
+                  <code>{`<Poi Pos="${formatVdjNumber(selectedAutomix.pos)}" Type="automix" Point="${selectedAutomix.point}" />`}</code>
+                </div>
+              </div>
+
+              <div className="insp-actions">
+                <button
+                  className="btn btn-xs btn-ghost"
+                  onClick={() => onJumpToTime(selectedAutomix.pos)}
+                >
+                  Jump to Point
+                </button>
+                <button
+                  className="btn btn-xs btn-danger-soft"
+                  onClick={() => onDeleteAutomixPoi(selectedAutomix.id)}
+                >
+                  <Trash2 size={12} /> Delete POI
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+        {!selectedVideo && !selectedAudio && !selectedVfx && !selectedPhase && !selectedAutomix && !selectedLyric && (
           <div className="insp-section">
             <div className="insp-heading">
               <span>Track Metadata &amp; Beatgrid</span>
@@ -1236,44 +1768,72 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </div>
         )}
 
-        {hotCues.length > 0 && (
+        {allPois.length > 0 && (
           <div className="insp-section insp-cues">
             <div className="insp-heading insp-cues-header">
               <div className="insp-cues-title">
                 <Flag size={13} className="text-cyan" />
-                <span>VDJ Hot Cues ({hotCues.length})</span>
+                <span>VDJ POIs ({allPois.length})</span>
               </div>
               {pureHotCueCount > 0 && (
                 <button
                   className="btn btn-xs btn-ghost cue-clear-all-btn"
                   onClick={onClearAllHotCues}
-                  title="Delete all VirtualDJ Hot Cues (keeps Remix Points, Beatgrid & Action POIs)"
+                  title="Delete all VirtualDJ Hot Cues (keeps Remix Points, Beatgrid, Automix, Loops & Action POIs)"
                 >
                   <Trash2 size={11} />
-                  <span>Clear ({pureHotCueCount})</span>
+                  <span>Clear Cues ({pureHotCueCount})</span>
                 </button>
               )}
             </div>
+
+            {availablePoiTypes.length > 1 && (
+              <div className="poi-filter-bar" role="tablist" aria-label="Filter POIs by type">
+                <button
+                  type="button"
+                  className={`poi-filter-chip ${effectivePoiFilter === 'all' ? 'active' : ''}`}
+                  onClick={() => setPoiFilter('all')}
+                >
+                  All ({allPois.length})
+                </button>
+                {availablePoiTypes.map((typeKey) => (
+                  <button
+                    key={typeKey}
+                    type="button"
+                    className={`poi-filter-chip ${effectivePoiFilter === typeKey ? 'active' : ''}`}
+                    onClick={() => setPoiFilter(typeKey)}
+                  >
+                    {formatPoiTypeLabel(typeKey)} ({poiTypeCounts[typeKey]})
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div className="cue-list">
-              {hotCues.map((cue, idx) => {
+              {visiblePois.map((cue, idx) => {
+                const cueType = (cue.type || 'cue').toLowerCase();
                 const cueColor = resolveVdjCueColor(cue);
                 const badgeText = getContrastTextColor(cueColor);
-                const badgeLabel =
-                  cue.type === 'cue'
-                    ? (cue.num ?? '•')
-                    : cue.type === 'remix'
-                      ? 'R'
-                      : '⚡';
+                const badgeLabel = getPoiBadgeText(cue);
+                const displayName = formatPoiDisplayName(cue);
+                const tooltipParts = [
+                  `${formatPoiTypeLabel(cueType)} POI: ${displayName}`,
+                  `Pos: ${formatTimecode(cue.pos)} (${cue.pos.toFixed(3)}s)`,
+                  cue.point ? `Point: ${cue.point}` : null,
+                  cue.size ? `Size: ${cue.size} beats` : null,
+                  cue.action ? `Action: ${cue.action}` : null,
+                ].filter(Boolean);
+
                 return (
                   <div
-                    key={`${cue.type}-${cue.pos}-${idx}`}
+                    key={`${cueType}-${cue.pos}-${cue.num ?? ''}-${cue.point ?? ''}-${idx}`}
                     className="cue-row"
                     style={{ borderLeft: `3px solid ${cueColor}` }}
                   >
                     <button
                       className="cue-jump-btn"
                       onClick={() => onJumpToTime(cue.pos)}
-                      title={`Jump to ${cue.name || cue.type} at ${formatTimecode(cue.pos)}`}
+                      title={tooltipParts.join('\n')}
                     >
                       <span
                         className="cue-num"
@@ -1284,13 +1844,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       >
                         {badgeLabel}
                       </span>
-                      <span className="cue-name">{cue.name || cue.type}</span>
+                      <span className="cue-name">{displayName}</span>
+                      <span className="cue-type-tag">{formatPoiTypeLabel(cueType)}</span>
                       <span className="cue-time">{formatTimecode(cue.pos)}</span>
                     </button>
                     <button
                       className="btn btn-icon cue-del-btn"
                       onClick={() => onDeleteCue(cue)}
-                      title={`Delete ${cue.type === 'cue' ? 'Hot Cue' : cue.type} "${cue.name || cue.num || ''}"`}
+                      title={`Delete ${formatPoiTypeLabel(cueType)} POI "${displayName}"`}
                     >
                       <Trash2 size={11} />
                     </button>

@@ -103,6 +103,11 @@ export function resolveVdjCueColor(cue: {
   const parsed = vdjArgbToHex(cue.color);
   if (parsed) return parsed;
   if (type === 'action') return '#c084fc';
+  if (type === 'loop') return '#10b981';
+  if (type === 'automix') return '#f59e0b';
+  if (type === 'beatgrid') return '#64748b';
+  if (type === 'load') return '#06b6d4';
+  if (type === 'skip') return '#f97316';
   return '#38bdf8';
 }
 

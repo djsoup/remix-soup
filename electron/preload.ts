@@ -61,12 +61,40 @@ const vdjApi = {
   lookupVdjLyrics: (args: {
     filePath?: string;
     audioSig?: string;
+    editFilePath?: string;
   }): Promise<{
-    source: 'vdj-extra-db' | 'lrc-file';
+    source: 'vdj-extra-db' | 'lrc-file' | 'edited';
     rawText: string;
     audioSig?: string;
     dbPath?: string;
+    pendingSync?: boolean;
   } | null> => ipcRenderer.invoke('vdj:lookupLyrics', args),
+
+  saveLrcFile: (args: {
+    filePath?: string;
+    defaultPath?: string;
+    content: string;
+  }): Promise<{ filePath: string } | null> => ipcRenderer.invoke('vdj:saveLrcFile', args),
+
+  syncLyricsToVdj: (args: {
+    filePath?: string;
+    editFilePath?: string;
+    audioSig?: string;
+    existingDbPath?: string;
+    vdjWordsText: string;
+  }): Promise<{
+    ok: boolean;
+    reason?: 'vdj-running' | 'no-audiosig' | 'no-db' | 'db-busy' | 'empty' | 'error';
+    message: string;
+    extraDbPath?: string;
+    backupPath?: string;
+    audioSig?: string;
+    wordCount?: number;
+    removedSidecarLrcCount?: number;
+  }> => ipcRenderer.invoke('vdj:syncLyricsToExtraDb', args),
+
+  listInstalledVideoFx: (): Promise<any[]> =>
+    ipcRenderer.invoke('vdj:listInstalledVideoFx'),
 
   toMediaUrl: (filePath: string): string =>
     `media://local/?path=${encodeURIComponent(filePath)}`,

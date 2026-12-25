@@ -12,6 +12,8 @@ export interface VdjCueData {
   point?: string;
   color?: string;
   action?: string;
+  size?: number;
+  bpm?: number;
 }
 
 export interface VdjDatabaseTrackMeta {
@@ -209,6 +211,8 @@ function parseSongBlock(songXml: string, filePath: string): VdjDatabaseTrackMeta
       point: a.Point,
       color: a.Color,
       action: a.Action,
+      size: a.Size !== undefined && Number.isFinite(Number(a.Size)) ? Number(a.Size) : undefined,
+      bpm: a.Bpm !== undefined && Number.isFinite(Number(a.Bpm)) ? Number(a.Bpm) : undefined,
     });
   }
 
@@ -694,4 +698,97 @@ export function warmVdjLibraryCache(): void {
   setTimeout(() => {
     void refreshVdjLibraryCache(false);
   }, 400);
+}
+
+/**
+ * Clears VirtualDJ's Karaoke flag bit (0x20 = 32) in `database.xml` for the given track/edit paths
+ * ONLY when VirtualDJ is closed and a matching entry actually has bit 32 set.
+ * Creates a timestamped safety backup in AppData (keeping the latest 5 per drive) and writes atomically.
+ */
+export function clearKaraokeFlagInVdjDatabases(targetPaths: Array<string | undefined>): number {
+  const wanted = new Set(
+    targetPaths
+      .map((p) => p?.trim())
+      .filter((p): p is string => Boolean(p))
+      .map((p) => path.normalize(p).toLowerCase())
+  );
+  if (wanted.size === 0) return 0;
+
+  const dbPaths = discoverVdjDatabasePaths();
+  let totalCleared = 0;
+
+  for (const dbPath of dbPaths) {
+    let xml: string;
+    try {
+      xml = fs.readFileSync(dbPath, 'utf8');
+    } catch {
+      continue;
+    }
+
+    let clearedInThisDb = 0;
+    const updated = xml.replace(/<Song\s+([^>]+)>/g, (full, attrStr: string) => {
+      const fpMatch = /\bFilePath="([^"]+)"/i.exec(attrStr);
+      if (!fpMatch) return full;
+      const decodedFp = fpMatch[1]
+        .replace(/&apos;/g, "'")
+        .replace(/&quot;/g, '"')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&');
+      if (!wanted.has(path.normalize(decodedFp).toLowerCase())) return full;
+
+      const flagMatch = /\bFlag="(\d+)"/i.exec(attrStr);
+      if (!flagMatch) return full;
+      const oldFlag = Number(flagMatch[1]);
+      if (!Number.isFinite(oldFlag) || (oldFlag & 32) === 0) return full;
+
+      const isVdjEdit = /\.vdjedit$/i.test(decodedFp);
+      const newFlag = isVdjEdit ? (oldFlag & ~32) | 64 : oldFlag & ~32;
+      clearedInThisDb++;
+      return full.replace(/\bFlag="\d+"/i, `Flag="${newFlag}"`);
+    });
+
+    if (clearedInThisDb === 0) continue;
+
+    try {
+      const backupDir = path.join(app.getPath('userData'), 'database-xml-backups');
+      fs.mkdirSync(backupDir, { recursive: true });
+      const driveTag = /^[A-Za-z]:/.test(dbPath) ? dbPath[0].toUpperCase() : 'LOCAL';
+      const now = new Date();
+      const stamp = [
+        now.getFullYear(),
+        String(now.getMonth() + 1).padStart(2, '0'),
+        String(now.getDate()).padStart(2, '0'),
+        '-',
+        String(now.getHours()).padStart(2, '0'),
+        String(now.getMinutes()).padStart(2, '0'),
+        String(now.getSeconds()).padStart(2, '0'),
+      ].join('');
+      const prefix = `${driveTag}_database_`;
+      fs.copyFileSync(dbPath, path.join(backupDir, `${prefix}${stamp}.xml.bak`));
+
+      const existing = fs
+        .readdirSync(backupDir)
+        .filter((f) => f.startsWith(prefix) && f.endsWith('.xml.bak'))
+        .sort()
+        .reverse();
+      for (const oldFile of existing.slice(5)) {
+        try {
+          fs.unlinkSync(path.join(backupDir, oldFile));
+        } catch {
+          // ignore prune failure
+        }
+      }
+
+      const tmpPath = `${dbPath}.remixsoup.tmp`;
+      fs.writeFileSync(tmpPath, updated, 'utf8');
+      fs.renameSync(tmpPath, dbPath);
+      rawDbMemoryCache.delete(dbPath);
+      totalCleared += clearedInThisDb;
+    } catch {
+      // ignore if database.xml cannot be updated
+    }
+  }
+
+  return totalCleared;
 }

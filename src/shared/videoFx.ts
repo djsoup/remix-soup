@@ -1,4 +1,9 @@
-import type { VdjFxScriptSyntax, VideoFxActionClip, VideoFxPresetId } from './types';
+import type {
+  InstalledVdjVideoFxPlugin,
+  VdjFxScriptSyntax,
+  VideoFxActionClip,
+  VideoFxPresetId,
+} from './types';
 
 export type VdjSliderFormat = 'percent' | 'degrees' | 'off-percent' | 'bipolar-percent';
 
@@ -16,6 +21,8 @@ export interface VideoFxPresetDef {
   label: string;
   vdjName: string;
   color: string;
+  /** Categorizes custom/installed VirtualDJ plugins separately from VirtualDJ built-ins */
+  category?: 'custom-plugin' | 'builtin';
   /** Ordered list of VirtualDJ effect parameter sliders (1-based index) */
   sliders?: VideoFxSliderDef[];
   defaultSlider?: number;
@@ -23,11 +30,169 @@ export interface VideoFxPresetDef {
 }
 
 export const VIDEO_FX_PRESETS: VideoFxPresetDef[] = [
+  // Custom VirtualDJ Video FX Plugins (auto-enriched from Plugins64\VideoEffect\*.ini at runtime)
+  {
+    id: 'boombastic',
+    label: 'Boombastic',
+    vdjName: 'Boombastic',
+    color: '#ff5722',
+    category: 'custom-plugin',
+    defaultSlider: 39,
+    sliderLabel: 'Wet/Dry',
+    sliders: [
+      { index: 1, label: 'Wet/Dry', defaultValue: 39, format: 'percent' },
+      { index: 2, label: 'Boom Power', defaultValue: 49, format: 'percent' },
+      { index: 3, label: 'Speaker Mode', defaultValue: 91, format: 'percent' },
+      { index: 4, label: 'Boom Zoom', defaultValue: 84, format: 'percent' },
+      { index: 5, label: 'Speaker Cones', defaultValue: 78, format: 'percent' },
+      { index: 6, label: 'Bass Punch', defaultValue: 100, format: 'percent' },
+      { index: 7, label: 'Drive Depth', defaultValue: 68, format: 'percent' },
+      { index: 8, label: 'Beat Speed', defaultValue: 40, format: 'percent' },
+    ],
+  },
+  {
+    id: 'chromatic',
+    label: 'Chromatic',
+    vdjName: 'Chromatic',
+    color: '#e879f9',
+    category: 'custom-plugin',
+    defaultSlider: 100,
+    sliderLabel: 'Wet/Dry',
+    sliders: [
+      { index: 1, label: 'Wet/Dry', defaultValue: 100, format: 'percent' },
+      { index: 2, label: 'Split Amount', defaultValue: 100, format: 'percent' },
+      { index: 3, label: 'Dispersion Mode', defaultValue: 99, format: 'percent' },
+      { index: 4, label: 'Split Angle', defaultValue: 0, format: 'degrees' },
+      { index: 5, label: 'Edge Falloff', defaultValue: 47, format: 'percent' },
+      { index: 6, label: 'Color Phase', defaultValue: 0, format: 'degrees' },
+      { index: 7, label: 'Beat Depth', defaultValue: 55, format: 'percent' },
+      { index: 8, label: 'Beat Speed', defaultValue: 40, format: 'percent' },
+    ],
+  },
+  {
+    id: 'colorpop',
+    label: 'ColorPop',
+    vdjName: 'ColorPop',
+    color: '#f43f5e',
+    category: 'custom-plugin',
+    defaultSlider: 100,
+    sliderLabel: 'Wet/Dry',
+    sliders: [
+      { index: 1, label: 'Wet/Dry', defaultValue: 100, format: 'percent' },
+      { index: 2, label: 'Mode', defaultValue: 0, format: 'percent' },
+      { index: 3, label: 'Target Hue 1', defaultValue: 10, format: 'degrees' },
+      { index: 4, label: 'Target Hue 2', defaultValue: 96, format: 'degrees' },
+      { index: 5, label: 'Hue Range', defaultValue: 62, format: 'percent' },
+      { index: 6, label: 'Sat Threshold', defaultValue: 71, format: 'percent' },
+      { index: 7, label: 'Edge Softness', defaultValue: 100, format: 'percent' },
+      { index: 8, label: 'Pop Boost', defaultValue: 64, format: 'percent' },
+      { index: 9, label: 'B&W Contrast', defaultValue: 100, format: 'percent' },
+      { index: 10, label: 'Beat Speed', defaultValue: 34, format: 'percent' },
+    ],
+  },
+  {
+    id: 'frostbite',
+    label: 'Frostbite',
+    vdjName: 'Frostbite',
+    color: '#38bdf8',
+    category: 'custom-plugin',
+    defaultSlider: 100,
+    sliderLabel: 'Wet/Dry',
+    sliders: [
+      { index: 1, label: 'Wet/Dry', defaultValue: 100, format: 'percent' },
+      { index: 2, label: 'Freeze Level', defaultValue: 38, format: 'percent' },
+      { index: 3, label: 'Ice Mode', defaultValue: 100, format: 'percent' },
+      { index: 4, label: 'Crystals', defaultValue: 31, format: 'percent' },
+      { index: 5, label: 'Frost Blur', defaultValue: 100, format: 'percent' },
+      { index: 6, label: 'Arctic Chill', defaultValue: 26, format: 'percent' },
+      { index: 7, label: 'Beat Depth', defaultValue: 64, format: 'percent' },
+      { index: 8, label: 'Beat Speed', defaultValue: 80, format: 'percent' },
+    ],
+  },
+  {
+    id: 'heatwave',
+    label: 'HeatWave',
+    vdjName: 'HeatWave',
+    color: '#f97316',
+    category: 'custom-plugin',
+    defaultSlider: 100,
+    sliderLabel: 'Wet/Dry',
+    sliders: [
+      { index: 1, label: 'Wet/Dry', defaultValue: 100, format: 'percent' },
+      { index: 2, label: 'Heat Intensity', defaultValue: 47, format: 'percent' },
+      { index: 3, label: 'Wave Mode', defaultValue: 0, format: 'percent' },
+      { index: 4, label: 'Wave Scale', defaultValue: 40, format: 'percent' },
+      { index: 5, label: 'Flow Speed', defaultValue: 45, format: 'percent' },
+      { index: 6, label: 'Heat Haze', defaultValue: 38, format: 'percent' },
+      { index: 7, label: 'Beat Depth', defaultValue: 55, format: 'percent' },
+      { index: 8, label: 'Beat Speed', defaultValue: 40, format: 'percent' },
+    ],
+  },
+  {
+    id: 'pixelize',
+    label: 'Pixelize',
+    vdjName: 'Pixelize',
+    color: '#22c55e',
+    category: 'custom-plugin',
+    defaultSlider: 45,
+    sliderLabel: 'Wet/Dry',
+    sliders: [
+      { index: 1, label: 'Wet/Dry', defaultValue: 45, format: 'percent' },
+      { index: 2, label: 'Pixel Size', defaultValue: 45, format: 'percent' },
+      { index: 3, label: 'Shape Mode', defaultValue: 66, format: 'percent' },
+      { index: 4, label: 'Aspect Ratio', defaultValue: 50, format: 'percent' },
+      { index: 5, label: 'Grid Border', defaultValue: 70, format: 'percent' },
+      { index: 6, label: 'Color Crush', defaultValue: 0, format: 'percent' },
+      { index: 7, label: 'Beat Depth', defaultValue: 89, format: 'percent' },
+      { index: 8, label: 'Beat Speed', defaultValue: 40, format: 'percent' },
+    ],
+  },
+  {
+    id: 'retrovision',
+    label: 'RetroVision',
+    vdjName: 'RetroVision',
+    color: '#eab308',
+    category: 'custom-plugin',
+    defaultSlider: 100,
+    sliderLabel: 'Wet/Dry',
+    sliders: [
+      { index: 1, label: 'Wet/Dry', defaultValue: 100, format: 'percent' },
+      { index: 2, label: 'Glitch Amount', defaultValue: 45, format: 'percent' },
+      { index: 3, label: 'Retro Mode', defaultValue: 0, format: 'percent' },
+      { index: 4, label: 'Scanlines', defaultValue: 50, format: 'percent' },
+      { index: 5, label: 'Chroma Bleed', defaultValue: 45, format: 'percent' },
+      { index: 6, label: 'Tape Static', defaultValue: 30, format: 'percent' },
+      { index: 7, label: 'Beat Depth', defaultValue: 55, format: 'percent' },
+      { index: 8, label: 'Beat Speed', defaultValue: 40, format: 'percent' },
+    ],
+  },
+  {
+    id: 'soup',
+    label: 'Soup',
+    vdjName: 'Soup',
+    color: '#fb923c',
+    category: 'custom-plugin',
+    defaultSlider: 100,
+    sliderLabel: 'Wet/Dry',
+    sliders: [
+      { index: 1, label: 'Wet/Dry', defaultValue: 100, format: 'percent' },
+      { index: 2, label: 'Soup Depth', defaultValue: 23, format: 'percent' },
+      { index: 3, label: 'Soup Mode', defaultValue: 100, format: 'percent' },
+      { index: 4, label: 'Fluid Scale', defaultValue: 59, format: 'percent' },
+      { index: 5, label: 'Stir Speed', defaultValue: 21, format: 'percent' },
+      { index: 6, label: 'Wet Gloss', defaultValue: 45, format: 'percent' },
+      { index: 7, label: 'Beat Depth', defaultValue: 55, format: 'percent' },
+      { index: 8, label: 'Beat Speed', defaultValue: 40, format: 'percent' },
+    ],
+  },
+
+  // Built-in VirtualDJ Video FX
   {
     id: 'colorize',
     label: 'Colorize',
     vdjName: 'colorize',
     color: '#ec4899',
+    category: 'builtin',
     defaultSlider: 50,
     sliderLabel: 'Color',
     sliders: [
@@ -144,8 +309,94 @@ export const VIDEO_FX_PRESETS: VideoFxPresetDef[] = [
   },
 ];
 
+const DYNAMIC_PLUGIN_COLORS = [
+  '#14b8a6',
+  '#f59e0b',
+  '#8b5cf6',
+  '#06b6d4',
+  '#ec4899',
+  '#84cc16',
+  '#fb7185',
+  '#38bdf8',
+];
+
+function hashPluginColor(name: string): string {
+  let h = 0;
+  for (let i = 0; i < name.length; i++) {
+    h = (h * 31 + name.charCodeAt(i)) >>> 0;
+  }
+  return DYNAMIC_PLUGIN_COLORS[h % DYNAMIC_PLUGIN_COLORS.length];
+}
+
+// Runtime registry of dynamically discovered VirtualDJ Plugins64\VideoEffect\*.dll plugins
+let mergedVideoFxPresets: VideoFxPresetDef[] = [...VIDEO_FX_PRESETS];
+
+/**
+ * Merges installed VirtualDJ Video FX plugins (from `Plugins64\VideoEffect\*.dll` + `.ini`)
+ * into the active preset registry:
+ * - Updates matching built-in/custom presets with live `.ini` slider defaults if available
+ * - Registers any additional/newly-created `.dll` plugins automatically so they show up immediately!
+ */
+export function registerInstalledVideoFxPlugins(
+  plugins: InstalledVdjVideoFxPlugin[]
+): VideoFxPresetDef[] {
+  const byLowerName = new Map<string, InstalledVdjVideoFxPlugin>();
+  for (const p of plugins) {
+    byLowerName.set(p.vdjName.toLowerCase(), p);
+  }
+
+  const consumed = new Set<string>();
+  const updatedStatic: VideoFxPresetDef[] = VIDEO_FX_PRESETS.map((preset) => {
+    const match = byLowerName.get(preset.vdjName.toLowerCase());
+    if (!match) return preset;
+    consumed.add(match.vdjName.toLowerCase());
+    const sliders =
+      match.sliders && match.sliders.length > 0 ? match.sliders : preset.sliders;
+    return {
+      ...preset,
+      category: 'custom-plugin',
+      sliders,
+      defaultSlider: sliders?.[0]?.defaultValue ?? preset.defaultSlider,
+      sliderLabel: sliders?.[0]?.label ?? preset.sliderLabel,
+    };
+  });
+
+  const extraDiscovered: VideoFxPresetDef[] = [];
+  for (const p of plugins) {
+    if (consumed.has(p.vdjName.toLowerCase())) continue;
+    extraDiscovered.push({
+      id: p.id,
+      label: p.label,
+      vdjName: p.vdjName,
+      color: hashPluginColor(p.vdjName),
+      category: 'custom-plugin',
+      sliders: p.sliders.length > 0 ? p.sliders : undefined,
+      defaultSlider: p.sliders[0]?.defaultValue,
+      sliderLabel: p.sliders[0]?.label,
+    });
+  }
+
+  // Put all custom/installed plugins at the top (alphabetical), followed by built-in VirtualDJ FX
+  const customPlugins = [
+    ...updatedStatic.filter((p) => p.category === 'custom-plugin'),
+    ...extraDiscovered,
+  ].sort((a, b) => a.label.localeCompare(b.label));
+  const builtIns = updatedStatic.filter((p) => p.category !== 'custom-plugin');
+
+  mergedVideoFxPresets = [...customPlugins, ...builtIns];
+  return mergedVideoFxPresets;
+}
+
+export function getAllVideoFxPresets(): VideoFxPresetDef[] {
+  return mergedVideoFxPresets;
+}
+
 export function getVideoFxPreset(id: VideoFxPresetId): VideoFxPresetDef {
-  return VIDEO_FX_PRESETS.find((p) => p.id === id) ?? VIDEO_FX_PRESETS[0];
+  return (
+    mergedVideoFxPresets.find((p) => p.id === id) ??
+    VIDEO_FX_PRESETS.find((p) => p.id === id) ??
+    mergedVideoFxPresets[0]
+  );
 }
 
 export function getDefaultSlidersForPreset(
@@ -299,7 +550,7 @@ export function parseVdjFxActionString(action: string): {
 
 export function matchPresetFromVdjName(vdjName: string): VideoFxPresetId {
   const lower = vdjName.toLowerCase().trim();
-  for (const p of VIDEO_FX_PRESETS) {
+  for (const p of mergedVideoFxPresets) {
     if (p.id === 'custom') continue;
     if (p.vdjName.toLowerCase() === lower || p.label.toLowerCase() === lower) {
       return p.id;
@@ -434,6 +685,86 @@ export function computeLiveVideoFxStyle(
         const angle = (currentTime * degPerSec) % 360;
         const scale = Math.max(0.35, 1 - (zoomPct / 100) * 0.55);
         transforms.push(`rotate(${angle.toFixed(1)}deg) scale(${scale.toFixed(3)})`);
+        break;
+      }
+      case 'boombastic': {
+        const wet = (s[1] ?? 50) / 100;
+        const power = (s[2] ?? 50) / 100;
+        const zoom = (s[4] ?? 80) / 100;
+        const period = beatDuration > 0 ? beatDuration : 0.5;
+        const beat = (currentTime % period) / period;
+        const pulse = Math.max(0, 1 - beat * 3.5) * wet * power;
+        transforms.push(`scale(${(1 + pulse * zoom * 0.28).toFixed(3)})`);
+        filters.push(`contrast(${Math.round(100 + pulse * 35)}%) saturate(${Math.round(100 + pulse * 45)}%)`);
+        break;
+      }
+      case 'chromatic': {
+        const wet = (s[1] ?? 100) / 100;
+        const split = ((s[2] ?? 60) / 100) * wet * 7;
+        const phaseDeg = ((s[6] ?? 0) / 100) * 360;
+        filters.push(
+          `drop-shadow(${split.toFixed(1)}px 0 0 rgba(255,0,90,${(0.65 * wet).toFixed(2)})) drop-shadow(${(-split).toFixed(1)}px 0 0 rgba(0,220,255,${(0.65 * wet).toFixed(2)})) hue-rotate(${Math.round(phaseDeg)}deg)`
+        );
+        break;
+      }
+      case 'colorpop': {
+        const wet = (s[1] ?? 100) / 100;
+        const popBoost = (s[8] ?? 64) / 100;
+        const bwContrast = (s[9] ?? 100) / 100;
+        filters.push(
+          `contrast(${Math.round(100 + wet * bwContrast * 45)}%) saturate(${Math.round(100 + wet * popBoost * 110)}%)`
+        );
+        break;
+      }
+      case 'frostbite': {
+        const wet = (s[1] ?? 100) / 100;
+        const freeze = (s[2] ?? 38) / 100;
+        const blurPx = ((s[5] ?? 50) / 100) * wet * 2.5;
+        filters.push(
+          `hue-rotate(${Math.round(185 * wet)}deg) saturate(${Math.round(100 + freeze * 60)}%) brightness(${Math.round(100 + wet * 18)}%) contrast(${Math.round(100 + freeze * 25)}%) blur(${blurPx.toFixed(1)}px)`
+        );
+        break;
+      }
+      case 'heatwave': {
+        const wet = (s[1] ?? 100) / 100;
+        const heat = (s[2] ?? 47) / 100;
+        const speed = 2 + ((s[5] ?? 45) / 100) * 8;
+        const skew = Math.sin(currentTime * speed) * wet * heat * 3.5;
+        filters.push(
+          `sepia(${Math.round(wet * heat * 75)}%) saturate(${Math.round(100 + wet * heat * 160)}%) contrast(${Math.round(100 + wet * heat * 25)}%)`
+        );
+        transforms.push(`skewX(${skew.toFixed(2)}deg)`);
+        break;
+      }
+      case 'pixelize': {
+        const wet = (s[1] ?? 45) / 100;
+        const crush = (s[6] ?? 0) / 100;
+        filters.push(
+          `contrast(${Math.round(100 + wet * (35 + crush * 60))}%) saturate(${Math.round(100 + wet * 25)}%)`
+        );
+        break;
+      }
+      case 'retrovision': {
+        const wet = (s[1] ?? 100) / 100;
+        const glitch = (s[2] ?? 45) / 100;
+        const jitterX = Math.sin(currentTime * 37) * wet * glitch * 4;
+        filters.push(
+          `sepia(${Math.round(wet * 35)}%) contrast(${Math.round(100 + wet * 30)}%) saturate(${Math.round(100 + wet * 35)}%)`
+        );
+        if (Math.abs(jitterX) > 0.2) {
+          transforms.push(`translateX(${jitterX.toFixed(1)}px)`);
+        }
+        break;
+      }
+      case 'soup': {
+        const wet = (s[1] ?? 100) / 100;
+        const depth = (s[2] ?? 23) / 100;
+        const stir = 0.2 + ((s[5] ?? 21) / 100) * 1.4;
+        const hue = Math.round((currentTime * stir * 140) % 360);
+        const gloss = (s[6] ?? 45) / 100;
+        filters.push(
+          `hue-rotate(${Math.round(hue * wet)}deg) saturate(${Math.round(100 + wet * (70 + gloss * 90))}%) contrast(${Math.round(100 + wet * depth * 35)}%)`
+        );
         break;
       }
       default:

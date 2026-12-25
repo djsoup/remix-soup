@@ -76,7 +76,7 @@ export function parseVdjLyricsText(rawText: string): {
       const mins = Number(lm[1]);
       const secs = Number(lm[2]);
       const text = lm[3].trim();
-      if (Number.isFinite(mins) && Number.isFinite(secs) && text) {
+      if (Number.isFinite(mins) && Number.isFinite(secs)) {
         lrcTimedLines.push({ start: mins * 60 + secs, text });
       }
     }
@@ -122,7 +122,7 @@ export function parseVdjLyricsText(rawText: string): {
     return { words, lines };
   }
 
-  // Case B: Standard .lrc line-level lyrics fallback
+  // Case B: Standard .lrc line-level lyrics fallback (supports blank [mm:ss.xx] clear-line markers)
   if (lrcTimedLines.length > 0) {
     lrcTimedLines.sort((a, b) => a.start - b.start);
     const lines: LyricLine[] = [];
@@ -130,8 +130,16 @@ export function parseVdjLyricsText(rawText: string): {
 
     for (let i = 0; i < lrcTimedLines.length; i++) {
       const cur = lrcTimedLines[i];
+      if (!cur.text) continue; // blank line acts as end-time marker for previous line
       const next = lrcTimedLines[i + 1];
-      const end = next ? Math.max(cur.start + 0.5, Math.min(cur.start + 6, next.start - 0.05)) : cur.start + 4;
+      let end: number;
+      if (next && !next.text) {
+        end = Math.max(cur.start + 0.15, next.start);
+      } else if (next) {
+        end = Math.max(cur.start + 0.5, Math.min(cur.start + 6, next.start - 0.05));
+      } else {
+        end = cur.start + 4;
+      }
       const tokens = cur.text.split(/\s+/).filter(Boolean);
       const step = tokens.length > 0 ? (end - cur.start) / tokens.length : end - cur.start;
       const lineWords: LyricWord[] = tokens.map((tok, j) => {
@@ -146,7 +154,7 @@ export function parseVdjLyricsText(rawText: string): {
       });
       fallbackWords.push(...lineWords);
       lines.push({
-        id: `ll_${i}`,
+        id: `ll_${lines.length}`,
         start: cur.start,
         end,
         words: lineWords,
@@ -158,6 +166,380 @@ export function parseVdjLyricsText(rawText: string): {
   }
 
   return { words: [], lines: [] };
+}
+
+const MIN_LYRIC_DURATION = 0.15;
+
+function roundLyricTime(t: number): number {
+  return Math.max(0, Math.round(t * 1000) / 1000);
+}
+
+function distributeWordsAcrossSpan(
+  tokens: string[],
+  start: number,
+  end: number,
+  lineId: string
+): LyricWord[] {
+  const safeStart = roundLyricTime(start);
+  const safeEnd = roundLyricTime(Math.max(safeStart + MIN_LYRIC_DURATION, end));
+  if (tokens.length === 0) return [];
+  const weights = tokens.map((tok) => Math.max(1, tok.length));
+  const totalWeight = weights.reduce((a, b) => a + b, 0);
+  const totalSpan = safeEnd - safeStart;
+  let cursor = safeStart;
+  return tokens.map((tok, idx) => {
+    const share = (weights[idx] / totalWeight) * totalSpan;
+    const wStart = roundLyricTime(cursor);
+    const wEnd =
+      idx === tokens.length - 1
+        ? safeEnd
+        : roundLyricTime(Math.max(wStart + 0.03, cursor + share));
+    cursor = wEnd;
+    return {
+      id: `${lineId}_w${idx}`,
+      start: wStart,
+      end: Math.max(wStart + 0.03, wEnd),
+      text: tok,
+      explicit: isExplicitLyricWord(tok),
+    };
+  });
+}
+
+/**
+ * Rebuilds a clean sorted TrackLyricsData structure from edited LyricLine items.
+ */
+export function rebuildLyricsData(
+  base: TrackLyricsData | null | undefined,
+  nextLines: LyricLine[]
+): TrackLyricsData {
+  const sortedLines = [...nextLines]
+    .map((line) => {
+      const words = [...line.words].sort((a, b) => a.start - b.start);
+      const start = roundLyricTime(line.start);
+      const end = roundLyricTime(Math.max(start + MIN_LYRIC_DURATION, line.end));
+      const text = words.length > 0 ? words.map((w) => w.text).join(' ') : line.text.trim();
+      return {
+        ...line,
+        start,
+        end,
+        text,
+        words,
+        hasExplicit: words.some((w) => w.explicit) || isExplicitLyricWord(text),
+      };
+    })
+    .sort((a, b) => a.start - b.start);
+
+  const allWords = sortedLines.flatMap((l) => l.words).sort((a, b) => a.start - b.start);
+  return {
+    source: base?.source ?? 'edited',
+    audioSig: base?.audioSig,
+    dbPath: base?.dbPath,
+    lines: sortedLines,
+    words: allWords,
+  };
+}
+
+/**
+ * Creates a brand-new lyric line at the given timeline start + duration.
+ */
+export function createLyricLine(
+  start: number,
+  duration: number,
+  text: string,
+  id: string
+): LyricLine {
+  const safeStart = roundLyricTime(start);
+  const safeEnd = roundLyricTime(safeStart + Math.max(MIN_LYRIC_DURATION, duration));
+  const cleanText = text.trim() || 'New lyric line';
+  const tokens = cleanText.split(/\s+/).filter(Boolean);
+  const words = distributeWordsAcrossSpan(tokens, safeStart, safeEnd, id);
+  return {
+    id,
+    start: safeStart,
+    end: safeEnd,
+    text: cleanText,
+    words,
+    hasExplicit: words.some((w) => w.explicit),
+  };
+}
+
+/**
+ * Moves a lyric line in time, shifting every internal word timestamp by the same delta.
+ */
+export function moveLyricLine(line: LyricLine, newStart: number): LyricLine {
+  const clampedStart = roundLyricTime(Math.max(0, newStart));
+  const delta = clampedStart - line.start;
+  const duration = Math.max(MIN_LYRIC_DURATION, line.end - line.start);
+  const nextEnd = roundLyricTime(clampedStart + duration);
+  const words = line.words.map((w) => {
+    const ws = roundLyricTime(Math.max(0, w.start + delta));
+    const we = roundLyricTime(Math.max(ws + 0.03, w.end + delta));
+    return { ...w, start: ws, end: we };
+  });
+  return {
+    ...line,
+    start: clampedStart,
+    end: nextEnd,
+    words,
+  };
+}
+
+/**
+ * Resizes a lyric line's start/end bounds, proportionally scaling all internal word timestamps.
+ */
+export function resizeLyricLine(
+  line: LyricLine,
+  newStart: number,
+  newEnd: number
+): LyricLine {
+  const safeStart = roundLyricTime(Math.max(0, newStart));
+  const safeEnd = roundLyricTime(Math.max(safeStart + MIN_LYRIC_DURATION, newEnd));
+  const oldSpan = Math.max(0.001, line.end - line.start);
+  const newSpan = safeEnd - safeStart;
+  const scale = newSpan / oldSpan;
+
+  const words = line.words.map((w) => {
+    const relS = Math.max(0, w.start - line.start);
+    const relE = Math.max(relS + 0.02, w.end - line.start);
+    const ws = roundLyricTime(safeStart + relS * scale);
+    const we = roundLyricTime(Math.min(safeEnd, Math.max(ws + 0.03, safeStart + relE * scale)));
+    return { ...w, start: ws, end: Math.max(ws + 0.03, we) };
+  });
+
+  return {
+    ...line,
+    start: safeStart,
+    end: safeEnd,
+    words,
+  };
+}
+
+/**
+ * Updates the text of a lyric line while preserving exact word timings when word count matches,
+ * or proportionally distributing new words across the line's time span.
+ */
+export function updateLyricLineText(line: LyricLine, newText: string): LyricLine {
+  const cleanText = newText.trim();
+  const tokens = cleanText.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) {
+    return {
+      ...line,
+      text: '',
+      words: [],
+      hasExplicit: false,
+    };
+  }
+  let words: LyricWord[];
+  if (tokens.length === line.words.length) {
+    words = line.words.map((w, i) => ({
+      ...w,
+      text: tokens[i],
+      explicit: isExplicitLyricWord(tokens[i]),
+    }));
+  } else {
+    words = distributeWordsAcrossSpan(tokens, line.start, line.end, line.id);
+  }
+  return {
+    ...line,
+    text: tokens.join(' '),
+    words,
+    hasExplicit: words.some((w) => w.explicit),
+  };
+}
+
+/**
+ * Updates a single word inside a lyric line and keeps line text / bounds / explicit flags in sync.
+ */
+export function updateLyricWord(
+  line: LyricLine,
+  wordId: string,
+  patch: Partial<Pick<LyricWord, 'text' | 'start' | 'end'>>
+): LyricLine {
+  const nextWords = line.words
+    .map((w) => {
+      if (w.id !== wordId) return w;
+      const text = patch.text !== undefined ? patch.text.trim() : w.text;
+      const start = patch.start !== undefined ? roundLyricTime(Math.max(0, patch.start)) : w.start;
+      const end =
+        patch.end !== undefined
+          ? roundLyricTime(Math.max(start + 0.03, patch.end))
+          : roundLyricTime(Math.max(start + 0.03, w.end));
+      return {
+        ...w,
+        text,
+        start,
+        end,
+        explicit: isExplicitLyricWord(text),
+      };
+    })
+    .filter((w) => w.text.length > 0)
+    .sort((a, b) => a.start - b.start);
+
+  if (nextWords.length === 0) {
+    return { ...line, words: [], text: '', hasExplicit: false };
+  }
+
+  const nextStart = Math.min(line.start, nextWords[0].start);
+  const nextEnd = Math.max(line.end, nextWords[nextWords.length - 1].end);
+  return {
+    ...line,
+    start: roundLyricTime(nextStart),
+    end: roundLyricTime(Math.max(nextStart + MIN_LYRIC_DURATION, nextEnd)),
+    text: nextWords.map((w) => w.text).join(' '),
+    words: nextWords,
+    hasExplicit: nextWords.some((w) => w.explicit),
+  };
+}
+
+/**
+ * Splits a lyric line into two lines at splitTime (between words nearest splitTime).
+ */
+export function splitLyricLineAt(
+  line: LyricLine,
+  splitTime: number,
+  newLineId: string
+): [LyricLine, LyricLine] | null {
+  if (splitTime <= line.start + 0.05 || splitTime >= line.end - 0.05) {
+    return null;
+  }
+  const words = line.words;
+  if (words.length < 2) {
+    // Split single-word / raw line by time into two halves
+    const first: LyricLine = {
+      ...line,
+      end: roundLyricTime(splitTime),
+      words: words.map((w) => ({ ...w, end: roundLyricTime(Math.min(w.end, splitTime)) })),
+    };
+    const second = createLyricLine(splitTime, line.end - splitTime, line.text, newLineId);
+    return [first, second];
+  }
+
+  // Find first word whose midpoint is >= splitTime (clamped to 1..words.length-1)
+  let splitIdx = words.findIndex((w) => (w.start + w.end) / 2 >= splitTime);
+  if (splitIdx <= 0) splitIdx = 1;
+  if (splitIdx >= words.length) splitIdx = words.length - 1;
+
+  const leftWords = words.slice(0, splitIdx);
+  const rightWords = words.slice(splitIdx).map((w, idx) => ({
+    ...w,
+    id: `${newLineId}_w${idx}`,
+  }));
+
+  const leftEnd = roundLyricTime(
+    Math.max(line.start + MIN_LYRIC_DURATION, leftWords[leftWords.length - 1].end)
+  );
+  const rightStart = roundLyricTime(Math.min(rightWords[0].start, line.end - MIN_LYRIC_DURATION));
+
+  const leftLine: LyricLine = {
+    ...line,
+    start: line.start,
+    end: leftEnd,
+    words: leftWords,
+    text: leftWords.map((w) => w.text).join(' '),
+    hasExplicit: leftWords.some((w) => w.explicit),
+  };
+
+  const rightLine: LyricLine = {
+    id: newLineId,
+    start: rightStart,
+    end: roundLyricTime(Math.max(rightStart + MIN_LYRIC_DURATION, line.end)),
+    words: rightWords,
+    text: rightWords.map((w) => w.text).join(' '),
+    hasExplicit: rightWords.some((w) => w.explicit),
+  };
+
+  return [leftLine, rightLine];
+}
+
+/**
+ * Shifts every lyric line & word globally by deltaSec (e.g. aligning lyrics to a remix intro).
+ */
+export function shiftAllLyrics(
+  lyrics: TrackLyricsData,
+  deltaSec: number
+): TrackLyricsData {
+  const movedLines = lyrics.lines.map((line) => moveLyricLine(line, line.start + deltaSec));
+  return rebuildLyricsData(lyrics, movedLines);
+}
+
+function formatLrcTimestamp(sec: number): string {
+  const safe = Math.max(0, sec);
+  const mins = Math.floor(safe / 60);
+  const rem = safe - mins * 60;
+  const wholeSecs = Math.floor(rem);
+  const hundredths = Math.round((rem - wholeSecs) * 100);
+  const carry = hundredths >= 100 ? 1 : 0;
+  const adjSecs = wholeSecs + carry;
+  const adjMins = mins + Math.floor(adjSecs / 60);
+  const finalSecs = adjSecs % 60;
+  const finalCenti = hundredths % 100;
+  return `${String(adjMins).padStart(2, '0')}:${String(finalSecs).padStart(2, '0')}.${String(finalCenti).padStart(2, '0')}`;
+}
+
+/**
+ * Serializes TrackLyricsData into a clean VirtualDJ-compatible standard `.lrc` file.
+ * Emits blank `[mm:ss.xx]` clear-screen markers after gaps so exact line durations round-trip.
+ */
+export function serializeLyricsToLrc(
+  lyrics: TrackLyricsData,
+  meta?: { title?: string; artist?: string }
+): string {
+  const out: string[] = [];
+  if (meta?.title) out.push(`[ti:${meta.title}]`);
+  if (meta?.artist) out.push(`[ar:${meta.artist}]`);
+  out.push('[by:Remix Soup]');
+
+  const sorted = [...lyrics.lines].sort((a, b) => a.start - b.start);
+  for (let i = 0; i < sorted.length; i++) {
+    const line = sorted[i];
+    const cleanText = line.text.replace(/[\r\n]+/g, ' ').trim();
+    if (!cleanText) continue;
+    out.push(`[${formatLrcTimestamp(line.start)}] ${cleanText}`);
+
+    const next = sorted[i + 1];
+    // Add an empty clear-screen timestamp when there's a gap or on the final line
+    if (!next || next.start - line.end > 0.35) {
+      out.push(`[${formatLrcTimestamp(line.end)}]`);
+    }
+  }
+
+  return `${out.join('\n')}\n`;
+}
+
+/**
+ * Serializes TrackLyricsData into VirtualDJ's exact native `extra.db` `lyrics.xml` format:
+ *   #CUSTOM
+ *   [14.95-15.15] I
+ *   [15.21-15.33] had
+ *   [15.41-15.81] visions,
+ *
+ * The `#CUSTOM` header matches VirtualDJ's own Lyrics Editor so VirtualDJ treats these
+ * lyrics as user-edited and will not overwrite them with cloud/AI lyrics.
+ */
+export function serializeLyricsToVdjWords(lyrics: TrackLyricsData): string {
+  const sortedLines = [...lyrics.lines].sort((a, b) => a.start - b.start);
+  const rows: string[] = [];
+
+  for (const line of sortedLines) {
+    if (line.words.length > 0) {
+      const sortedWords = [...line.words].sort((a, b) => a.start - b.start);
+      for (const w of sortedWords) {
+        const clean = w.text.replace(/[\r\n]+/g, ' ').trim();
+        if (!clean) continue;
+        const start = Math.max(0, w.start);
+        const end = Math.max(start + 0.02, w.end);
+        rows.push(`[${start.toFixed(2)}-${end.toFixed(2)}] ${clean}`);
+      }
+    } else {
+      const cleanLine = line.text.replace(/[\r\n]+/g, ' ').trim();
+      if (!cleanLine) continue;
+      const start = Math.max(0, line.start);
+      const end = Math.max(start + 0.05, line.end);
+      rows.push(`[${start.toFixed(2)}-${end.toFixed(2)}] ${cleanLine}`);
+    }
+  }
+
+  return rows.length > 0 ? `#CUSTOM\n${rows.join('\n')}\n` : '';
 }
 
 export interface ActiveLyricState {

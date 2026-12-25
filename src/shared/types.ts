@@ -55,6 +55,8 @@ export interface VdjCuePoint {
   point?: string;
   color?: string;
   action?: string;
+  size?: number;
+  bpm?: number;
 }
 
 export interface VdjTrackMeta {
@@ -99,14 +101,14 @@ export interface LyricLine {
 }
 
 export interface TrackLyricsData {
-  source: 'vdj-extra-db' | 'lrc-file';
+  source: 'vdj-extra-db' | 'lrc-file' | 'edited';
   audioSig?: string;
   dbPath?: string;
   words: LyricWord[];
   lines: LyricLine[];
 }
 
-export type VideoFxPresetId =
+export type BuiltInVideoFxPresetId =
   | 'colorize'
   | 'negative'
   | 'strobe'
@@ -118,7 +120,37 @@ export type VideoFxPresetId =
   | 'sepia'
   | 'solarize'
   | 'mirror'
+  | 'boombastic'
+  | 'chromatic'
+  | 'colorpop'
+  | 'frostbite'
+  | 'heatwave'
+  | 'pixelize'
+  | 'retrovision'
+  | 'soup'
   | 'custom';
+
+/** Built-in preset ID or dynamically discovered VirtualDJ plugin ID (`plugin_<slug>`) */
+export type VideoFxPresetId = BuiltInVideoFxPresetId | (string & {});
+
+export interface InstalledVdjVideoFxPlugin {
+  id: string;
+  vdjName: string;
+  label: string;
+  dllPath: string;
+  iniPath?: string;
+  sliders: Array<{
+    index: number;
+    label: string;
+    defaultValue: number;
+    format: 'percent' | 'degrees' | 'off-percent' | 'bipolar-percent';
+  }>;
+  buttons: Array<{
+    index: number;
+    label: string;
+    defaultOn: boolean;
+  }>;
+}
 
 export type VdjFxScriptSyntax = 'effect_active' | 'video_fx_select' | 'custom';
 
@@ -169,6 +201,24 @@ export interface SongPhaseMarker {
   vdjColor: string;
 }
 
+export type AutomixPointKind =
+  | 'realStart'
+  | 'cutStart'
+  | 'fadeStart'
+  | 'tempoStart'
+  | 'tempoEnd'
+  | 'fadeEnd'
+  | 'cutEnd'
+  | 'realEnd';
+
+export interface AutomixPoiMarker {
+  id: string;
+  /** VirtualDJ Automix Point attribute (e.g., "fadeStart", "tempoEnd", "realEnd") */
+  point: AutomixPointKind;
+  /** Timeline position in seconds */
+  pos: number;
+}
+
 export interface VdjEditDocument {
   /** Path to the base audio or video source file */
   source: string;
@@ -188,6 +238,12 @@ export interface VdjEditDocument {
   videoFxClips: VideoFxActionClip[];
   /** Song structure phase markers (exported as Type="remix" <Poi> tags in <dbi>) */
   songPhases: SongPhaseMarker[];
+  /** VirtualDJ Automix markers (exported as Type="automix" Point="..." <Poi> tags in <dbi>) */
+  automixPois?: AutomixPoiMarker[];
+  /** Synced lyrics loaded from VirtualDJ extra.db / .lrc and editable on the timeline */
+  lyrics?: TrackLyricsData | null;
+  /** Whether lyrics were edited in this session (prompts sidecar .lrc save) */
+  lyricsEdited?: boolean;
   /** Raw unknown child elements inside <video> preserved verbatim */
   rawVideoElements: string[];
   /** Raw <dbi>...</dbi> XML block preserved verbatim */
@@ -229,13 +285,17 @@ export type SelectionTarget =
   | { kind: 'audio'; id: string }
   | { kind: 'vfx'; id: string }
   | { kind: 'phase'; id: string }
+  | { kind: 'automix'; id: string }
+  | { kind: 'lyric'; id: string }
   | null;
 
 export type TimelineClipboardItem =
   | { kind: 'video'; clip: VideoEditClip }
   | { kind: 'vfx'; clip: VideoFxActionClip }
   | { kind: 'audio'; clip: AudioEditClip }
-  | { kind: 'phase'; clip: SongPhaseMarker };
+  | { kind: 'phase'; clip: SongPhaseMarker }
+  | { kind: 'automix'; clip: AutomixPoiMarker }
+  | { kind: 'lyric'; clip: LyricLine };
 
 export type CacheQuality = '540p' | '720p' | '1080p';
 

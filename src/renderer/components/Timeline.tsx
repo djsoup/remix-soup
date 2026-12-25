@@ -5,6 +5,7 @@ import {
   Copy,
   CopyPlus,
   Crosshair,
+  Database,
   Eraser,
   Eye,
   EyeOff,
@@ -13,9 +14,12 @@ import {
   Maximize2,
   MousePointer2,
   MoveHorizontal,
+  Pencil,
   Plus,
+  RefreshCw,
   Repeat,
   RotateCcw,
+  Save,
   Scissors,
   Sparkles,
   SplitSquareHorizontal,
@@ -30,7 +34,10 @@ import {
 import type {
   AudioEditClip,
   AudioEditKind,
+  AutomixPoiMarker,
+  AutomixPointKind,
   EditTool,
+  LyricLine,
   SelectionTarget,
   SnapDivision,
   SongPhaseKind,
@@ -46,8 +53,17 @@ import type {
   VideoFxPresetId,
   VideoLayerState,
 } from '../../shared/types';
-import { getVideoFxPreset, VIDEO_FX_PRESETS } from '../../shared/videoFx';
+import {
+  getAllVideoFxPresets,
+  getVideoFxPreset,
+  type VideoFxPresetDef,
+} from '../../shared/videoFx';
 import { resolveVdjCueColor, SONG_PHASE_PRESETS } from '../../shared/songPhases';
+import {
+  AUTOMIX_POINT_DEFS,
+  getAutomixPointDef,
+  suggestNextAutomixPoint,
+} from '../../shared/automix';
 import type { WaveformEntry } from '../hooks/useWaveformStore';
 import {
   applyRippleMove,
@@ -159,9 +175,24 @@ interface TimelineProps {
   videoLayers: VideoLayerState[];
   videoClips: VideoEditClip[];
   videoFxClips: VideoFxActionClip[];
+  videoFxPresets?: VideoFxPresetDef[];
+  onRefreshVideoFx?: () => void;
   songPhases: SongPhaseMarker[];
+  automixPois: AutomixPoiMarker[];
   lyrics: TrackLyricsData | null;
+  lyricsEdited?: boolean;
   onMuteLyricSpan: (start: number, end: number, label: string) => void;
+  onMoveResizeLyric: (
+    lineId: string,
+    patch: { moveStart?: number; start?: number; end?: number },
+    commitHistory: boolean
+  ) => void;
+  onUpdateLyricText: (lineId: string, text: string) => void;
+  onAddLyricLine: (atPos?: number, initialText?: string) => string;
+  onSplitLyricAt: (lineId: string, splitPos: number) => void;
+  onShiftAllLyrics: (deltaSec: number) => void;
+  onSaveLrcFile: () => void;
+  onSyncLyricsToVdj: () => void;
   clearHotCuesForPhases: boolean;
   onToggleClearHotCuesForPhases: () => void;
   audioEdits: AudioEditClip[];
@@ -185,6 +216,8 @@ interface TimelineProps {
   onAutoDetectPhases: () => void;
   onAddSongPhase: (kind: SongPhaseKind, atPos?: number) => void;
   onMoveSongPhase: (phaseId: string, newPos: number, commitHistory: boolean) => void;
+  onAddAutomixPoi: (point: AutomixPointKind, atPos?: number) => void;
+  onMoveAutomixPoi: (amxId: string, newPos: number, commitHistory: boolean) => void;
   onAddVideoFx: (preset: VideoFxPresetId, beatsLength: number, atPos?: number) => void;
   onAddAudioEdit: (kind: AudioEditKind, beatsLength: number, atPos?: number) => void;
   onSplitAtPlayhead: () => void;
@@ -221,10 +254,14 @@ type TimelineContextMenuTarget =
   | { kind: 'vfx'; clip: VideoFxActionClip }
   | { kind: 'audio'; clip: AudioEditClip }
   | { kind: 'phase'; clip: SongPhaseMarker }
+  | { kind: 'automix'; clip: AutomixPoiMarker }
+  | { kind: 'lyric'; clip: LyricLine }
   | { kind: 'lane-video'; layerIndex: number }
   | { kind: 'lane-vfx' }
   | { kind: 'lane-audio' }
   | { kind: 'lane-phase' }
+  | { kind: 'lane-automix' }
+  | { kind: 'lane-lyrics' }
   | { kind: 'lane-wave' };
 
 interface TimelineContextMenuState {
@@ -242,6 +279,11 @@ function describeClipboardItem(item: TimelineClipboardItem | null): string {
   }
   if (item.kind === 'vfx') return `${item.clip.label} FX`;
   if (item.kind === 'audio') return `<${item.clip.kind}> Edit`;
+  if (item.kind === 'automix') return `${getAutomixPointDef(item.clip.point).label} (AM)`;
+  if (item.kind === 'lyric') {
+    const txt = item.clip.text;
+    return `Lyric "${txt.length > 18 ? `${txt.slice(0, 16)}…` : txt}"`;
+  }
   return `"${item.clip.name}" Phase`;
 }
 
@@ -283,6 +325,18 @@ type DragOp =
       phaseId: string;
       startX: number;
       orig: SongPhaseMarker;
+    }
+  | {
+      kind: 'automix-move';
+      amxId: string;
+      startX: number;
+      orig: AutomixPoiMarker;
+    }
+  | {
+      kind: 'lyric-move' | 'lyric-trim-left' | 'lyric-trim-right';
+      lineId: string;
+      startX: number;
+      orig: LyricLine;
     };
 
 const VIDEO_LANE_HEIGHT = 64;
@@ -308,9 +362,20 @@ export const Timeline: React.FC<TimelineProps> = ({
   videoLayers,
   videoClips,
   videoFxClips,
+  videoFxPresets,
+  onRefreshVideoFx,
   songPhases,
+  automixPois,
   lyrics,
+  lyricsEdited = false,
   onMuteLyricSpan,
+  onMoveResizeLyric,
+  onUpdateLyricText,
+  onAddLyricLine,
+  onSplitLyricAt,
+  onShiftAllLyrics,
+  onSaveLrcFile,
+  onSyncLyricsToVdj,
   clearHotCuesForPhases,
   onToggleClearHotCuesForPhases,
   audioEdits,
@@ -334,6 +399,8 @@ export const Timeline: React.FC<TimelineProps> = ({
   onAutoDetectPhases,
   onAddSongPhase,
   onMoveSongPhase,
+  onAddAutomixPoi,
+  onMoveAutomixPoi,
   onAddVideoFx,
   onAddAudioEdit,
   onSplitAtPlayhead,
@@ -355,6 +422,8 @@ export const Timeline: React.FC<TimelineProps> = ({
   const [pxPerSec, setPxPerSec] = useState(32);
   const [newEditBeats, setNewEditBeats] = useState(4);
   const [quickPhaseKind, setQuickPhaseKind] = useState<SongPhaseKind>('chorus');
+  const [editingLyricId, setEditingLyricId] = useState<string | null>(null);
+  const [editingLyricText, setEditingLyricText] = useState<string>('');
   const [contextMenu, setContextMenu] = useState<TimelineContextMenuState | null>(null);
   const [menuPos, setMenuPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
@@ -1016,6 +1085,30 @@ export const Timeline: React.FC<TimelineProps> = ({
         const rawPos = clamp(op.orig.pos + dxSec, 0, safeDuration);
         const snappedPos = snap(rawPos, [op.orig.pos]);
         onMoveSongPhase(op.phaseId, snappedPos, false);
+      } else if (op.kind === 'automix-move') {
+        const rawPos = clamp(op.orig.pos + dxSec, 0, safeDuration);
+        const snappedPos = e.altKey ? rawPos : snap(rawPos, [op.orig.pos]);
+        onMoveAutomixPoi(op.amxId, snappedPos, false);
+      } else if (op.kind === 'lyric-move') {
+        const rawStart = Math.max(0, op.orig.start + dxSec);
+        const snappedStart = e.altKey
+          ? rawStart
+          : snap(rawStart, [op.orig.start, op.orig.end]);
+        onMoveResizeLyric(op.lineId, { moveStart: snappedStart }, false);
+      } else if (op.kind === 'lyric-trim-right') {
+        const rawEnd = Math.max(op.orig.start + 0.15, op.orig.end + dxSec);
+        const snappedEnd = Math.max(
+          op.orig.start + 0.15,
+          e.altKey ? rawEnd : snap(rawEnd, [op.orig.end])
+        );
+        onMoveResizeLyric(op.lineId, { start: op.orig.start, end: snappedEnd }, false);
+      } else if (op.kind === 'lyric-trim-left') {
+        const rawStart = clamp(op.orig.start + dxSec, 0, op.orig.end - 0.15);
+        const snappedStart = Math.min(
+          op.orig.end - 0.15,
+          e.altKey ? rawStart : snap(rawStart, [op.orig.start])
+        );
+        onMoveResizeLyric(op.lineId, { start: snappedStart, end: op.orig.end }, false);
       }
     };
 
@@ -1052,6 +1145,14 @@ export const Timeline: React.FC<TimelineProps> = ({
         onMoveResizeAudio(op.editId, {}, true);
       } else if (op.kind === 'phase-move') {
         onMoveSongPhase(op.phaseId, op.orig.pos, true);
+      } else if (op.kind === 'automix-move') {
+        onMoveAutomixPoi(op.amxId, op.orig.pos, true);
+      } else if (
+        op.kind === 'lyric-move' ||
+        op.kind === 'lyric-trim-left' ||
+        op.kind === 'lyric-trim-right'
+      ) {
+        onMoveResizeLyric(op.lineId, {}, true);
       }
     };
 
@@ -1075,6 +1176,8 @@ export const Timeline: React.FC<TimelineProps> = ({
     onMoveResizeVideoFx,
     onMoveResizeAudio,
     onMoveSongPhase,
+    onMoveAutomixPoi,
+    onMoveResizeLyric,
     videoClips,
   ]);
 
@@ -1304,12 +1407,41 @@ export const Timeline: React.FC<TimelineProps> = ({
             <option value="" disabled>
               + Add Video FX…
             </option>
-            {VIDEO_FX_PRESETS.map((p) => (
-              <option key={p.id} value={p.id}>
-                + {p.label}
-              </option>
-            ))}
+            {(() => {
+              const allPresets = videoFxPresets ?? getAllVideoFxPresets();
+              const customPlugins = allPresets.filter((p) => p.category === 'custom-plugin');
+              const builtIns = allPresets.filter((p) => p.category !== 'custom-plugin');
+              return (
+                <>
+                  {customPlugins.length > 0 && (
+                    <optgroup label="Custom / Installed VDJ Plugins">
+                      {customPlugins.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          + {p.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  <optgroup label="Built-In VirtualDJ FX">
+                    {builtIns.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        + {p.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                </>
+              );
+            })()}
           </select>
+          {onRefreshVideoFx && (
+            <button
+              className="btn btn-xs btn-ghost"
+              onClick={onRefreshVideoFx}
+              title="Rescan VirtualDJ Plugins64\\VideoEffect folder for newly installed VFX plugins"
+            >
+              <RefreshCw size={11} />
+            </button>
+          )}
         </div>
 
         <div className="header-divider" />
@@ -1414,6 +1546,30 @@ export const Timeline: React.FC<TimelineProps> = ({
             </div>
           </div>
 
+          <div className="track-header-cell track-h-automix">
+            <span className="track-badge badge-automix">AM</span>
+            <div className="track-header-meta">
+              <div className="track-name">Automix POIs</div>
+              <div className="track-sub">{automixPois.length}/8 points</div>
+            </div>
+            <div className="track-header-toggles">
+              <button
+                className="mini-toggle"
+                onClick={() => {
+                  const suggested = suggestNextAutomixPoint(
+                    automixPois,
+                    currentTimeRef.current,
+                    safeDuration
+                  );
+                  onAddAutomixPoi(suggested, currentTimeRef.current);
+                }}
+                title="Add next VirtualDJ Automix POI at playhead (or right-click lane to pick exact point)"
+              >
+                <Plus size={11} />
+              </button>
+            </div>
+          </div>
+
           <div className="track-header-cell track-h-vfx">
             <span className="track-badge badge-vfx">VFX</span>
             <div className="track-header-meta">
@@ -1498,15 +1654,48 @@ export const Timeline: React.FC<TimelineProps> = ({
             );
           })}
 
-          {lyrics && lyrics.lines.length > 0 && (
-            <div className="track-header-cell track-h-lyrics">
-              <span className="track-badge badge-lyrics">LY</span>
-              <div className="track-header-meta">
-                <div className="track-name">VDJ Lyrics</div>
-                <div className="track-sub">{lyrics.words.length} words</div>
+          <div className="track-header-cell track-h-lyrics">
+            <span className="track-badge badge-lyrics">LY</span>
+            <div className="track-header-meta">
+              <div className="track-name">
+                Lyrics{lyricsEdited ? ' *' : ''}
+              </div>
+              <div className="track-sub">
+                {lyrics && lyrics.lines.length > 0
+                  ? `${lyrics.lines.length} lines`
+                  : 'Double-click lane'}
               </div>
             </div>
-          )}
+            <div className="track-header-toggles">
+              <button
+                className="mini-toggle"
+                onClick={() => {
+                  const newId = onAddLyricLine(undefined, 'New lyric line');
+                  setEditingLyricId(newId);
+                  setEditingLyricText('New lyric line');
+                }}
+                title="Add a new synced lyric line at playhead"
+              >
+                <Plus size={11} />
+              </button>
+              <button
+                className={`mini-toggle ${lyricsEdited ? 'on-audio' : ''}`}
+                disabled={!lyrics || lyrics.lines.length === 0}
+                onClick={onSyncLyricsToVdj}
+                title="Sync edited word-by-word lyrics into VirtualDJ extra.db (keeps track as Video, with automatic backup)"
+              >
+                <Database size={11} />
+              </button>
+              <button
+                className="mini-toggle"
+                disabled={!lyrics || lyrics.lines.length === 0}
+                onClick={onSaveLrcFile}
+                title="Export external .lrc karaoke file (Save As…)"
+              >
+                <Save size={11} />
+              </button>
+            </div>
+          </div>
 
           <div className="track-header-cell track-h-wave">
             <span className="track-badge badge-a1">A1</span>
@@ -1687,6 +1876,132 @@ export const Timeline: React.FC<TimelineProps> = ({
                     );
                   })
               )}
+            </div>
+
+            {/* AM: VirtualDJ Automix POIs Lane (realStart/cutStart/fadeStart/tempoStart -> tempoEnd/fadeEnd/cutEnd/realEnd) */}
+            <div
+              className="track-lane lane-automix"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) {
+                  onSelect(null);
+                  onSeek(timeFromClientX(e.clientX));
+                }
+              }}
+              onDoubleClick={(e) => {
+                if (e.target === e.currentTarget) {
+                  const t = timeFromClientX(e.clientX);
+                  const suggested = suggestNextAutomixPoint(automixPois, t, safeDuration);
+                  onAddAutomixPoi(suggested, t);
+                }
+              }}
+              onContextMenu={(e) => {
+                if (e.target === e.currentTarget) {
+                  openContextMenu(e, { kind: 'lane-automix' });
+                }
+              }}
+            >
+              {(() => {
+                const sortedAm = [...automixPois].sort((a, b) => a.pos - b.pos);
+                const inPts = sortedAm.filter((m) => getAutomixPointDef(m.point).side === 'in');
+                const outPts = sortedAm.filter((m) => getAutomixPointDef(m.point).side === 'out');
+                const inZoneStart = inPts.length > 0 ? inPts[0].pos : null;
+                const inZoneEnd = inPts.length > 1 ? inPts[inPts.length - 1].pos : null;
+                const outZoneStart = outPts.length > 1 ? outPts[0].pos : null;
+                const outZoneEnd = outPts.length > 0 ? outPts[outPts.length - 1].pos : null;
+
+                // Stagger nearby Automix pills vertically across 2 rows so close markers stay clickable
+                let lastRow0Right = -Infinity;
+                let lastRow1Right = -Infinity;
+
+                return (
+                  <>
+                    {inZoneStart !== null && inZoneEnd !== null && inZoneEnd > inZoneStart + 0.05 && (
+                      <div
+                        className="automix-zone automix-zone-in"
+                        style={{
+                          left: `${inZoneStart * pxPerSec}px`,
+                          width: `${Math.max(4, (inZoneEnd - inZoneStart) * pxPerSec)}px`,
+                        }}
+                      />
+                    )}
+                    {outZoneStart !== null && outZoneEnd !== null && outZoneEnd > outZoneStart + 0.05 && (
+                      <div
+                        className="automix-zone automix-zone-out"
+                        style={{
+                          left: `${outZoneStart * pxPerSec}px`,
+                          width: `${Math.max(4, (outZoneEnd - outZoneStart) * pxPerSec)}px`,
+                        }}
+                      />
+                    )}
+                    {sortedAm.length === 0 ? (
+                      <div
+                        className="automix-empty-hint"
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          const t = timeFromClientX(e.clientX);
+                          const suggested = suggestNextAutomixPoint(automixPois, t, safeDuration);
+                          onAddAutomixPoi(suggested, t);
+                        }}
+                        onContextMenu={(e) => openContextMenu(e, { kind: 'lane-automix' })}
+                      >
+                        Double-click or right-click to place VirtualDJ Automix POIs (Real / Cut / Fade / Tempo In &amp; Out)
+                      </div>
+                    ) : (
+                      sortedAm.map((am) => {
+                        const def = getAutomixPointDef(am.point);
+                        const x = am.pos * pxPerSec;
+                        const isSelected = selection?.kind === 'automix' && selection.id === am.id;
+                        const estW = 66;
+                        let row = 0;
+                        if (x < lastRow0Right + 2 && x >= lastRow1Right + 2) {
+                          row = 1;
+                          lastRow1Right = x + estW;
+                        } else if (x < lastRow0Right + 2 && x < lastRow1Right + 2) {
+                          row = lastRow0Right <= lastRow1Right ? 0 : 1;
+                          if (row === 0) lastRow0Right = x + estW;
+                          else lastRow1Right = x + estW;
+                        } else {
+                          row = 0;
+                          lastRow0Right = x + estW;
+                        }
+                        return (
+                          <div
+                            key={am.id}
+                            className={`tl-automix-pin row-${row} side-${def.side} ${isSelected ? 'selected' : ''}`}
+                            style={{ left: `${x}px`, '--amx-color': def.color } as React.CSSProperties}
+                            title={`${def.label} (Type="automix" Point="${am.point}")\n${def.description}\nPos: ${formatTimecode(am.pos)} (${am.pos.toFixed(3)}s)\nDrag to move (Alt = free) • Double-click to jump • Right-click for menu`}
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              onSeek(am.pos);
+                            }}
+                            onContextMenu={(e) => {
+                              onSelect({ kind: 'automix', id: am.id });
+                              openContextMenu(e, { kind: 'automix', clip: am });
+                            }}
+                            onMouseDown={(e) => {
+                              if (e.button !== 0) return;
+                              e.stopPropagation();
+                              onSelect({ kind: 'automix', id: am.id });
+                              dragRef.current = {
+                                kind: 'automix-move',
+                                amxId: am.id,
+                                startX: e.clientX,
+                                orig: { ...am },
+                              };
+                            }}
+                          >
+                            <span className="automix-stem" />
+                            <span className="automix-pill">
+                              <span className="automix-dot" />
+                              {def.shortLabel}
+                            </span>
+                          </div>
+                        );
+                      })
+                    )}
+                  </>
+                );
+              })()}
             </div>
 
             {/* VFX: Video FX Action POIs Lane (Paired ON -> OFF) */}
@@ -1961,51 +2276,178 @@ export const Timeline: React.FC<TimelineProps> = ({
               );
             })}
 
-            {/* LY: VirtualDJ Synced Lyrics Lane (aligned directly over Base Audio waveform!) */}
-            {lyrics && lyrics.lines.length > 0 && (
-              <div
-                className="track-lane lane-lyrics"
-                onClick={(e) => {
-                  if (e.target === e.currentTarget) {
-                    onSeek(timeFromClientX(e.clientX));
-                  }
-                }}
-              >
-                {lyrics.lines.map((line) => {
+            {/* LY: Editable VirtualDJ Synced Lyrics Lane (aligned directly over Base Audio waveform!) */}
+            <div
+              className="track-lane lane-lyrics"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) {
+                  onSelect(null);
+                  onSeek(timeFromClientX(e.clientX));
+                }
+              }}
+              onDoubleClick={(e) => {
+                if (e.target === e.currentTarget) {
+                  const t = timeFromClientX(e.clientX);
+                  const newId = onAddLyricLine(t, 'New lyric line');
+                  setEditingLyricId(newId);
+                  setEditingLyricText('New lyric line');
+                }
+              }}
+              onContextMenu={(e) => {
+                if (e.target === e.currentTarget) {
+                  openContextMenu(e, { kind: 'lane-lyrics' });
+                }
+              }}
+            >
+              {(!lyrics || lyrics.lines.length === 0) ? (
+                <div
+                  className="lyric-empty-hint"
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    const t = timeFromClientX(e.clientX);
+                    const newId = onAddLyricLine(t, 'New lyric line');
+                    setEditingLyricId(newId);
+                    setEditingLyricText('New lyric line');
+                  }}
+                  onContextMenu={(e) => openContextMenu(e, { kind: 'lane-lyrics' })}
+                >
+                  Double-click or right-click to add synced lyrics (or load a track with VirtualDJ lyrics)
+                </div>
+              ) : (
+                lyrics.lines.map((line) => {
                   const left = line.start * pxPerSec;
                   const width = Math.max(24, (line.end - line.start) * pxPerSec);
-                  // Virtualize: only mount pills inside the visible scroll viewport
+                  const isEditing = editingLyricId === line.id;
+                  const isSelected = selection?.kind === 'lyric' && selection.id === line.id;
+                  // Virtualize: only mount pills inside the visible scroll viewport (always keep active edit mounted)
                   if (
-                    left + width < viewport.scrollLeft - 240 ||
-                    left > viewport.scrollLeft + viewport.width + 240
+                    !isEditing &&
+                    (left + width < viewport.scrollLeft - 240 ||
+                      left > viewport.scrollLeft + viewport.width + 240)
                   ) {
                     return null;
                   }
                   const isActive =
                     currentTime >= line.start - 0.08 && currentTime <= line.end + 0.15;
+
+                  const commitInlineEdit = () => {
+                    const trimmed = editingLyricText.trim();
+                    if (trimmed && trimmed !== line.text) {
+                      onUpdateLyricText(line.id, trimmed);
+                    }
+                    setEditingLyricId(null);
+                  };
+
                   return (
                     <div
                       key={line.id}
-                      className={`tl-lyric-pill ${isActive ? 'active' : ''} ${line.hasExplicit ? 'explicit' : ''}`}
-                      style={{ left: `${left}px`, width: `${width}px` }}
-                      title={`${line.text}\n${formatTimecode(line.start)} – ${formatTimecode(line.end)}\nClick: Seek • Right-Click: Mute Vocals on this line`}
-                      onClick={(e) => {
+                      className={`tl-lyric-pill ${isActive ? 'active' : ''} ${isSelected ? 'selected' : ''} ${line.hasExplicit ? 'explicit' : ''} ${isEditing ? 'editing' : ''}`}
+                      style={{
+                        left: `${left}px`,
+                        width: isEditing ? `${Math.max(width, 210)}px` : `${width}px`,
+                      }}
+                      title={`${line.text}\n${formatTimecode(line.start)} – ${formatTimecode(line.end)}\nDrag to move • Drag edges to resize • Double-click to edit text • Right-click for menu`}
+                      onDoubleClick={(e) => {
                         e.stopPropagation();
-                        onSeek(line.start);
+                        onSelect({ kind: 'lyric', id: line.id });
+                        setEditingLyricId(line.id);
+                        setEditingLyricText(line.text);
+                      }}
+                      onMouseDown={(e) => {
+                        if (isEditing || e.button !== 0) return;
+                        e.stopPropagation();
+                        if (tool === 'razor') {
+                          const splitT = snapTime(timeFromClientX(e.clientX), {
+                            snapDivision,
+                            beatDuration,
+                            phase,
+                            maxDuration: safeDuration,
+                          });
+                          onSplitLyricAt(line.id, splitT);
+                          return;
+                        }
+                        onSelect({ kind: 'lyric', id: line.id });
+                        dragRef.current = {
+                          kind: 'lyric-move',
+                          lineId: line.id,
+                          startX: e.clientX,
+                          orig: { ...line, words: line.words.map((w) => ({ ...w })) },
+                        };
                       }}
                       onContextMenu={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        onMuteLyricSpan(line.start, line.end, line.text.slice(0, 24));
+                        onSelect({ kind: 'lyric', id: line.id });
+                        openContextMenu(e, { kind: 'lyric', clip: line });
                       }}
                     >
-                      {line.hasExplicit && <span className="lyric-exp-dot" />}
-                      <span className="tl-lyric-text">{line.text}</span>
+                      {!isEditing && (
+                        <div
+                          className="lyric-handle handle-left"
+                          title="Drag to adjust lyric start time (Alt for free timing)"
+                          onMouseDown={(e) => {
+                            if (e.button !== 0) return;
+                            e.stopPropagation();
+                            onSelect({ kind: 'lyric', id: line.id });
+                            dragRef.current = {
+                              kind: 'lyric-trim-left',
+                              lineId: line.id,
+                              startX: e.clientX,
+                              orig: { ...line, words: line.words.map((w) => ({ ...w })) },
+                            };
+                          }}
+                        />
+                      )}
+
+                      {isEditing ? (
+                        <input
+                          className="tl-lyric-inline-input"
+                          type="text"
+                          value={editingLyricText}
+                          autoFocus
+                          onFocus={(e) => e.currentTarget.select()}
+                          onChange={(e) => setEditingLyricText(e.target.value)}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => e.stopPropagation()}
+                          onBlur={commitInlineEdit}
+                          onKeyDown={(e) => {
+                            e.stopPropagation();
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              commitInlineEdit();
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setEditingLyricId(null);
+                            }
+                          }}
+                        />
+                      ) : (
+                        <>
+                          {line.hasExplicit && <span className="lyric-exp-dot" />}
+                          <span className="tl-lyric-text">{line.text}</span>
+                        </>
+                      )}
+
+                      {!isEditing && (
+                        <div
+                          className="lyric-handle handle-right"
+                          title="Drag to adjust lyric end time (Alt for free timing)"
+                          onMouseDown={(e) => {
+                            if (e.button !== 0) return;
+                            e.stopPropagation();
+                            onSelect({ kind: 'lyric', id: line.id });
+                            dragRef.current = {
+                              kind: 'lyric-trim-right',
+                              lineId: line.id,
+                              startX: e.clientX,
+                              orig: { ...line, words: line.words.map((w) => ({ ...w })) },
+                            };
+                          }}
+                        />
+                      )}
                     </div>
                   );
-                })}
-              </div>
-            )}
+                })
+              )}
+            </div>
 
             {/* A1: Base Audio Waveform + Dual-Waveform Overlay Lane */}
             <div
@@ -2166,6 +2608,13 @@ export const Timeline: React.FC<TimelineProps> = ({
         } else if (target.kind === 'phase') {
           headerTitle = `Song Phase • ${target.clip.name}`;
           headerTime = formatTimecode(target.clip.pos);
+        } else if (target.kind === 'automix') {
+          const def = getAutomixPointDef(target.clip.point);
+          headerTitle = `Automix • ${def.label}`;
+          headerTime = formatTimecode(target.clip.pos);
+        } else if (target.kind === 'lyric') {
+          headerTitle = `Lyric • "${target.clip.text}"`;
+          headerTime = formatTimecode(target.clip.start);
         } else if (target.kind === 'lane-video') {
           headerTitle = `Video Lane V${target.layerIndex + 1}`;
         } else if (target.kind === 'lane-vfx') {
@@ -2174,6 +2623,10 @@ export const Timeline: React.FC<TimelineProps> = ({
           headerTitle = 'Track Cleaner Lane';
         } else if (target.kind === 'lane-phase') {
           headerTitle = 'Song Phases Lane';
+        } else if (target.kind === 'lane-automix') {
+          headerTitle = 'Automix POIs Lane';
+        } else if (target.kind === 'lane-lyrics') {
+          headerTitle = 'Synced Lyrics Lane';
         } else {
           headerTitle = 'Base Audio Timeline';
         }
@@ -2563,10 +3016,217 @@ export const Timeline: React.FC<TimelineProps> = ({
               </>
             )}
 
+            {target.kind === 'lyric' && (() => {
+              const { clip } = target;
+              const splitAt = resolveSplitPoint(clip.start, clip.end - clip.start);
+              return (
+                <>
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    onClick={() =>
+                      runMenuAction(() => {
+                        onSelect({ kind: 'lyric', id: clip.id });
+                        setEditingLyricId(clip.id);
+                        setEditingLyricText(clip.text);
+                      })
+                    }
+                  >
+                    <Pencil size={13} />
+                    <span className="tl-ctx-label">Edit Text Inline</span>
+                    <span className="tl-ctx-shortcut">Dbl-Click</span>
+                  </button>
+                  <div className="tl-ctx-sep" />
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    onClick={() =>
+                      runMenuAction(() => onCutClip({ kind: 'lyric', id: clip.id }))
+                    }
+                  >
+                    <Scissors size={13} />
+                    <span className="tl-ctx-label">Cut Lyric</span>
+                    <span className="tl-ctx-shortcut">Ctrl+X</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    onClick={() =>
+                      runMenuAction(() => onCopyClip({ kind: 'lyric', id: clip.id }))
+                    }
+                  >
+                    <Copy size={13} />
+                    <span className="tl-ctx-label">Copy Lyric</span>
+                    <span className="tl-ctx-shortcut">Ctrl+C</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    disabled={!clipboard}
+                    onClick={() => runMenuAction(() => onPasteClip())}
+                  >
+                    <ClipboardPaste size={13} />
+                    <span className="tl-ctx-label">
+                      {clipboard ? `Paste ${clipDesc} at Playhead` : 'Paste (Empty)'}
+                    </span>
+                    <span className="tl-ctx-shortcut">Ctrl+V</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    onClick={() =>
+                      runMenuAction(() => onDuplicateClip({ kind: 'lyric', id: clip.id }))
+                    }
+                  >
+                    <CopyPlus size={13} />
+                    <span className="tl-ctx-label">Duplicate Next</span>
+                    <span className="tl-ctx-shortcut">Ctrl+D</span>
+                  </button>
+                  <div className="tl-ctx-sep" />
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    disabled={splitAt === null}
+                    onClick={() =>
+                      splitAt !== null &&
+                      runMenuAction(() => onSplitLyricAt(clip.id, splitAt))
+                    }
+                  >
+                    <SplitSquareHorizontal size={13} />
+                    <span className="tl-ctx-label">
+                      Split Line Here ({formatTimecode(splitAt ?? clickTime)})
+                    </span>
+                    <span className="tl-ctx-shortcut">S</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    onClick={() => runMenuAction(() => onSeek(clip.start))}
+                  >
+                    <Crosshair size={13} />
+                    <span className="tl-ctx-label">Jump Playhead to Start</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tl-ctx-item tl-ctx-warn"
+                    role="menuitem"
+                    onClick={() =>
+                      runMenuAction(() =>
+                        onMuteLyricSpan(clip.start, clip.end, clip.text.slice(0, 24))
+                      )
+                    }
+                  >
+                    <VolumeX size={13} />
+                    <span className="tl-ctx-label">Mute Vocals on Line (&lt;mutevocal&gt;)</span>
+                  </button>
+                  <div className="tl-ctx-sep" />
+                  <button
+                    type="button"
+                    className="tl-ctx-item tl-ctx-danger"
+                    role="menuitem"
+                    onClick={() =>
+                      runMenuAction(() => onDeleteTarget({ kind: 'lyric', id: clip.id }))
+                    }
+                  >
+                    <Trash2 size={13} />
+                    <span className="tl-ctx-label">Delete Lyric Line</span>
+                    <span className="tl-ctx-shortcut">Del</span>
+                  </button>
+                </>
+              );
+            })()}
+
+            {target.kind === 'automix' && (
+              <>
+                <button
+                  type="button"
+                  className="tl-ctx-item"
+                  role="menuitem"
+                  onClick={() =>
+                    runMenuAction(() => onCutClip({ kind: 'automix', id: target.clip.id }))
+                  }
+                >
+                  <Scissors size={13} />
+                  <span className="tl-ctx-label">Cut Automix POI</span>
+                  <span className="tl-ctx-shortcut">Ctrl+X</span>
+                </button>
+                <button
+                  type="button"
+                  className="tl-ctx-item"
+                  role="menuitem"
+                  onClick={() =>
+                    runMenuAction(() => onCopyClip({ kind: 'automix', id: target.clip.id }))
+                  }
+                >
+                  <Copy size={13} />
+                  <span className="tl-ctx-label">Copy Automix POI</span>
+                  <span className="tl-ctx-shortcut">Ctrl+C</span>
+                </button>
+                <button
+                  type="button"
+                  className="tl-ctx-item"
+                  role="menuitem"
+                  disabled={!clipboard}
+                  onClick={() => runMenuAction(() => onPasteClip())}
+                >
+                  <ClipboardPaste size={13} />
+                  <span className="tl-ctx-label">
+                    {clipboard ? `Paste ${clipDesc} at Playhead` : 'Paste (Empty)'}
+                  </span>
+                  <span className="tl-ctx-shortcut">Ctrl+V</span>
+                </button>
+                <div className="tl-ctx-sep" />
+                <button
+                  type="button"
+                  className="tl-ctx-item"
+                  role="menuitem"
+                  onClick={() => runMenuAction(() => onSeek(target.clip.pos))}
+                >
+                  <Crosshair size={13} />
+                  <span className="tl-ctx-label">Jump Playhead to Point</span>
+                </button>
+                <button
+                  type="button"
+                  className="tl-ctx-item"
+                  role="menuitem"
+                  onClick={() =>
+                    runMenuAction(() => onAddAutomixPoi(target.clip.point, currentTimeRef.current))
+                  }
+                >
+                  <MoveHorizontal size={13} />
+                  <span className="tl-ctx-label">
+                    Move to Playhead ({formatTimecode(currentTimeRef.current)})
+                  </span>
+                </button>
+                <div className="tl-ctx-sep" />
+                <button
+                  type="button"
+                  className="tl-ctx-item tl-ctx-danger"
+                  role="menuitem"
+                  onClick={() =>
+                    runMenuAction(() => onDeleteTarget({ kind: 'automix', id: target.clip.id }))
+                  }
+                >
+                  <Trash2 size={13} />
+                  <span className="tl-ctx-label">Delete Automix POI</span>
+                  <span className="tl-ctx-shortcut">Del</span>
+                </button>
+              </>
+            )}
+
             {(target.kind === 'lane-video' ||
               target.kind === 'lane-vfx' ||
               target.kind === 'lane-audio' ||
               target.kind === 'lane-phase' ||
+              target.kind === 'lane-automix' ||
+              target.kind === 'lane-lyrics' ||
               target.kind === 'lane-wave') && (
               <>
                 <button
@@ -2616,23 +3276,59 @@ export const Timeline: React.FC<TimelineProps> = ({
                       className="tl-ctx-item"
                       role="menuitem"
                       onClick={() =>
-                        runMenuAction(() => onAddVideoFx('colorize', newEditBeats, clickTime))
+                        runMenuAction(() => onAddVideoFx('soup', newEditBeats, clickTime))
                       }
                     >
                       <Sparkles size={13} />
-                      <span className="tl-ctx-label">Add Colorize FX Here ({newEditBeats}b)</span>
+                      <span className="tl-ctx-label">Add Soup FX Here ({newEditBeats}b)</span>
                     </button>
                     <button
                       type="button"
                       className="tl-ctx-item"
                       role="menuitem"
                       onClick={() =>
-                        runMenuAction(() => onAddVideoFx('negative', newEditBeats, clickTime))
+                        runMenuAction(() => onAddVideoFx('boombastic', newEditBeats, clickTime))
                       }
                     >
                       <Sparkles size={13} />
-                      <span className="tl-ctx-label">Add Negative FX Here ({newEditBeats}b)</span>
+                      <span className="tl-ctx-label">Add Boombastic FX Here ({newEditBeats}b)</span>
                     </button>
+                    <button
+                      type="button"
+                      className="tl-ctx-item"
+                      role="menuitem"
+                      onClick={() =>
+                        runMenuAction(() => onAddVideoFx('chromatic', newEditBeats, clickTime))
+                      }
+                    >
+                      <Sparkles size={13} />
+                      <span className="tl-ctx-label">Add Chromatic FX Here ({newEditBeats}b)</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="tl-ctx-item"
+                      role="menuitem"
+                      onClick={() =>
+                        runMenuAction(() => onAddVideoFx('colorize', newEditBeats, clickTime))
+                      }
+                    >
+                      <Sparkles size={13} />
+                      <span className="tl-ctx-label">Add Colorize FX Here ({newEditBeats}b)</span>
+                    </button>
+                    {onRefreshVideoFx && (
+                      <>
+                        <div className="tl-ctx-sep" />
+                        <button
+                          type="button"
+                          className="tl-ctx-item"
+                          role="menuitem"
+                          onClick={() => runMenuAction(onRefreshVideoFx)}
+                        >
+                          <RefreshCw size={13} />
+                          <span className="tl-ctx-label">Rescan VirtualDJ VFX Plugins</span>
+                        </button>
+                      </>
+                    )}
                   </>
                 )}
 
@@ -2676,6 +3372,95 @@ export const Timeline: React.FC<TimelineProps> = ({
                       <Repeat size={13} />
                       <span className="tl-ctx-label">Add Loop Here ({newEditBeats}b)</span>
                     </button>
+                  </>
+                )}
+
+                {target.kind === 'lane-lyrics' && (
+                  <>
+                    <div className="tl-ctx-sep" />
+                    <button
+                      type="button"
+                      className="tl-ctx-item"
+                      role="menuitem"
+                      onClick={() =>
+                        runMenuAction(() => {
+                          const newId = onAddLyricLine(clickTime, 'New lyric line');
+                          setEditingLyricId(newId);
+                          setEditingLyricText('New lyric line');
+                        })
+                      }
+                    >
+                      <Plus size={13} />
+                      <span className="tl-ctx-label">Add Lyric Line Here</span>
+                    </button>
+                    {lyrics && lyrics.lines.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          className="tl-ctx-item"
+                          role="menuitem"
+                          onClick={() => runMenuAction(() => onShiftAllLyrics(-0.25))}
+                        >
+                          <ArrowLeftRight size={13} />
+                          <span className="tl-ctx-label">Shift All Lyrics Earlier (-0.25s)</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="tl-ctx-item"
+                          role="menuitem"
+                          onClick={() => runMenuAction(() => onShiftAllLyrics(0.25))}
+                        >
+                          <ArrowLeftRight size={13} />
+                          <span className="tl-ctx-label">Shift All Lyrics Later (+0.25s)</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="tl-ctx-item"
+                          role="menuitem"
+                          onClick={() => runMenuAction(onSyncLyricsToVdj)}
+                        >
+                          <Database size={13} />
+                          <span className="tl-ctx-label">Sync Lyrics to VirtualDJ (extra.db)</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="tl-ctx-item"
+                          role="menuitem"
+                          onClick={() => runMenuAction(onSaveLrcFile)}
+                        >
+                          <Save size={13} />
+                          <span className="tl-ctx-label">Save Synced Lyrics (.lrc)</span>
+                        </button>
+                      </>
+                    )}
+                  </>
+                )}
+
+                {target.kind === 'lane-automix' && (
+                  <>
+                    <div className="tl-ctx-sep" />
+                    {AUTOMIX_POINT_DEFS.map((def) => {
+                      const exists = automixPois.some((m) => m.point === def.point);
+                      return (
+                        <button
+                          key={def.point}
+                          type="button"
+                          className="tl-ctx-item"
+                          role="menuitem"
+                          onClick={() =>
+                            runMenuAction(() => onAddAutomixPoi(def.point, clickTime))
+                          }
+                        >
+                          <span
+                            className="tl-ctx-dot"
+                            style={{ background: def.color }}
+                          />
+                          <span className="tl-ctx-label">
+                            {exists ? `Move ${def.label} Here` : `Set ${def.label} Here`}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </>
                 )}
 
