@@ -6,8 +6,9 @@
 
 ## 1. Quick Start, Theme & Resizable Workspace
 
-- **Desktop Shortcut:** Double-click the **Remix Soup** icon on your Desktop (or [start-remix-soup.bat](file:///c:/Antigravity/VirtualDJRemixVideo/start-remix-soup.bat) in `c:\Antigravity\VirtualDJRemixVideo`).
-- **Startup Splash Screen & Borderless Fullscreen:** A pinned studio splash screen displays live startup progress while the media streaming engine, FFmpeg proxy & stems engines, and VirtualDJ library cache warm up in the background, then launches into borderless fullscreen. Press **`F11`** (or click the fullscreen button in the top-right header bar) anytime to toggle Borderless Fullscreen.
+- **Launch (Tauri v2 Desktop App):** Launch **Remix Soup** from your installed application (Windows NSIS `.exe`, macOS Universal `.dmg`, or Linux `.AppImage` / `.deb`).
+- **Desktop Updates:** Click **Updates** in the top-right header bar (or **Check for Updates…** in the system tray menu) to check and install signed releases from GitHub Releases (private repos use a read-only GitHub PAT stored locally).
+- **Startup Splash Screen & Borderless Fullscreen:** A pinned studio splash screen displays live startup progress while the local media streaming server, FFmpeg proxy & stems engines, and VirtualDJ library cache warm up in the background, then launches into borderless fullscreen. Press **`F11`** (or click the fullscreen button in the top-right header bar) anytime to toggle Borderless Fullscreen.
 - **Light & Dark Mode:** Click the **Sun / Moon** icon in the top-right header bar to switch between Dark and Light studio themes (saved automatically).
 - **Resizable Panels:** Drag the vertical grip handles between **Media Pool ↔ Program Monitor** and **Program Monitor ↔ Inspector**, or drag the horizontal grip handle above the **Timeline** to expand vertical track height. **Double-click** any grip handle to reset that panel to its default size; your layout is saved automatically across restarts.
 - **VDJ Library Browser (Open, Rename & Delete):** Click **VDJ Library** in the top bar to open any previously indexed `.vdjedit` file in milliseconds from the persistent disk cache (`%APPDATA%\vdj-video-nle\vdj-library-cache.json`).

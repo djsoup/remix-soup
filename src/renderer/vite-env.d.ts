@@ -16,6 +16,22 @@ export interface PickedMediaResult {
   meta: VdjTrackMeta | null;
 }
 
+export interface UpdateCheckResult {
+  available: boolean;
+  currentVersion: string;
+  latestVersion: string | null;
+  notes: string | null;
+  releaseUrl: string;
+  canInstall: boolean;
+  message: string;
+}
+
+export interface UpdateProgressEvent {
+  stage: 'downloading' | 'installing';
+  downloaded?: number;
+  total?: number | null;
+}
+
 export interface VdjDesktopApi {
   openVdjEditDialog: () => Promise<{ filePath: string; content: string } | null>;
   readTextFile: (filePath: string) => Promise<{ filePath: string; content: string }>;
@@ -101,8 +117,22 @@ export interface VdjDesktopApi {
   onFullscreenChanged: (callback: (isFs: boolean) => void) => () => void;
 }
 
+interface TauriGlobal {
+  core?: {
+    invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+  };
+  event?: {
+    listen: <T = unknown>(
+      event: string,
+      handler: (event: { event: string; id: number; payload: T }) => void
+    ) => Promise<() => void>;
+  };
+}
+
 declare global {
   interface Window {
     vdjApi?: VdjDesktopApi;
+    __TAURI__?: TauriGlobal;
+    __REMIX_SOUP_MEDIA_BASE__?: string;
   }
 }

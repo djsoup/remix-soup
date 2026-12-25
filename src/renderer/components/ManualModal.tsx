@@ -110,9 +110,11 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
                     confirmation to move it safely to the Windows Recycle Bin.
                   </li>
                   <li>
-                    <strong>Borderless Fullscreen, Resizable Panels &amp; Themes:</strong> Press{' '}
-                    <kbd>F11</kbd> (or use the header button) to toggle Borderless Fullscreen. Drag
-                    the grip handles between <strong>Media Pool</strong>, <strong>Monitor</strong>,{' '}
+                    <strong>Borderless Fullscreen, Updates, Panels &amp; Themes:</strong> Press{' '}
+                    <kbd>F11</kbd> (or use the header button) to toggle Borderless Fullscreen, and
+                    click <strong>Updates</strong> (or the system tray menu) to check and install
+                    signed desktop releases. Drag the grip handles between{' '}
+                    <strong>Media Pool</strong>, <strong>Monitor</strong>,{' '}
                     <strong>Inspector</strong>, and <strong>Timeline</strong> to resize any pane
                     (double-click any handle to reset; sizes persist automatically). Toggle{' '}
                     <strong>Dark / Light Mode</strong> via the Sun/Moon button in the top-right bar.
