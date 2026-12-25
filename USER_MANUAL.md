@@ -1,13 +1,13 @@
 # Remix Soup — Complete User Manual
 
-**Remix Soup** is a non-linear desktop video and audio edit studio built specifically for creating and editing **VirtualDJ (`.vdjedit`)** files—combining multi-layer remix video editing, Ripple editing, dual-waveform audio alignment, per-track VirtualDJ `.vdjstems` playback, beat-synced timestretching, Algoriddim-style **Song Phases** (`Type="remix"` POIs), **VirtualDJ Synced Lyrics** (`extra.db` karaoke & 1-click vocal censoring), multi-slider **Video FX Action POIs**, color-coded **VDJ Hot Cue** management, fast-seek proxy caching, and **Track Cleaner** edits in one studio interface.
+**Remix Soup** is a non-linear desktop video and audio edit studio built specifically for creating and editing **VirtualDJ (`.vdjedit`)** files—combining multi-layer remix video editing, Ripple editing, timeline right-click context menus & clipboard shortcuts, dual-waveform audio alignment, per-track VirtualDJ `.vdjstems` playback, beat-synced timestretching, Algoriddim-style **Song Phases** (`Type="remix"` POIs), **Automix POIs** (`AM` lane), interactive **VirtualDJ Synced Lyrics** editing with safe `extra.db` sync & 1-click vocal censoring, multi-slider **Video FX Action POIs** with automatic custom plugin discovery, full **VDJ POI** inspection & type filtering, fast-seek proxy caching, and **Track Cleaner** edits in one studio interface.
 
 ---
 
 ## 1. Quick Start, Theme & Resizable Workspace
 
 - **Desktop Shortcut:** Double-click the **Remix Soup** icon on your Desktop (or [start-remix-soup.bat](file:///c:/Antigravity/VirtualDJRemixVideo/start-remix-soup.bat) in `c:\Antigravity\VirtualDJRemixVideo`).
-- **Startup Splash Screen:** A pinned studio splash screen displays live startup progress while the media streaming engine, FFmpeg proxy & stems engines, and VirtualDJ library cache warm up in the background.
+- **Startup Splash Screen & Borderless Fullscreen:** A pinned studio splash screen displays live startup progress while the media streaming engine, FFmpeg proxy & stems engines, and VirtualDJ library cache warm up in the background, then launches into borderless fullscreen. Press **`F11`** (or click the fullscreen button in the top-right header bar) anytime to toggle Borderless Fullscreen.
 - **Light & Dark Mode:** Click the **Sun / Moon** icon in the top-right header bar to switch between Dark and Light studio themes (saved automatically).
 - **Resizable Panels:** Drag the vertical grip handles between **Media Pool ↔ Program Monitor** and **Program Monitor ↔ Inspector**, or drag the horizontal grip handle above the **Timeline** to expand vertical track height. **Double-click** any grip handle to reset that panel to its default size; your layout is saved automatically across restarts.
 - **VDJ Library Browser (Open, Rename & Delete):** Click **VDJ Library** in the top bar to open any previously indexed `.vdjedit` file in milliseconds from the persistent disk cache (`%APPDATA%\vdj-video-nle\vdj-library-cache.json`).
@@ -29,15 +29,17 @@
 │                 │ Program Output | Source Trimmer | Lyrics│                  │
 │   Media Pool    │ (Multi-Layer Video + Live VFX & Lyrics) │    Inspector     │
 │  (Base Track &  ├────────────────────────────────────────┤ Sync / Stems / FX │
-│   Video Clips)  │ Transport • Bar.Beat • A1 ↔ VID Mix    │ Phases / Hot Cues │
+│   Video Clips)  │ Transport • Bar.Beat • A1 ↔ VID Mix    │ Automix / Lyrics /│
+│                 │                                        │ POIs              │
 ├─────────────────┴───────────═[ Drag to Resize ]═─────────┴───────────────────┤
 │ Tools: Select (V) • Ripple (B) • Slip (Y) • Stretch (R) • Razor (C) • Split  │
-│        Auto Phases • + Phase • Keep/Clear Hot Cues • VFX POI Dropdown • FX   │
+│        Auto Phases • + Phase • Keep/Clear Hot Cues • VFX Dropdown + ↻ • FX   │
 │ ┌─────────────┬────────────────────────────────────────────────────────────┐ │
 │ │ PH Phases   │ Color-Coded Song Structure Bar (Intro/Verse/Chorus/Outro)  │ │
-│ │ VFX POIs    │ Paired Video FX ON→OFF Blocks (Colorize, Negative, Strobe) │ │
+│ │ AM Automix  │ Mix-In / Mix-Out Zones & 8 VirtualDJ Automix POI Pins      │ │
+│ │ VFX POIs    │ Paired Video FX ON→OFF Blocks (Custom Plugins + Built-Ins) │ │
 │ │ V2 / V1     │ Stacked Video Layers (embedded waves + F/A/I VDJ stems)    │ │
-│ │ LY Lyrics   │ VirtualDJ extra.db Synced Lyric Phrases (above A1 wave)    │ │
+│ │ LY Lyrics   │ Editable VirtualDJ Synced Lyric Phrases (above A1 wave)    │ │
 │ │ A1 Audio    │ Base Remix Waveform (Cyan) + Overlay Clip Wave (Magenta)   │ │
 │ │ FX Cleaner  │ Cut • Mute Vocal • Reverse • Loop Track Cleaner Blocks     │ │
 │ └─────────────┴────────────────────────────────────────────────────────────┘ │
@@ -50,7 +52,7 @@
 
 ### Step 1 — Load Your Base Remix Track (`A1`)
 1. Under **BASE TRACK** in the Media Pool, click **Browse** (or **Relink**) and select your remix `.mp3`, `.wav`, `.flac`, or `.mp4`.
-2. Remix Soup automatically pulls your track's **BPM**, **beatgrid phase**, **tags**, **color-coded Hot Cues**, **VirtualDJ `extra.db` lyrics**, and any companion **`.vdjstems`** file, and decodes a 100 Hz (10 ms) cyan waveform onto **A1**.
+2. Remix Soup automatically pulls your track's **BPM**, **beatgrid phase**, **tags**, **all VirtualDJ POIs** (Hot Cues, Remix Points, Automix, Loops, Action POIs, etc.), **VirtualDJ `extra.db` lyrics**, and any companion **`.vdjstems`** file, and decodes a 100 Hz (10 ms) cyan waveform onto **A1**.
 
 ### Step 2 — Import the Original Music Video
 1. Click **Add Video** in the Media Pool to import `.mp4`, `.mov`, `.webm`, or `.mkv` clips.
@@ -87,23 +89,49 @@ Map your track's musical structure on the **`PH` Song Phases** bar (Algoriddim d
 
 - **1-Click `Auto Phases`:** Analyzes your track's beatgrid bars (plus vocal stem energy when loaded) to place color-coded **Intro**, **Verse**, **Build**, **Chorus**, **Drop**, **Breakdown**, **Bridge**, and **Outro** markers using VirtualDJ's exact ARGB palette.
 - **Track Cleaner `<cut>`-Aware:** Auto-detection skips removed `<cut>` regions and places boundaries right where audio resumes after cuts, so 100% of phases land on audible music and round-trip accurately through VirtualDJ's post-cut timestamps.
-- **Manual Editing:** Pick a section from **`+ Phase`** to drop a marker at the playhead, drag phase dividers along the beatgrid, split with **Razor (`C`)**, or rename/retype/recolor any phase in the Inspector.
+- **Manual Editing:** Pick a section from **`+ Phase`** to drop a marker at the playhead, right-click the `PH` lane to add **Verse**, **Chorus**, or **Drop**, drag phase dividers along the beatgrid, split with **Razor (`C`)**, or rename/retype/recolor any phase in the Inspector.
 - **Keep Hot Cues vs. Clear Hot Cues:** By default (**`Keep Hot Cues`**), saving clears **only** old `Type="remix"` points (`Break 1`, `End Break 1`, etc.) before writing your Song Phases while keeping all your Hot Cues intact. Click the toggle to **`Clear Hot Cues`** if you also want to wipe existing Hot Cues on save.
 
 ---
 
-## 6. VirtualDJ Synced Lyrics (`extra.db` & `.lrc`)
+## 6. Automix POIs (`AM` Lane & Inspector)
 
-Remix Soup reads your **existing VirtualDJ word-by-word synced lyrics** directly from VirtualDJ's local `extra.db` databases in strict read-only mode (matched automatically via `<Scan AudioSig="..." />`, with `.lrc` sidecar fallback—never locking or modifying VirtualDJ):
+Edit all 8 canonical VirtualDJ **`Type="automix"`** mix-in and mix-out points visually on the dedicated **`AM` Automix POIs** lane and in the Inspector:
+
+- **Mix-In Points:** **Real Start** (`realStart`), **Cut Start** (`cutStart`), **Fade Start** (`fadeStart`), and **Tempo Start** (`tempoStart`).
+- **Mix-Out Points:** **Tempo End** (`tempoEnd`), **Fade End** (`fadeEnd`), **Cut End** (`cutEnd`), and **Real End** (`realEnd`).
+- **Shaded Zones & 2-Row Staggering:** Mix-In and Mix-Out spans are shaded automatically between your earliest and latest points on each side, and nearby pins stagger vertically across 2 rows so close markers stay easy to click.
+- **Lane Interactions:**
+  - Click **`+`** in the **`AM`** track header or **double-click** empty space in the lane to smart-insert the next unused point (favors In points in the first half of the track and Out points in the second half).
+  - **Right-click** the empty **`AM`** lane to set or move any of the 8 exact point types at the clicked time (setting an already-placed point kind cleanly moves it rather than creating duplicates).
+  - **Drag** any pin horizontally to reposition it (hold **`Alt`** to bypass snap), **double-click** a pin to seek straight to it, press **`Delete` / `Backspace`** to remove it, or **right-click** a pin for Cut, Copy, Paste, Jump Playhead to Point, Move to Playhead, and Delete (all **`Ctrl + Z`** undoable).
+- **Inspector Controls:** Select any Automix pin to change its **Automix Point Type**, edit exact **Position (s)**, click **Move to Playhead**, nudge by **`-1 Bar` / `-1 Beat` / `+1 Beat` / `+1 Bar`**, preview its exact `<Poi Pos="..." Type="automix" Point="..." />` XML tag, **Jump to Point**, or **Delete POI**.
+- **XML Round-Trip:** Automix POIs export cleanly into `<dbi>` and automatically remap around Track Cleaner `<cut>` / `<loop>` edits.
+
+---
+
+## 7. VirtualDJ Synced Lyrics (`LY` Lane, Inspector & Safe `extra.db` Sync)
+
+Remix Soup loads your **existing VirtualDJ word-by-word synced lyrics** from VirtualDJ's local `extra.db` databases (matched via `<Scan AudioSig="..." />`, with `.lrc` sidecar fallback), lets you edit both lines and individual karaoke words interactively, and safely syncs edits back to VirtualDJ:
 
 - **Live Karaoke Overlay:** On **Program Output**, toggle **`Lyrics ON`** in the monitor header to see live word-by-word karaoke highlighting over your video preview (words covered by `<mutevocal>` edits automatically appear struck through in Edited preview).
 - **Searchable `Lyrics` Tab:** Open the **Lyrics** tab next to Program Output & Source Trimmer to search lyrics, follow playback with smooth auto-scroll, and **click any word** to jump the playhead straight to that millisecond.
 - **1-Click Precision Vocal Censoring:** **Shift + Click** or **Right-Click** any word (or click the mute icon on any line, or click **`Mute Explicit`** in the Lyrics toolbar) to drop exact millisecond `<mutevocal>` Track Cleaner edits right over flagged explicit words.
-- **Timeline `LY` Lyrics Lane:** Displays timed lyric phrase pills directly above the `A1` waveform so you can read lyrics while aligning video lip-sync or placing cuts. Click any pill to seek, or **right-click** a pill to mute vocals across that phrase.
+- **Interactive Timeline `LY` Lane:**
+  - **Add Lines:** Double-click empty space in the **`LY`** lane, click **`+`** in the `LY` header, or right-click the lane → **Add Lyric Line Here**.
+  - **Move, Resize & Edit Inline:** Drag any lyric pill to move it (shifting all internal karaoke word timestamps together), drag its left/right handles to resize proportionally (`Alt` for free timing), and **double-click** a pill (or right-click → **Edit Text Inline**) to edit text directly (`Enter` to save, `Esc` to cancel).
+  - **Split, Clipboard & Undo:** Slice lines with **Razor (`C`)**, **`S`**, or right-click → **Split Line Here**; copy, cut, paste, duplicate (`Ctrl+C`/`X`/`V`/`D`), delete (`Delete`/`Backspace`), and undo/redo (`Ctrl+Z`/`Ctrl+Y`).
+  - **`LY` Header Buttons:** **`+`** (add line at playhead), **Database icon** (Sync to VirtualDJ `extra.db`; `Lyrics *` marks unsynced edits), and **Save icon** (explicit **Export `.lrc`**).
+- **Inspector Lyric & Word-by-Word Editor:** Edit **Lyric Text** (`Enter` or blur), exact **Start (s)** / **End (s)**, **Move to Playhead**, **End at Playhead**, **Nudge This Line** (`-0.5s`, `-0.1s`, `+0.1s`, `+0.5s`), **Word-by-Word Karaoke Timing** (per-word text, start, and end), **Shift ALL Lyrics (Global Remix Sync)** (`-0.5s`, `-0.1s`, `+0.1s`, `+0.5s`, plus `-0.25s`/`+0.25s` in the `LY` lane context menu), **Jump to Line**, **Duplicate**, **Mute Vocal**, **Sync to VDJ**, **Export `.lrc`**, and **Delete**.
+- **Safe `extra.db` Sync & Anti-Karaoke Protection:**
+  - Clicking **Sync to VDJ** (or saving a `.vdjedit` after editing lyrics) writes `#CUSTOM` word-by-word lyrics (`[start-end] word`) directly into VirtualDJ's SQLite `extra.db` (`lyrics` table, keyed by the track's 18-byte decoded `AudioSig`).
+  - Before writing, Remix Soup verifies VirtualDJ is **not running** (`tasklist` check + no active `-wal`/`-journal` file), creates a timestamped safety backup in `%APPDATA%\vdj-video-nle\extra-db-backups\` (keeping the 10 most recent per drive), and commits inside a single atomic transaction.
+  - **If VirtualDJ is open:** Remix Soup saves your unsynced edits privately in `%APPDATA%\vdj-video-nle\lyric-drafts\`—it **never** drops an automatic sidecar `.lrc` file in your media folder, preventing VirtualDJ from reclassifying `.vdjedit` video files as Karaoke (`0x20`) instead of Video (`0x40`).
+  - **Automatic Cleanup on Sync:** When `extra.db` sync succeeds with VirtualDJ closed, Remix Soup removes any stale `[by:Remix Soup]` sidecar `.lrc` files and clears any stale Karaoke flag (`0x20`) in VirtualDJ's `database.xml` (atomic write with backup in `%APPDATA%\vdj-video-nle\database-xml-backups\`). Manual `.lrc` export remains available anytime via **Export `.lrc`**.
 
 ---
 
-## 7. Per-Track VirtualDJ Stems (`.vdjstems` — Full / Acapella / Instrumental)
+## 8. Per-Track VirtualDJ Stems (`.vdjstems` — Full / Acapella / Instrumental)
 
 Remix Soup integrates read-only with your **existing VirtualDJ `.vdjstems` files** (never generates new stems or alters originals):
 
@@ -114,7 +142,7 @@ Remix Soup integrates read-only with your **existing VirtualDJ `.vdjstems` files
 
 ---
 
-## 8. Timestretching & Tempo Matching
+## 9. Timestretching & Tempo Matching
 
 All stretched clips export using VirtualDJ's native `sourcelen="..." mode="stretch"` format while preserving natural vocal pitch during auditioning:
 
@@ -125,18 +153,20 @@ All stretched clips export using VirtualDJ's native `sourcelen="..." mode="stret
 
 ---
 
-## 9. Video FX Action POIs (`VFX` Lane)
+## 10. Video FX Action POIs (`VFX` Lane)
 
 Automate VirtualDJ Video Effects directly on the timeline as paired **ON → OFF Action POIs**:
 
-- **Unified VFX POI Dropdown:** Pick any effect from the **`+ Add Video FX…`** dropdown in the timeline toolbar—**Colorize**, **Negative**, **Strobe**, **Blur**, **Boom Auto**, **Shake**, **Blur Black Bars**, **Video Rotation**, **Sepia**, **Solarize**, **Mirror**, or **Custom FX**—to insert a beat-snapped ON→OFF span at the playhead (the dropdown resets after each pick so you can add the same effect back-to-back).
-- **Full Multi-Slider Support:** Adjust VirtualDJ's exact per-effect sliders in the Inspector—for example **Colorize** (`Color 0°–360°`, `Strength`, `Saturation`, `Speed OFF–100%`, `Brightness -100%..+100%`), **Strobe** (`Length`, `Blackout`), **Boom Auto**, **Shake**, **Video Rotation**, and **`+ Slider`** for third-party plugins like `LGM-XPANDER` or `Resize`.
+- **Custom DirectX 11 Plugin Presets:** Includes built-in multi-slider presets and live Program Output preview approximations for **Boombastic**, **Chromatic**, **ColorPop**, **Frostbite**, **HeatWave**, **Pixelize**, **RetroVision**, and **Soup**.
+- **Automatic `Plugins64\VideoEffect` Discovery:** On startup, Remix Soup scans VirtualDJ's `Plugins64\VideoEffect` (and `Plugins\VideoEffect`) folders read-only to discover installed `.dll` Video FX plugins and parse companion `.ini` `[autoparams]` slider definitions (`0..4095` → `0..100%`). Click the **`↻` Refresh** button next to `+ Add Video FX…` (or right-click the `VFX` lane → **Rescan VirtualDJ VFX Plugins**) anytime to reload newly installed plugins.
+- **Grouped VFX Dropdowns:** Both the timeline **`+ Add Video FX…`** dropdown and the Inspector **Effect Preset** selector list **`Custom / Installed VDJ Plugins`** above **`Built-In VirtualDJ FX`** (**Colorize**, **Negative**, **Strobe**, **Blur**, **Boom Auto**, **Shake**, **Blur Black Bars**, **Video Rotation**, **Sepia**, **Solarize**, **Mirror**, or **Custom FX**). The toolbar dropdown resets after each pick so you can add the same effect back-to-back.
+- **Full Multi-Slider Support:** Adjust VirtualDJ's exact per-effect sliders in the Inspector—including all discovered custom plugin sliders, **Colorize** (`Color 0°–360°`, `Strength`, `Saturation`, `Speed OFF–100%`, `Brightness -100%..+100%`), **Strobe** (`Length`, `Blackout`), **Boom Auto**, **Shake**, **Video Rotation**, and **`+ Slider`** for additional parameters.
 - **Live Program Preview:** Active FX blocks render real-time visual previews on Program Output when **Edited** preview is enabled.
 - **Native VDJScript Export & Back-to-Back Transitions:** Exports clean VirtualDJ `video_fx_select '<fx>' & video_fx on & video_fx_slider <N> XX%` / `off` Action POIs (or `effect_active` / Custom VDJScript), automatically omitting colliding `Off` POIs when consecutive clips of the same effect touch back-to-back, and round-tripping cleanly with zero duplicates.
 
 ---
 
-## 10. Multi-Layer Video, Track Cleaner (`FX`) & Color-Coded VDJ Hot Cues
+## 11. Multi-Layer Video, Track Cleaner (`FX`) & Full VDJ POIs Inspector
 
 ### Multi-Layer Video Tracks (`V1`, `V2`, `V3`…)
 - Higher layers override lower layers (`V3` > `V2` > `V1`). Click **`+ Layer`** to add tracks and drag clips vertically between lanes.
@@ -151,22 +181,36 @@ Automate VirtualDJ Video Effects directly on the timeline as paired **ON → OFF
 | **Rev** | Purple | `<reverse pos length />` | Reverses short censor section in VirtualDJ. |
 | **Loop** | Green | `<loop pos length loop="N" />` | Plays section exactly `N` times (`LOOP 1/N` → `N/N`) then exits cleanly. |
 
-### Color-Coded VDJ Hot Cues (View, Jump & Delete)
-- **Assigned VirtualDJ Colors:** Every cue in the **Inspector → VDJ Hot Cues** list and every cue flag on the **Timeline ruler** displays its exact assigned VirtualDJ `Color` (with automatic high-contrast text in Dark and Light modes).
-- **Delete Individual or All Hot Cues:** Click any cue row's **Trash icon** in the Inspector—or **Right-Click** a Hot Cue flag directly on the Timeline ruler—to delete that single cue, or click **`Clear (N)`** in the section header to remove all `Type="cue"` Hot Cues while keeping Remix Points, Beatgrid, Automix, and Action POIs. Every deletion is undoable with **`Ctrl + Z`**.
+### Full VDJ POIs Inspector (`VDJ POIs (N)`) & Hot Cues
+- **All POI Types on Load:** The **Inspector → VDJ POIs** list displays **every** VirtualDJ POI on the track—`Cue`, `Remix`, `Action`, `Loop`, `Automix`, `Grid`, `Load`, `Skip`, and any custom types—with VirtualDJ's assigned color badges (and high-contrast text in Dark/Light modes), beat sizes on loops, and detailed hover tooltips.
+- **Type Filter Chips:** Filter chips above the list default to **`All`** and dynamically appear for each POI type present in the track (click any chip to isolate that type).
+- **Click-to-Jump & Delete:** Click any row to jump the playhead straight to it, click its **Trash icon** to delete that individual POI (deleting an Automix POI also removes its pin from the **`AM`** lane), or **Right-Click** a Hot Cue flag directly on the Timeline ruler to delete it. Click **`Clear Cues (N)`** in the header to remove all `Type="cue"` Hot Cues while keeping Remix Points, Beatgrid, Automix, Loops & Action POIs. Every deletion is undoable with **`Ctrl + Z`**.
 
 ---
 
-## 11. Saving, `Save v2` & `.vdjedit` Compatibility
+## 12. Timeline Right-Click Context Menus & Clipboard (`Ctrl+C`/`X`/`V`/`D`)
 
-- **Save (`Ctrl+S`) / Save As (`Ctrl+Shift+S`) / Save v2 (`Ctrl+Alt+S`):** Writes atomic UTF-8 `.vdjedit` XML (temp-file + `fsync` + rename) with exact disk `sourcesize`, `FileSize`, and fresh `LastModified` timestamps.
-- **Why `Save v2` (`Ctrl+Alt+S`):** Auto-increments a fresh filename (`... v2.vdjedit`, `v3.vdjedit`, …) so VirtualDJ treats it as a new edit and imports your updated Song Phase Remix Points and Video FX Action POIs cleanly.
-- **Metadata & POI Copy:** Copies the original song's `<Tags>`, `<Infos>`, `<Comment>`, `<Scan>` (BPM/Key/Phase/AudioSig), and POIs into `<dbi>`, automatically setting the Video flag (`64`) and remapping POI timestamps around `<cut>` / `<loop>` edits.
+- **Standard Clipboard Shortcuts:** Press **`Ctrl + C`** (Copy), **`Ctrl + X`** (Cut; **`Shift + Ctrl + X`** Ripple Cuts a video clip), **`Ctrl + V`** (Paste at playhead), or **`Ctrl + D`** (Duplicate Next, Ripple-aware on video clips) across **Video clips**, **Video FX**, **Track Cleaner edits**, **Song Phases**, **Automix POIs**, and **Synced Lyrics**.
+- **Viewport-Clamped Dark/Light Context Menus:** Right-click any item or empty timeline lane for tailored actions (menus automatically stay inside the window in both Dark and Light themes):
+  - **Video Clips:** Cut, Copy, Paste at Playhead, Duplicate Next, Split Here, Auto-Align Start to Audio, Reset Speed to `1.00×` (when stretched), Ripple Delete, and Delete Clip.
+  - **Video FX / Track Cleaner / Song Phases:** Cut, Copy, Paste at Playhead, Duplicate Next, Split Here (Track Cleaner), Jump Playhead to Start (Song Phases), and Delete.
+  - **Synced Lyric Pills:** Edit Text Inline, Cut, Copy, Paste at Playhead, Duplicate Next, Split Line Here, Jump Playhead to Start, Mute Vocals on Line (`<mutevocal>`), and Delete Lyric Line.
+  - **Automix Pins:** Cut, Copy, Paste at Playhead, Jump Playhead to Point, Move to Playhead, and Delete Automix POI.
+  - **Empty Lanes:** Paste Here (onto the clicked time & video layer), Move Playhead Here, plus lane-specific quick inserts—`VFX` (Soup, Boombastic, Chromatic, Colorize + **Rescan VirtualDJ VFX Plugins**), `FX` (Cut, Mute Vocal, Loop), `LY` (Add Lyric Line, Shift All Lyrics `±0.25s`, Sync Lyrics to VirtualDJ, Save `.lrc`), `AM` (set/move any of the 8 Automix points), and `PH` (Add Verse, Chorus, or Drop Phase).
+- **Ruler Hot Cue Flags:** Right-clicking a Hot Cue flag directly on the Timeline ruler continues to delete that cue immediately (`Ctrl + Z` to undo).
+
+---
+
+## 13. Saving, `Save v2` & `.vdjedit` Compatibility
+
+- **Save (`Ctrl+S`) / Save As (`Ctrl+Shift+S`) / Save v2 (`Ctrl+Alt+S`):** Writes atomic UTF-8 `.vdjedit` XML (temp-file + `fsync` + rename) with exact disk `sourcesize`, `FileSize`, and fresh `LastModified` timestamps. When lyrics have been edited, saving also syncs them safely to VirtualDJ `extra.db` (or saves a private AppData draft if VirtualDJ is currently open).
+- **Why `Save v2` (`Ctrl+Alt+S`):** Auto-increments a fresh filename (`... v2.vdjedit`, `v3.vdjedit`, …) so VirtualDJ treats it as a new edit and imports your updated Song Phase Remix Points, Automix POIs, and Video FX Action POIs cleanly.
+- **Metadata, Video Flag & POI Remapping:** Copies the original song's `<Tags>`, `<Infos>`, `<Comment>`, `<Scan>` (BPM/Key/Phase/AudioSig), and POIs into `<dbi>`, automatically clearing the Karaoke flag (`0x20` / `32`) and enforcing the Video flag (`0x40` / `64`) whenever video clips are present, and remapping POI timestamps (including Automix POIs) around `<cut>` / `<loop>` edits.
 - **Multi-Layer Flattening & XML Preview:** Stacked visible video layers flatten cleanly into VirtualDJ's non-overlapping `<video>` timeline while preserving un-flattened layers in an XML comment (`<!-- vdj-nle-layers:... -->`). Click **XML** in the top bar anytime to inspect or copy the generated XML.
 
 ---
 
-## 12. Video Playback Cache & Project Loading Bar
+## 14. Video Playback Cache & Project Loading Bar
 
 - **Two-Tier Smooth Playback:**
   1. **Background Fast-Seek Proxy Cache:** Uses FFmpeg to transcode project videos into short-GOP (`-g 10`, zero B-frame, `fastdecode`) edit proxies in `%APPDATA%\vdj-video-nle\video-cache\`. Saved `.vdjedit` files always keep original full-resolution paths.
@@ -176,7 +220,7 @@ Automate VirtualDJ Video Effects directly on the timeline as paired **ON → OFF
 
 ---
 
-## 13. Keyboard & Mouse Shortcuts Reference
+## 15. Keyboard & Mouse Shortcuts Reference
 
 | Shortcut | Action |
 | :--- | :--- |
@@ -188,29 +232,38 @@ Automate VirtualDJ Video Effects directly on the timeline as paired **ON → OFF
 | **`B`** | **Ripple Edit** tool (trim, move, duplicate, or delete while shifting downstream clips) |
 | **`Y`** | Slip Sync tool (slide `sourcepos` & waveform in place) |
 | **`R`** | Rate Stretch tool (stretch clip edge & waveform live) |
-| **`C`** | Razor Split tool (click clip or phase to slice) |
+| **`C`** | Razor Split tool (click clip, lyric line, or phase to slice) |
 | **`S`** | Split clip(s) at playhead |
+| **`Ctrl + C`** | Copy selected timeline item |
+| **`Ctrl + X`** | Cut selected item (**`Shift + Ctrl + X`** Ripple Cuts selected video clip) |
+| **`Ctrl + V`** | Paste copied/cut item at playhead |
+| **`Ctrl + D`** | Duplicate selected item next (Ripple-aware on video clips) |
 | **`Shift + Drag` (clip)** | Quick Slip Sync while in Select or Ripple tool |
 | **`Ctrl + Drag` (clip edge)** | Quick Rate Stretch while in Select tool |
 | **`Alt + Drag`** | Temporarily bypass magnetic beat/edge snap |
 | **`Ctrl + Mouse Wheel`** / **`+`** / **`-`** | Playhead-anchored Timeline Zoom |
 | **`Delete` / `Backspace`** | Delete selected item (performs **Ripple Delete** when Ripple tool `B` is active) |
 | **`Shift + Delete` / `Backspace`** | **Ripple Delete** selected video clip from any tool |
+| **`Right-Click` (Timeline item / empty lane)** | Open context menu (clipboard, split, align, reset speed, quick-add actions) |
 | **`Right-Click` (Ruler Cue Flag)** | Delete that VirtualDJ Hot Cue (`Ctrl+Z` to undo) |
+| **`Double-Click` (Lyric pill / `LY` or `AM` lane / `AM` pin)** | Edit lyric text inline / add new line or Automix POI / seek to Automix pin |
 | **`Shift + Click` / `Right-Click` (Lyric Word)** | Drop precision `<mutevocal>` Track Cleaner edit on that word |
 | **`Double-Click` (Panel Splitter)** | Reset resized panel to its default width/height |
-| **`Ctrl + Z`** / **`Ctrl + Y`** | Undo / Redo (up to 80 steps) |
+| **`Ctrl + Z`** / **`Ctrl + Y`** (or **`Ctrl + Shift + Z`**) | Undo / Redo (up to 80 steps) |
 | **`Ctrl + N`** / **`Ctrl + O`** | New / Open `.vdjedit` |
 | **`Ctrl + S`** / **`Ctrl + Shift + S`** | Save / Save As `.vdjedit` |
 | **`Ctrl + Alt + S`** | **Save v2** (auto-incremented fresh `.vdjedit` for VirtualDJ import) |
+| **`F11`** | Toggle Borderless Fullscreen |
 | **`F1`** / **`Esc`** | Toggle User Manual / Close active modal |
 
 ---
 
-## 14. Troubleshooting & Pro Tips
+## 16. Troubleshooting & Pro Tips
 
 - **Not hearing video clip audio while syncing:** Make sure the layer's **Speaker icon** is pink (unmuted) AND the **`A1 ↔ VID`** mix slider is moved right of `0`. Mute the video layer or slide `A1 ↔ VID` back left when done syncing.
-- **Song Phases or Action POIs not refreshing in VirtualDJ on an already-scanned file:** VirtualDJ caches `.vdjedit` metadata in memory once scanned. Use **`Save v2`** (`Ctrl+Alt+S`) for a fresh filename—or close VirtualDJ before saving and reopen it so VirtualDJ ingests the updated `<dbi>` block cleanly on startup.
-- **No lyrics appearing for a track:** Remix Soup reads VirtualDJ's local `extra.db` automatically. If a track hasn't had its lyrics scanned in VirtualDJ yet, run VirtualDJ's lyrics analysis once (or place a matching `.lrc` file next to the song) and reopen in Remix Soup.
+- **Song Phases, Automix POIs, or Action POIs not refreshing in VirtualDJ on an already-scanned file:** VirtualDJ caches `.vdjedit` metadata in memory once scanned. Use **`Save v2`** (`Ctrl+Alt+S`) for a fresh filename—or close VirtualDJ before saving and reopen it so VirtualDJ ingests the updated `<dbi>` block cleanly on startup.
+- **Edited lyrics saved as a draft while VirtualDJ is running:** Remix Soup never drops an auto-sidecar `.lrc` file beside your `.vdjedit` (which would flag video edits as Karaoke instead of Video). When VirtualDJ is open, edits stay safely in `%APPDATA%\vdj-video-nle\lyric-drafts\`. Close VirtualDJ and click **Sync to VDJ** (in the `LY` header or Inspector) to write them straight into `extra.db` with an automatic backup.
+- **No lyrics appearing for a track:** Analyze the track's lyrics once inside VirtualDJ (to populate `extra.db`), or double-click the **`LY`** lane to start authoring synced lines from scratch.
+- **Newly installed custom VFX plugin not showing in the dropdown:** Click the **`↻` Refresh** button right beside **`+ Add Video FX…`** (or right-click the **`VFX`** lane → **Rescan VirtualDJ VFX Plugins**) to re-read `Plugins64\VideoEffect\*.dll` and companion `.ini` sliders.
 - **`.vdjcache` base source files:** VirtualDJ cache files cannot be decoded directly for waveform preview. Click **Relink** on `BASE TRACK` to point to the original `.mp3`/`.mp4`.
 - **Auto-Align / Auto-Stretch Fit didn't lock:** Wait for waveforms to finish decoding, try switching both tracks to **Acapella** (or **Instrumental**) if the remix changed the beat/vocals, or click **Match BPM** before running **Auto-Stretch Fit**.
