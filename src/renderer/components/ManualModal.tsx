@@ -9,6 +9,7 @@ import {
   MessageSquareText,
   Mic2,
   Scissors,
+  Sliders,
   Sparkles,
   Wand2,
   Wrench,
@@ -25,6 +26,7 @@ type ManualTab =
   | 'sync'
   | 'ripple'
   | 'phases'
+  | 'automix'
   | 'lyrics'
   | 'stems'
   | 'stretch'
@@ -39,11 +41,12 @@ const TABS: { id: ManualTab; label: string; icon: React.ReactNode }[] = [
   { id: 'sync', label: 'Remix & Wave Sync', icon: <Sparkles size={13} /> },
   { id: 'ripple', label: 'Ripple Edit (B)', icon: <ArrowLeftRight size={13} /> },
   { id: 'phases', label: 'Song Phases', icon: <Flag size={13} /> },
+  { id: 'automix', label: 'Automix POIs', icon: <Sliders size={13} /> },
   { id: 'lyrics', label: 'VDJ Lyrics', icon: <MessageSquareText size={13} /> },
   { id: 'stems', label: 'VirtualDJ Stems', icon: <Mic2 size={13} /> },
   { id: 'stretch', label: 'Timestretching', icon: <Gauge size={13} /> },
   { id: 'vfx', label: 'Video FX POIs', icon: <Wand2 size={13} /> },
-  { id: 'layers', label: 'Layers, Cues & FX', icon: <Layers size={13} /> },
+  { id: 'layers', label: 'Layers, POIs & FX', icon: <Layers size={13} /> },
   { id: 'cache', label: 'Video Cache', icon: <Zap size={13} /> },
   { id: 'shortcuts', label: 'Shortcuts', icon: <Keyboard size={13} /> },
   { id: 'tips', label: 'Troubleshooting', icon: <Wrench size={13} /> },
@@ -87,10 +90,13 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
                 <p>
                   <strong>Remix Soup</strong> builds and edits non-destructive{' '}
                   <code>.vdjedit</code> files compatible with VirtualDJ—combining multi-layer
-                  remix video editing, Ripple editing, dual-waveform alignment, per-track VirtualDJ{' '}
-                  <code>.vdjstems</code>, Song Phases (<code>Type=&quot;remix&quot;</code> POIs),
-                  VirtualDJ <code>extra.db</code> synced lyrics, timestretching, multi-slider Video
-                  FX Action POIs, fast-seek proxy caching, and Track Cleaner edits.
+                  remix video editing, Ripple editing, timeline right-click menus &amp; clipboard
+                  shortcuts, dual-waveform alignment, per-track VirtualDJ <code>.vdjstems</code>,
+                  Song Phases (<code>Type=&quot;remix&quot;</code> POIs), Automix POIs (
+                  <code>AM</code> lane), interactive <code>extra.db</code> synced lyrics editing,
+                  timestretching, multi-slider Video FX Action POIs with custom plugin
+                  auto-discovery, full VDJ POI filtering, fast-seek proxy caching, and Track
+                  Cleaner edits.
                 </p>
 
                 <h4>1. Workspace Controls, Theme &amp; Library</h4>
@@ -104,7 +110,10 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
                     confirmation to move it safely to the Windows Recycle Bin.
                   </li>
                   <li>
-                    <strong>Resizable Panels &amp; Themes:</strong> Drag the grip handles between{' '}
+                    <strong>Borderless Fullscreen, Updates, Panels &amp; Themes:</strong> Press{' '}
+                    <kbd>F11</kbd> (or use the header button) to toggle Borderless Fullscreen, and
+                    click <strong>Updates</strong> (or the system tray menu) to check and install
+                    signed desktop releases. Drag the grip handles between{' '}
                     <strong>Media Pool</strong>, <strong>Monitor</strong>,{' '}
                     <strong>Inspector</strong>, and <strong>Timeline</strong> to resize any pane
                     (double-click any handle to reset; sizes persist automatically). Toggle{' '}
@@ -113,7 +122,7 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
                   <li>
                     <strong>New Project:</strong> Click <strong>Browse</strong> under{' '}
                     <code>BASE TRACK</code> in the Media Pool to pick your remix audio/video file.
-                    BPM, beatgrid phase, tags, color-coded Hot Cues, VirtualDJ lyrics, and companion{' '}
+                    BPM, beatgrid phase, tags, all VirtualDJ POIs, synced lyrics, and companion{' '}
                     <code>.vdjstems</code> load automatically.
                   </li>
                 </ul>
@@ -124,14 +133,18 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
                     <strong>Save (Ctrl+S) / Save As (Ctrl+Shift+S) / Save v2 (Ctrl+Alt+S):</strong>{' '}
                     Writes atomic UTF-8 <code>.vdjedit</code> XML with exact{' '}
                     <code>sourcesize</code>, <code>FileSize</code>, and fresh{' '}
-                    <code>LastModified</code> timestamps. Use <strong>Save v2</strong> to save an
-                    auto-incremented fresh filename so VirtualDJ imports updated Remix Points and
-                    Action POIs cleanly.
+                    <code>LastModified</code> timestamps. If lyrics were edited, saving also syncs
+                    them safely to VirtualDJ <code>extra.db</code> (or saves a private AppData draft
+                    while VirtualDJ is running). Use <strong>Save v2</strong> to save an
+                    auto-incremented fresh filename so VirtualDJ imports updated Remix Points,
+                    Automix POIs, and Action POIs cleanly.
                   </li>
                   <li>
-                    <strong>Multi-Layer Flattening:</strong> Stacked visible video layers flatten
-                    automatically into VirtualDJ&apos;s non-overlapping <code>&lt;video&gt;</code>{' '}
-                    timeline on export while preserving un-flattened layers in an XML comment.
+                    <strong>Video Flag &amp; Multi-Layer Flattening:</strong> Stacked visible video
+                    layers flatten automatically into VirtualDJ&apos;s non-overlapping{' '}
+                    <code>&lt;video&gt;</code> timeline on export while preserving un-flattened
+                    layers in an XML comment, clearing any Karaoke flag (<code>0x20</code>) and
+                    enforcing the Video flag (<code>0x40</code>) whenever video clips are present.
                   </li>
                 </ul>
               </div>
@@ -247,8 +260,10 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
                   </li>
                   <li>
                     <strong>Manual Editing:</strong> Add phases at the playhead via the{' '}
-                    <code>+ Phase</code> dropdown, drag dividers along the beatgrid, slice with{' '}
-                    <strong>Razor (C)</strong>, or rename/recolor in the Inspector.
+                    <code>+ Phase</code> dropdown, right-click the <code>PH</code> lane to add{' '}
+                    <strong>Verse</strong>, <strong>Chorus</strong>, or <strong>Drop</strong>, drag
+                    dividers along the beatgrid, slice with <strong>Razor (C)</strong>, or
+                    rename/recolor in the Inspector.
                   </li>
                   <li>
                     <strong>Keep Hot Cues / Clear Hot Cues:</strong> By default (
@@ -261,37 +276,121 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
               </div>
             )}
 
-            {tab === 'lyrics' && (
+            {tab === 'automix' && (
               <div className="manual-section">
-                <h3>VirtualDJ Synced Lyrics (extra.db &amp; .lrc)</h3>
+                <h3>Automix POIs (AM Lane &amp; Inspector)</h3>
                 <p>
-                  Remix Soup automatically loads your existing word-by-word synced lyrics from
-                  VirtualDJ&apos;s local <code>extra.db</code> databases in strict read-only mode
-                  (matched by <code>AudioSig</code>, with sidecar <code>.lrc</code> fallback).
+                  Place and fine-tune all 8 canonical VirtualDJ{' '}
+                  <code>Type=&quot;automix&quot;</code> mix-in and mix-out points on the dedicated{' '}
+                  <strong>AM Automix POIs</strong> lane.
                 </p>
 
                 <ul>
                   <li>
-                    <strong>Live Karaoke Preview Overlay:</strong> Toggle <strong>Lyrics ON</strong>{' '}
-                    in the Monitor header to display live word-by-word karaoke highlighting over
-                    Program Output. Words covered by <code>&lt;mutevocal&gt;</code> edits appear
-                    struck through in Edited preview.
+                    <strong>Mix-In Points:</strong> <strong>Real Start</strong> (
+                    <code>realStart</code>), <strong>Cut Start</strong> (<code>cutStart</code>),{' '}
+                    <strong>Fade Start</strong> (<code>fadeStart</code>), and{' '}
+                    <strong>Tempo Start</strong> (<code>tempoStart</code>).
                   </li>
                   <li>
-                    <strong>Searchable Lyrics Tab:</strong> Switch to the <strong>Lyrics</strong>{' '}
-                    tab next to Program Output &amp; Source Trimmer to search lyrics, follow
-                    playback with auto-scroll, and click any word to seek right to it.
+                    <strong>Mix-Out Points:</strong> <strong>Tempo End</strong> (
+                    <code>tempoEnd</code>), <strong>Fade End</strong> (<code>fadeEnd</code>),{' '}
+                    <strong>Cut End</strong> (<code>cutEnd</code>), and <strong>Real End</strong> (
+                    <code>realEnd</code>).
                   </li>
                   <li>
-                    <strong>1-Click Vocal Censoring:</strong> <strong>Shift + Click</strong> or{' '}
-                    <strong>Right-Click</strong> any word—or click <strong>Mute Explicit</strong> in
-                    the Lyrics toolbar—to drop precision <code>&lt;mutevocal&gt;</code> Track
-                    Cleaner edits over explicit words at the exact millisecond.
+                    <strong>Shaded Zones &amp; 2-Row Staggering:</strong> Mix-In and Mix-Out
+                    spans shade automatically between your earliest and latest points on each side,
+                    and nearby pins stagger vertically across 2 rows so close markers stay easy to
+                    click.
                   </li>
                   <li>
-                    <strong>Timeline LY Lane:</strong> Timed lyric phrase pills sit right above the{' '}
-                    <code>A1</code> waveform for effortless video lip-sync alignment. Click any pill
-                    to seek, or right-click to mute vocals across that line.
+                    <strong>Lane Controls:</strong> Click <strong>+</strong> in the{' '}
+                    <strong>AM</strong> header or <strong>double-click</strong> empty space in the
+                    lane to smart-insert the next unused point (favors In points in the first half,
+                    Out points in the second half). <strong>Right-click</strong> the lane to set or
+                    move any exact point type—setting an existing kind cleanly moves it with no
+                    duplicates.
+                  </li>
+                  <li>
+                    <strong>Pin Interactions:</strong> Drag pins horizontally (hold{' '}
+                    <kbd>Alt</kbd> to bypass snap), <strong>double-click</strong> a pin to seek,
+                    press <kbd>Delete</kbd>/<kbd>Backspace</kbd> to remove, or{' '}
+                    <strong>right-click</strong> for Cut, Copy, Paste, Jump Playhead to Point,
+                    Move to Playhead, and Delete (all <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoable).
+                  </li>
+                  <li>
+                    <strong>Inspector &amp; XML Round-Trip:</strong> Change the{' '}
+                    <strong>Automix Point Type</strong>, edit exact <strong>Position (s)</strong>,
+                    click <strong>Move to Playhead</strong>, nudge by{' '}
+                    <code>-1 Bar / -1 Beat / +1 Beat / +1 Bar</code>, and preview the{' '}
+                    <code>&lt;Poi Type=&quot;automix&quot; Point=&quot;...&quot; /&gt;</code> tag.
+                    All Automix POIs export into <code>&lt;dbi&gt;</code> and automatically remap
+                    around Track Cleaner <code>&lt;cut&gt;</code> / <code>&lt;loop&gt;</code> edits.
+                  </li>
+                </ul>
+              </div>
+            )}
+
+            {tab === 'lyrics' && (
+              <div className="manual-section">
+                <h3>VirtualDJ Synced Lyrics (LY Lane &amp; Safe extra.db Sync)</h3>
+                <p>
+                  Remix Soup loads your existing word-by-word synced lyrics from VirtualDJ&apos;s
+                  local <code>extra.db</code> databases (matched by <code>AudioSig</code>, with
+                  sidecar <code>.lrc</code> fallback), lets you edit lines and individual word
+                  timings interactively, and safely syncs changes back to VirtualDJ.
+                </p>
+
+                <ul>
+                  <li>
+                    <strong>Live Karaoke Preview &amp; Searchable Tab:</strong> Toggle{' '}
+                    <strong>Lyrics ON</strong> in the Monitor header for live word-by-word karaoke
+                    highlighting (words under <code>&lt;mutevocal&gt;</code> appear struck through),
+                    or open the <strong>Lyrics</strong> tab to search, click any word to seek, and{' '}
+                    <strong>Shift + Click</strong> / <strong>Right-Click</strong> words (or click{' '}
+                    <strong>Mute Explicit</strong>) to drop precision <code>&lt;mutevocal&gt;</code>{' '}
+                    edits.
+                  </li>
+                  <li>
+                    <strong>Interactive Timeline LY Lane:</strong> Double-click empty lane space,
+                    click <strong>+</strong> in the <code>LY</code> header, or right-click →{' '}
+                    <strong>Add Lyric Line Here</strong>. Drag pills to move (shifting all internal
+                    word timestamps), drag left/right handles to resize proportionally (<kbd>Alt</kbd>{' '}
+                    for free timing), and <strong>double-click</strong> a pill (or right-click →{' '}
+                    <strong>Edit Text Inline</strong>) to edit text directly (<kbd>Enter</kbd> to
+                    save, <kbd>Esc</kbd> to cancel). Supports <strong>Razor (C)</strong>,{' '}
+                    <kbd>S</kbd>, <kbd>Ctrl+C/X/V/D</kbd>, <kbd>Delete</kbd>, and{' '}
+                    <kbd>Ctrl+Z/Y</kbd>.
+                  </li>
+                  <li>
+                    <strong>Inspector Word-by-Word Editor:</strong> Edit line text, exact{' '}
+                    <strong>Start / End (s)</strong>, <strong>Move to Playhead</strong>,{' '}
+                    <strong>End at Playhead</strong>, <strong>Nudge This Line</strong> (
+                    <code>±0.1s / ±0.5s</code>), individual <strong>Word-by-Word Karaoke Timing</strong>{' '}
+                    (text, start, end), and <strong>Shift ALL Lyrics</strong> (
+                    <code>±0.1s / ±0.5s</code>, plus <code>±0.25s</code> in the lane right-click
+                    menu). Also includes <strong>Jump to Line</strong>, <strong>Duplicate</strong>,{' '}
+                    <strong>Mute Vocal</strong>, <strong>Sync to VDJ</strong>,{' '}
+                    <strong>Export .lrc</strong>, and <strong>Delete</strong>.
+                  </li>
+                  <li>
+                    <strong>Safe extra.db Sync (No Auto Sidecar .lrc):</strong> Clicking{' '}
+                    <strong>Sync to VDJ</strong> (the Database icon in the <code>LY</code> header or
+                    Inspector—or saving after editing lyrics) writes <code>#CUSTOM</code>{' '}
+                    word-by-word lyrics into VirtualDJ&apos;s SQLite <code>extra.db</code> only when
+                    VirtualDJ is verified closed (process + <code>-wal</code>/<code>-journal</code>{' '}
+                    check), creating a timestamped backup in{' '}
+                    <code>%APPDATA%\vdj-video-nle\extra-db-backups\</code>.
+                  </li>
+                  <li>
+                    <strong>Anti-Karaoke Protection:</strong> If VirtualDJ is open, unsynced edits
+                    save privately to <code>%APPDATA%\vdj-video-nle\lyric-drafts\</code> instead of
+                    dropping a sidecar <code>.lrc</code> in your media folder (which would cause
+                    VirtualDJ to flag video edits as Karaoke <code>0x20</code>). On successful sync,
+                    stale <code>[by:Remix Soup]</code> sidecars are removed and any stale Karaoke
+                    flag is cleared in <code>database.xml</code> (with backup). Use{' '}
+                    <strong>Export .lrc</strong> anytime for manual karaoke export.
                   </li>
                 </ul>
               </div>
@@ -388,37 +487,49 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
               <div className="manual-section">
                 <h3>Video FX Action POIs (VFX Lane)</h3>
                 <p>
-                  Automate VirtualDJ Video Effects as paired <strong>ON → OFF Action POIs</strong>{' '}
-                  exported directly into <code>&lt;dbi&gt;</code>.
+                  Automate VirtualDJ Video Effects directly on the timeline as paired{' '}
+                  <strong>ON → OFF Action POIs</strong> exported into <code>&lt;dbi&gt;</code>.
                 </p>
 
                 <ul>
                   <li>
-                    <strong>Unified VFX POI Dropdown:</strong> Pick any effect from{' '}
-                    <strong>+ Add Video FX…</strong> in the timeline toolbar—including{' '}
-                    <strong>Colorize</strong>, <strong>Negative</strong>, <strong>Strobe</strong>,{' '}
-                    <strong>Blur</strong>, <strong>Boom Auto</strong>, <strong>Shake</strong>,{' '}
+                    <strong>Custom DirectX 11 Plugin Presets:</strong> Includes built-in
+                    multi-slider presets and live Program Output preview approximations for{' '}
+                    <strong>Boombastic</strong>, <strong>Chromatic</strong>,{' '}
+                    <strong>ColorPop</strong>, <strong>Frostbite</strong>,{' '}
+                    <strong>HeatWave</strong>, <strong>Pixelize</strong>,{' '}
+                    <strong>RetroVision</strong>, and <strong>Soup</strong>.
+                  </li>
+                  <li>
+                    <strong>Automatic Plugins64\VideoEffect Discovery:</strong> On startup, Remix
+                    Soup scans VirtualDJ&apos;s <code>Plugins64\VideoEffect</code> (and{' '}
+                    <code>Plugins\VideoEffect</code>) folders read-only to discover installed{' '}
+                    <code>.dll</code> plugins and parse companion <code>.ini</code>{' '}
+                    <code>[autoparams]</code> slider definitions (<code>0..4095</code> →{' '}
+                    <code>0..100%</code>). Click the <strong>↻ Refresh</strong> button beside{' '}
+                    <strong>+ Add Video FX…</strong> (or right-click the <code>VFX</code> lane →{' '}
+                    <strong>Rescan VirtualDJ VFX Plugins</strong>) to reload anytime.
+                  </li>
+                  <li>
+                    <strong>Grouped VFX Dropdowns:</strong> Both the timeline{' '}
+                    <strong>+ Add Video FX…</strong> dropdown and Inspector{' '}
+                    <strong>Effect Preset</strong> menu group{' '}
+                    <strong>Custom / Installed VDJ Plugins</strong> above{' '}
+                    <strong>Built-In VirtualDJ FX</strong> (<strong>Colorize</strong>,{' '}
+                    <strong>Negative</strong>, <strong>Strobe</strong>, <strong>Blur</strong>,{' '}
+                    <strong>Boom Auto</strong>, <strong>Shake</strong>,{' '}
                     <strong>Blur Black Bars</strong>, <strong>Video Rotation</strong>,{' '}
                     <strong>Sepia</strong>, <strong>Solarize</strong>, <strong>Mirror</strong>, or{' '}
-                    <strong>Custom FX</strong>—to drop an ON→OFF span at the playhead.
+                    <strong>Custom FX</strong>).
                   </li>
                   <li>
-                    <strong>Live Program Preview:</strong> Active FX blocks render real-time visual
-                    previews in Program Output (when <strong>Edited</strong> preview is active) plus{' '}
-                    <code>VFX:</code> HUD pills.
-                  </li>
-                  <li>
-                    <strong>VDJScript Format &amp; Multi-Sliders:</strong> In the Inspector, pick{' '}
-                    <code>video_fx_select &apos;fx&apos; &amp; video_fx on/off</code> (Default),{' '}
-                    <code>effect_active &apos;fx&apos; on/off</code>, or{' '}
-                    <strong>Custom ON/OFF VDJScript</strong>, and adjust full multi-slider
-                    parameters (e.g. Colorize&apos;s Color, Strength, Saturation, Speed &amp;
-                    Brightness) or click <strong>+ Slider</strong> for custom VirtualDJ plugins.
-                  </li>
-                  <li>
-                    <strong>Clean Round-Trip:</strong> Consecutive spans of the same effect omit
-                    colliding <code>Off</code> POIs automatically, and reopening a saved{' '}
-                    <code>.vdjedit</code> re-pairs ON/OFF Action POIs with zero duplicates.
+                    <strong>Live Preview, Multi-Sliders &amp; Round-Trip:</strong> Active FX blocks
+                    render live previews in Program Output (<strong>Edited</strong> mode) with{' '}
+                    <code>VFX:</code> HUD pills. Adjust all preset/discovered sliders (or click{' '}
+                    <strong>+ Slider</strong>), export clean{' '}
+                    <code>video_fx_select &apos;fx&apos; &amp; video_fx on/off</code> or{' '}
+                    <code>effect_active</code> VDJScript, and rely on automatic omission of colliding{' '}
+                    <code>Off</code> POIs on back-to-back spans of the same effect.
                   </li>
                 </ul>
               </div>
@@ -426,7 +537,7 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
 
             {tab === 'layers' && (
               <div className="manual-section">
-                <h3>Multi-Layer Video, Hot Cues &amp; Track Cleaner</h3>
+                <h3>Multi-Layer Video, VDJ POIs &amp; Track Cleaner</h3>
 
                 <h4>Multi-Layer Video Tracks (V1, V2, V3+)</h4>
                 <ul>
@@ -441,13 +552,28 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
                     monitoring, <strong>S</strong> solos audio, and <code>Full | Aca | Inst</code>{' '}
                     switches VirtualDJ stems.
                   </li>
+                </ul>
+
+                <h4>Full VDJ POIs Inspector (VDJ POIs)</h4>
+                <ul>
                   <li>
-                    <strong>Color-Coded VDJ Hot Cues:</strong> Every Hot Cue in the Inspector and on
-                    the Timeline ruler displays its exact assigned VirtualDJ color. Delete any
-                    individual cue via its Trash icon in the Inspector or by{' '}
-                    <strong>Right-Clicking</strong> its flag on the ruler, or click{' '}
-                    <strong>Clear (N)</strong> to delete all Hot Cues while keeping Remix Points,
-                    Beatgrid, and Action POIs (<code>Ctrl + Z</code> undoable).
+                    <strong>All POI Types on Load:</strong> Lists every VirtualDJ POI on the track (
+                    <code>Cue</code>, <code>Remix</code>, <code>Action</code>, <code>Loop</code>,{' '}
+                    <code>Automix</code>, <code>Grid</code>, <code>Load</code>, <code>Skip</code>,
+                    etc.) with assigned VirtualDJ color badges, loop beat sizes, and rich hover
+                    tooltips.
+                  </li>
+                  <li>
+                    <strong>Type Filter Chips:</strong> Filter chips above the list default to{' '}
+                    <strong>All</strong> and let you isolate any POI type present on the track.
+                  </li>
+                  <li>
+                    <strong>Jump &amp; Delete:</strong> Click any row to seek, click its Trash icon
+                    to delete it (deleting an Automix POI also removes its pin on the{' '}
+                    <code>AM</code> lane), or <strong>Right-Click</strong> a Hot Cue flag on the
+                    Timeline ruler. Click <strong>Clear Cues (N)</strong> to delete only{' '}
+                    <code>Type=&quot;cue&quot;</code> Hot Cues while keeping Remix Points, Beatgrid,
+                    Automix, Loops, and Action POIs (all <kbd>Ctrl+Z</kbd> undoable).
                   </li>
                 </ul>
 
@@ -527,7 +653,16 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
 
             {tab === 'shortcuts' && (
               <div className="manual-section">
-                <h3>Keyboard &amp; Mouse Shortcuts</h3>
+                <h3>Keyboard, Clipboard &amp; Mouse Shortcuts</h3>
+                <p className="manual-note">
+                  <strong>Timeline Right-Click Context Menus:</strong> Right-click any video clip,
+                  Video FX block, Track Cleaner edit, Song Phase, Automix pin, Lyric pill, or empty
+                  timeline lane for viewport-clamped Dark/Light actions (Cut, Copy, Paste Here,
+                  Duplicate Next, Split Here, Auto-Align, Reset Speed, Mute Vocals, and lane-specific
+                  quick inserts including VFX plugin rescan, Lyric shift/sync/save, and all 8
+                  Automix points). Right-clicking a ruler Hot Cue flag still deletes that cue
+                  directly.
+                </p>
                 <table className="manual-table">
                   <thead>
                     <tr>
@@ -544,20 +679,28 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
                     <tr><td><kbd>B</kbd></td><td>Ripple Edit tool (trim, move, duplicate, or delete shifting downstream clips)</td></tr>
                     <tr><td><kbd>Y</kbd></td><td>Slip Sync tool (slide clip waveform in place)</td></tr>
                     <tr><td><kbd>R</kbd></td><td>Rate Stretch tool (stretch clip edge &amp; waveform)</td></tr>
-                    <tr><td><kbd>C</kbd></td><td>Razor Split tool (click clip or phase to slice)</td></tr>
+                    <tr><td><kbd>C</kbd></td><td>Razor Split tool (click clip, lyric line, or phase to slice)</td></tr>
                     <tr><td><kbd>S</kbd></td><td>Split clip(s) at playhead</td></tr>
+                    <tr><td><kbd>Ctrl</kbd> + <kbd>C</kbd></td><td>Copy selected timeline item</td></tr>
+                    <tr><td><kbd>Ctrl</kbd> + <kbd>X</kbd></td><td>Cut selected item (<kbd>Shift</kbd>+<kbd>Ctrl</kbd>+<kbd>X</kbd> Ripple Cuts video clip)</td></tr>
+                    <tr><td><kbd>Ctrl</kbd> + <kbd>V</kbd></td><td>Paste copied/cut item at playhead</td></tr>
+                    <tr><td><kbd>Ctrl</kbd> + <kbd>D</kbd></td><td>Duplicate selected item next (Ripple-aware on video clips)</td></tr>
                     <tr><td><kbd>Shift</kbd> + Drag Clip</td><td>Quick Slip Sync while in Select or Ripple tool</td></tr>
                     <tr><td><kbd>Ctrl</kbd> + Drag Edge</td><td>Quick Rate Stretch while in Select tool</td></tr>
                     <tr><td><kbd>Alt</kbd> + Drag</td><td>Temporarily bypass magnetic beat/edge snap</td></tr>
                     <tr><td><kbd>Ctrl</kbd> + Mouse Wheel / <kbd>+</kbd> / <kbd>-</kbd></td><td>Playhead-anchored Timeline Zoom</td></tr>
                     <tr><td><kbd>Delete</kbd> / <kbd>Backspace</kbd></td><td>Delete selected item (Ripple Deletes when Ripple tool is active)</td></tr>
                     <tr><td><kbd>Shift</kbd> + <kbd>Delete</kbd> / <kbd>Backspace</kbd></td><td>Ripple Delete selected video clip from any tool</td></tr>
+                    <tr><td>Right-Click Item / Empty Lane</td><td>Open timeline context menu (clip actions &amp; quick inserts)</td></tr>
                     <tr><td>Right-Click Ruler Cue Flag</td><td>Delete that VirtualDJ Hot Cue</td></tr>
+                    <tr><td>Double-Click Lyric Pill / Lane / AM Pin</td><td>Edit lyric inline / add lyric or Automix POI / seek to Automix pin</td></tr>
                     <tr><td><kbd>Shift</kbd> + Click / Right-Click Lyric Word</td><td>Drop precision <code>&lt;mutevocal&gt;</code> edit on that word</td></tr>
                     <tr><td>Double-Click Panel Splitter</td><td>Reset panel width or timeline height to default</td></tr>
-                    <tr><td><kbd>Ctrl</kbd> + <kbd>Z</kbd> / <kbd>Y</kbd></td><td>Undo / Redo (up to 80 steps)</td></tr>
-                    <tr><td><kbd>Ctrl</kbd> + <kbd>O</kbd> / <kbd>S</kbd> / <kbd>Shift+S</kbd></td><td>Open / Save / Save As <code>.vdjedit</code></td></tr>
+                    <tr><td><kbd>Ctrl</kbd> + <kbd>Z</kbd> / <kbd>Y</kbd> (or <kbd>Ctrl+Shift+Z</kbd>)</td><td>Undo / Redo (up to 80 steps)</td></tr>
+                    <tr><td><kbd>Ctrl</kbd> + <kbd>N</kbd> / <kbd>O</kbd></td><td>New / Open <code>.vdjedit</code></td></tr>
+                    <tr><td><kbd>Ctrl</kbd> + <kbd>S</kbd> / <kbd>Shift+S</kbd></td><td>Save / Save As <code>.vdjedit</code></td></tr>
                     <tr><td><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>S</kbd></td><td>Save v2 (auto-incremented fresh file for VirtualDJ import)</td></tr>
+                    <tr><td><kbd>F11</kbd></td><td>Toggle Borderless Fullscreen</td></tr>
                     <tr><td><kbd>F1</kbd> / <kbd>Esc</kbd></td><td>Toggle User Manual / Close active modal</td></tr>
                   </tbody>
                 </table>
@@ -576,16 +719,31 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
                     done syncing.
                   </li>
                   <li>
-                    <strong>Updated Song Phases or VFX POIs not showing in VirtualDJ?</strong>{' '}
+                    <strong>Updated Song Phases, Automix POIs, or VFX POIs not showing in VirtualDJ?</strong>{' '}
                     VirtualDJ caches previously scanned <code>.vdjedit</code> files in memory. Use{' '}
                     <strong>Save v2 (Ctrl+Alt+S)</strong> for a fresh filename, or save while
                     VirtualDJ is closed and reopen VirtualDJ to ingest the updated{' '}
                     <code>&lt;dbi&gt;</code> block cleanly.
                   </li>
                   <li>
+                    <strong>Lyric edits saved as a draft while VirtualDJ is open?</strong> Remix Soup
+                    never drops an auto-sidecar <code>.lrc</code> next to your <code>.vdjedit</code>{' '}
+                    (which would trigger Karaoke mode instead of Video). Drafts stay safely in{' '}
+                    <code>%APPDATA%\vdj-video-nle\lyric-drafts\</code>—simply close VirtualDJ and
+                    click <strong>Sync to VDJ</strong> to write them into <code>extra.db</code> with
+                    an automatic backup.
+                  </li>
+                  <li>
                     <strong>No lyrics showing for a track?</strong> Analyze the track&apos;s lyrics
-                    once inside VirtualDJ (which writes to <code>extra.db</code>) or place a
-                    sidecar <code>.lrc</code> file next to the song, then reopen it in Remix Soup.
+                    once inside VirtualDJ (to populate <code>extra.db</code>), or double-click the{' '}
+                    <code>LY</code> lane to start adding synced lines manually.
+                  </li>
+                  <li>
+                    <strong>Newly installed custom VFX plugin not appearing?</strong> Click the{' '}
+                    <strong>↻ Refresh</strong> button next to <strong>+ Add Video FX…</strong> (or
+                    right-click the <code>VFX</code> lane →{' '}
+                    <strong>Rescan VirtualDJ VFX Plugins</strong>) to re-read{' '}
+                    <code>Plugins64\VideoEffect\*.dll</code> and companion <code>.ini</code> files.
                   </li>
                   <li>
                     <strong><code>.vdjcache</code> base source files:</strong> VirtualDJ cache files

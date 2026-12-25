@@ -1,6 +1,8 @@
-﻿node_modules/
+node_modules/
 dist/
-dist-electron/
+release-dist/
+src-tauri/target/
+signing/
 *.obj
 *.log
 .env

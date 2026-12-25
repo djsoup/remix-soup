@@ -93,6 +93,13 @@ import { Timeline } from './components/Timeline';
 import { LibraryModal, XmlModal } from './components/XmlModal';
 import { ManualModal } from './components/ManualModal';
 import { CacheModal } from './components/CacheModal';
+import { UpdatesModal } from './components/UpdatesModal';
+import {
+  IS_TAURI,
+  notifyAppReady,
+  onCheckUpdatesRequested,
+  syncNativeWindowTheme,
+} from './tauriBridge';
 import {
   ProjectLoadingBar,
   type ProjectOpeningState,
@@ -304,6 +311,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
+    syncNativeWindowTheme(theme);
     try {
       localStorage.setItem('remix-soup-theme', theme);
     } catch {
@@ -315,6 +323,17 @@ export const App: React.FC = () => {
   const [showLibraryModal, setShowLibraryModal] = useState(false);
   const [showManualModal, setShowManualModal] = useState(false);
   const [showCacheModal, setShowCacheModal] = useState(false);
+  const [showUpdatesModal, setShowUpdatesModal] = useState(false);
+  const [updatesAutoCheck, setUpdatesAutoCheck] = useState(false);
+
+  useEffect(() => {
+    notifyAppReady();
+    const off = onCheckUpdatesRequested(() => {
+      setUpdatesAutoCheck(true);
+      setShowUpdatesModal(true);
+    });
+    return () => off();
+  }, []);
   const [cacheSummary, setCacheSummary] = useState<VideoCacheSummary | null>(null);
   const [autoCache, setAutoCache] = useState<boolean>(true);
   const [useCachedProxies, setUseCachedProxies] = useState<boolean>(true);
@@ -546,7 +565,7 @@ export const App: React.FC = () => {
     return s;
   }, [videoLayers]);
 
-  // Subscribe to background video cache updates from Electron main process
+  // Subscribe to background video cache updates from the Tauri Rust backend
   useEffect(() => {
     if (!window.vdjApi) return;
     window.vdjApi.getCacheSummary().then((sum) => {
@@ -2812,6 +2831,7 @@ export const App: React.FC = () => {
         setShowXmlModal(false);
         setShowLibraryModal(false);
         setShowCacheModal(false);
+        setShowUpdatesModal(false);
         return;
       }
 
@@ -3143,6 +3163,14 @@ export const App: React.FC = () => {
         onSaveAs={handleSaveAs}
         onInspectXml={() => setShowXmlModal(true)}
         onOpenManual={() => setShowManualModal(true)}
+        onOpenUpdates={
+          IS_TAURI
+            ? () => {
+                setUpdatesAutoCheck(false);
+                setShowUpdatesModal(true);
+              }
+            : undefined
+        }
         onOpenCache={() => setShowCacheModal(true)}
         cacheStatusLabel={cacheStatusLabel}
         cacheStatusKind={cacheStatusKind}
@@ -3534,6 +3562,16 @@ export const App: React.FC = () => {
           onCancelQueue={handleCancelCache}
           onClearCache={handleClearCache}
           onClose={() => setShowCacheModal(false)}
+        />
+      )}
+
+      {showUpdatesModal && (
+        <UpdatesModal
+          autoCheck={updatesAutoCheck}
+          onClose={() => {
+            setUpdatesAutoCheck(false);
+            setShowUpdatesModal(false);
+          }}
         />
       )}
 

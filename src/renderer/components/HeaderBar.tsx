@@ -3,6 +3,7 @@ import {
   BookOpen,
   Code2,
   Disc3,
+  Download,
   FilePlus2,
   FolderOpen,
   Library,
@@ -41,6 +42,7 @@ interface HeaderBarProps {
   onSaveAs: () => void;
   onInspectXml: () => void;
   onOpenManual: () => void;
+  onOpenUpdates?: () => void;
   onOpenCache: () => void;
   cacheStatusLabel: string;
   cacheStatusKind: 'ready' | 'caching' | 'idle' | 'off';
@@ -83,6 +85,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onSaveAs,
   onInspectXml,
   onOpenManual,
+  onOpenUpdates,
   onOpenCache,
   cacheStatusLabel,
   cacheStatusKind,
@@ -242,6 +245,17 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           <Code2 size={14} />
           <span>XML</span>
         </button>
+
+        {onOpenUpdates && (
+          <button
+            className="btn btn-ghost"
+            onClick={onOpenUpdates}
+            title="Check for signed desktop updates"
+          >
+            <Download size={14} />
+            <span>Updates</span>
+          </button>
+        )}
 
         <button
           className="btn btn-ghost"

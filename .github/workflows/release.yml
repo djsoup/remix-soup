@@ -1,0 +1,421 @@
+name: Build & Release Installers
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'src/**'
+      - 'src-tauri/**'
+      - 'public/**'
+      - 'assets/**'
+      - 'index.html'
+      - 'package.json'
+      - 'vite.config.ts'
+      - 'tsconfig.json'
+      - '.github/workflows/release.yml'
+  pull_request:
+    branches: [ main, master ]
+    paths:
+      - 'src/**'
+      - 'src-tauri/**'
+      - 'public/**'
+      - 'assets/**'
+      - 'index.html'
+      - 'package.json'
+      - 'vite.config.ts'
+      - 'tsconfig.json'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish installers to a new incremental GitHub Release'
+        required: false
+        default: true
+        type: boolean
+      prerelease:
+        description: 'Mark GitHub Release as pre-release'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-installers
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Compute incremental version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      release_num: ${{ steps.calc.outputs.release_num }}
+      version: ${{ steps.calc.outputs.version }}
+      tag: ${{ steps.calc.outputs.tag }}
+      win_filename: ${{ steps.calc.outputs.win_filename }}
+      macos_dmg_filename: ${{ steps.calc.outputs.macos_dmg_filename }}
+      macos_updater_filename: ${{ steps.calc.outputs.macos_updater_filename }}
+      linux_appimage_filename: ${{ steps.calc.outputs.linux_appimage_filename }}
+      linux_deb_filename: ${{ steps.calc.outputs.linux_deb_filename }}
+      sha_filename: ${{ steps.calc.outputs.sha_filename }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - id: calc
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          MAX_N=0
+          GIT_TAGS="$(git tag --list 'v1.0.*' || true)"
+          REL_TAGS="$(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate --jq '.[].tag_name' 2>/dev/null || true)"
+          while IFS= read -r t; do
+            if [[ "$t" =~ ^v1\.0\.([0-9]+)$ ]]; then
+              num="${BASH_REMATCH[1]}"
+              if (( num > MAX_N )); then MAX_N="$num"; fi
+            fi
+          done <<< "$(printf '%s\n%s\n' "$GIT_TAGS" "$REL_TAGS")"
+          NEXT_N=$((MAX_N + 1))
+          VERSION="1.0.${NEXT_N}"
+          TAG="v${VERSION}"
+          {
+            echo "release_num=${NEXT_N}"
+            echo "version=${VERSION}"
+            echo "tag=${TAG}"
+            echo "win_filename=Remix-Soup-Setup-${TAG}.exe"
+            echo "macos_dmg_filename=Remix-Soup-macOS-Universal-${TAG}.dmg"
+            echo "macos_updater_filename=Remix-Soup-macOS-Universal-${TAG}.app.tar.gz"
+            echo "linux_appimage_filename=Remix-Soup-Linux-x64-${TAG}.AppImage"
+            echo "linux_deb_filename=Remix-Soup-Linux-x64-${TAG}.deb"
+            echo "sha_filename=SHA256SUMS-${TAG}.txt"
+          } >> "$GITHUB_OUTPUT"
+
+  frontend-checks:
+    name: Typecheck, Vitest & Vite Build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm test
+      - name: Production Vite build
+        run: npm run build
+
+  build-windows:
+    name: Build Windows Installer (Tauri NSIS)
+    runs-on: windows-latest
+    needs: version
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - name: Install dependencies & Tauri CLI
+        run: npm install --no-audit --no-fund
+      - name: Stamp release version
+        shell: bash
+        env:
+          VER: ${{ needs.version.outputs.version }}
+        run: |
+          node -e "
+            const fs = require('fs');
+            const ver = process.env.VER;
+            for (const p of ['package.json', 'src-tauri/tauri.conf.json']) {
+              const j = JSON.parse(fs.readFileSync(p, 'utf8'));
+              j.version = ver;
+              fs.writeFileSync(p, JSON.stringify(j, null, 2) + '\n');
+            }
+            const cp = 'src-tauri/Cargo.toml';
+            fs.writeFileSync(cp, fs.readFileSync(cp, 'utf8').replace(/^version\s*=\s*\"[^\"]+\"/m, 'version = \"' + ver + '\"'));
+          "
+      - name: Build Windows NSIS installer
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $conf = Get-Content "src-tauri\tauri.conf.json" -Raw | ConvertFrom-Json
+          $pubkey = if ($conf.plugins.updater.pubkey) { $conf.plugins.updater.pubkey.Trim() } else { "" }
+          $hasKey = -not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)
+          if ($hasKey -and $pubkey) {
+            $tmpCfg = Join-Path $env:RUNNER_TEMP "tauri-updater.json"
+            '{"bundle":{"createUpdaterArtifacts":true}}' | Set-Content -Path $tmpCfg -Encoding UTF8
+            npx tauri build --bundles nsis --config $tmpCfg
+          } else {
+            npx tauri build --bundles nsis
+          }
+      - name: Stage versioned Windows artifact
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path "release-dist" | Out-Null
+          $exe = Get-ChildItem "src-tauri\target\release\bundle\nsis" -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $exe) { throw "No NSIS setup exe found" }
+          $dest = "release-dist\${{ needs.version.outputs.win_filename }}"
+          Copy-Item $exe.FullName $dest -Force
+          if (Test-Path "$($exe.FullName).sig") { Copy-Item "$($exe.FullName).sig" "$dest.sig" -Force }
+      - name: Silent install, verify, and uninstall smoke test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = (Resolve-Path "release-dist\${{ needs.version.outputs.win_filename }}").Path
+          $installDir = Join-Path $env:RUNNER_TEMP "tauri-smoke"
+          $expectedVersion = "${{ needs.version.outputs.version }}"
+          if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
+          $instProc = Start-Process -FilePath $installer -ArgumentList "/S", "/D=$installDir" -Wait -PassThru
+          if ($instProc.ExitCode -ne 0) { throw "Installer exited with $($instProc.ExitCode)" }
+          $appExe = Get-ChildItem $installDir -Filter "*.exe" | Where-Object { $_.Name -notlike "uninstall*" } | Select-Object -First 1
+          if (-not $appExe) { throw "Installed exe not found in $installDir" }
+          if (-not $appExe.VersionInfo.ProductVersion.StartsWith($expectedVersion)) {
+            throw "ProductVersion '$($appExe.VersionInfo.ProductVersion)' != '$expectedVersion'"
+          }
+          $uninst = Get-ChildItem $installDir -Filter "uninstall*.exe" | Select-Object -First 1
+          if (-not $uninst) { throw "Uninstaller not found" }
+          $unProc = Start-Process -FilePath $uninst.FullName -ArgumentList "/S" -Wait -PassThru
+          if ($unProc.ExitCode -ne 0) { throw "Uninstaller exited with $($unProc.ExitCode)" }
+          for ($i = 0; $i -lt 20 -and (Test-Path $appExe.FullName); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path $appExe.FullName) { throw "Executable remained after uninstall" }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Remix-Soup-Windows-Installer
+          path: release-dist/*
+          retention-days: 30
+
+  build-macos:
+    name: Build macOS Universal DMG (Tauri)
+    runs-on: macos-latest
+    needs: version
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - name: Install dependencies & Tauri CLI
+        run: npm install --no-audit --no-fund
+      - name: Stamp release version
+        env:
+          VER: ${{ needs.version.outputs.version }}
+        run: |
+          node -e "
+            const fs = require('fs');
+            const ver = process.env.VER;
+            for (const p of ['package.json', 'src-tauri/tauri.conf.json']) {
+              const j = JSON.parse(fs.readFileSync(p, 'utf8'));
+              j.version = ver;
+              fs.writeFileSync(p, JSON.stringify(j, null, 2) + '\n');
+            }
+            const cp = 'src-tauri/Cargo.toml';
+            fs.writeFileSync(cp, fs.readFileSync(cp, 'utf8').replace(/^version\s*=\s*\"[^\"]+\"/m, 'version = \"' + ver + '\"'));
+          "
+      - name: Build macOS Universal app and DMG
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          PUBKEY="$(node -e "const c=require('./src-tauri/tauri.conf.json'); console.log(((c.plugins||{}).updater||{}).pubkey||'');" | tr -d '[:space:]')"
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] && [ -n "${PUBKEY}" ]; then
+            npx tauri build --target universal-apple-darwin --bundles dmg,app --config '{"bundle":{"createUpdaterArtifacts":true}}'
+          else
+            npx tauri build --target universal-apple-darwin --bundles dmg,app
+          fi
+      - name: Verify Universal binary and stage artifacts
+        env:
+          DMG_NAME: ${{ needs.version.outputs.macos_dmg_filename }}
+          UPDATER_NAME: ${{ needs.version.outputs.macos_updater_filename }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-dist
+          BUNDLE_DIR="src-tauri/target/universal-apple-darwin/release/bundle"
+          APP_BIN="$(find "${BUNDLE_DIR}/macos" -path '*.app/Contents/MacOS/*' -type f | head -n 1)"
+          LIPO_OUT="$(lipo -info "${APP_BIN}")"
+          echo "${LIPO_OUT}"
+          echo "${LIPO_OUT}" | grep -q "x86_64"
+          echo "${LIPO_OUT}" | grep -q "arm64"
+          DMG_FILE="$(find "${BUNDLE_DIR}/dmg" -name '*.dmg' -type f | head -n 1)"
+          cp "${DMG_FILE}" "release-dist/${DMG_NAME}"
+          TAR_FILE="$(find "${BUNDLE_DIR}/macos" -name '*.app.tar.gz' -type f | head -n 1 || true)"
+          if [ -n "${TAR_FILE}" ]; then
+            cp "${TAR_FILE}" "release-dist/${UPDATER_NAME}"
+            [ -f "${TAR_FILE}.sig" ] && cp "${TAR_FILE}.sig" "release-dist/${UPDATER_NAME}.sig"
+          fi
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Remix-Soup-macOS-Installer
+          path: release-dist/*
+          retention-days: 30
+
+  build-linux:
+    name: Build Linux AppImage & deb (Tauri)
+    runs-on: ubuntu-22.04
+    needs: version
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Linux Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev build-essential curl wget file libxdo-dev
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - name: Install dependencies & Tauri CLI
+        run: npm install --no-audit --no-fund
+      - name: Stamp release version
+        env:
+          VER: ${{ needs.version.outputs.version }}
+        run: |
+          node -e "
+            const fs = require('fs');
+            const ver = process.env.VER;
+            for (const p of ['package.json', 'src-tauri/tauri.conf.json']) {
+              const j = JSON.parse(fs.readFileSync(p, 'utf8'));
+              j.version = ver;
+              fs.writeFileSync(p, JSON.stringify(j, null, 2) + '\n');
+            }
+            const cp = 'src-tauri/Cargo.toml';
+            fs.writeFileSync(cp, fs.readFileSync(cp, 'utf8').replace(/^version\s*=\s*\"[^\"]+\"/m, 'version = \"' + ver + '\"'));
+          "
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Build Linux AppImage and deb
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          PUBKEY="$(node -e "const c=require('./src-tauri/tauri.conf.json'); console.log(((c.plugins||{}).updater||{}).pubkey||'');" | tr -d '[:space:]')"
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] && [ -n "${PUBKEY}" ]; then
+            npx tauri build --bundles appimage,deb --config '{"bundle":{"createUpdaterArtifacts":true}}'
+          else
+            npx tauri build --bundles appimage,deb
+          fi
+      - name: Verify and stage Linux artifacts
+        env:
+          APPIMAGE_NAME: ${{ needs.version.outputs.linux_appimage_filename }}
+          DEB_NAME: ${{ needs.version.outputs.linux_deb_filename }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-dist
+          BUNDLE_DIR="src-tauri/target/release/bundle"
+          APPIMG="$(find "${BUNDLE_DIR}/appimage" -name '*.AppImage' -type f | head -n 1)"
+          cp "${APPIMG}" "release-dist/${APPIMAGE_NAME}"
+          chmod +x "release-dist/${APPIMAGE_NAME}"
+          [ -f "${APPIMG}.sig" ] && cp "${APPIMG}.sig" "release-dist/${APPIMAGE_NAME}.sig"
+          DEB="$(find "${BUNDLE_DIR}/deb" -name '*.deb' -type f | head -n 1)"
+          dpkg-deb -I "${DEB}"
+          cp "${DEB}" "release-dist/${DEB_NAME}"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Remix-Soup-Linux-Installers
+          path: release-dist/*
+          retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [version, frontend-checks, build-windows, build-macos, build-linux]
+    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release != false) }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Verify artifacts, generate checksums, and build latest.json (if signed)
+        env:
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+          WIN_FILE: ${{ needs.version.outputs.win_filename }}
+          MAC_DMG: ${{ needs.version.outputs.macos_dmg_filename }}
+          MAC_UPDATER: ${{ needs.version.outputs.macos_updater_filename }}
+          LINUX_APPIMAGE: ${{ needs.version.outputs.linux_appimage_filename }}
+          LINUX_DEB: ${{ needs.version.outputs.linux_deb_filename }}
+          SHA_FILE: ${{ needs.version.outputs.sha_filename }}
+        run: |
+          set -euo pipefail
+          for f in "$WIN_FILE" "$MAC_DMG" "$LINUX_APPIMAGE" "$LINUX_DEB"; do
+            test -f "release-assets/${f}"
+          done
+          (cd release-assets && sha256sum "$WIN_FILE" "$MAC_DMG" "$LINUX_APPIMAGE" "$LINUX_DEB" > "$SHA_FILE")
+          node -e "
+            const fs = require('fs'), path = require('path');
+            const dir = 'release-assets';
+            const base = 'https://github.com/' + process.env.REPO + '/releases/download/' + process.env.TAG + '/';
+            const readSig = f => { const p = path.join(dir, f + '.sig'); return fs.existsSync(p) ? fs.readFileSync(p, 'utf8').trim() : null; };
+            const platforms = {};
+            const winSig = readSig(process.env.WIN_FILE);
+            if (winSig) {
+              platforms['windows-x86_64'] = { signature: winSig, url: base + process.env.WIN_FILE };
+              platforms['windows-x86_64-nsis'] = { signature: winSig, url: base + process.env.WIN_FILE };
+            }
+            const macSig = readSig(process.env.MAC_UPDATER);
+            if (macSig) {
+              platforms['darwin-aarch64'] = { signature: macSig, url: base + process.env.MAC_UPDATER };
+              platforms['darwin-x86_64'] = { signature: macSig, url: base + process.env.MAC_UPDATER };
+              platforms['darwin-universal'] = { signature: macSig, url: base + process.env.MAC_UPDATER };
+            }
+            const linSig = readSig(process.env.LINUX_APPIMAGE);
+            if (linSig) {
+              platforms['linux-x86_64'] = { signature: linSig, url: base + process.env.LINUX_APPIMAGE };
+              platforms['linux-x86_64-appimage'] = { signature: linSig, url: base + process.env.LINUX_APPIMAGE };
+            }
+            if (Object.keys(platforms).length > 0) {
+              fs.writeFileSync(path.join(dir, 'latest.json'), JSON.stringify({
+                version: process.env.VERSION,
+                notes: 'Remix Soup ' + process.env.TAG,
+                pub_date: new Date().toISOString(),
+                platforms
+              }, null, 2) + '\n');
+            }
+          "
+      - name: Create incremental GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          RELEASE_NUM: ${{ needs.version.outputs.release_num }}
+          WIN_FILE: ${{ needs.version.outputs.win_filename }}
+          MAC_DMG: ${{ needs.version.outputs.macos_dmg_filename }}
+          LINUX_APPIMAGE: ${{ needs.version.outputs.linux_appimage_filename }}
+          LINUX_DEB: ${{ needs.version.outputs.linux_deb_filename }}
+          SHA_FILE: ${{ needs.version.outputs.sha_filename }}
+          IS_PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease == true }}
+        run: |
+          set -euo pipefail
+          mapfile -t ASSET_FILES < <(find release-assets -maxdepth 1 -type f | sort)
+          NOTES="$(printf '### Downloads — `%s` (Build #%s)\n\n| Platform | Asset |\n| :--- | :--- |\n| Windows (x64) | `%s` |\n| macOS (Universal) | `%s` |\n| Linux (AppImage) | `%s` |\n| Linux (Debian/Ubuntu) | `%s` |\n| Checksums | `%s` |\n' "$TAG" "$RELEASE_NUM" "$WIN_FILE" "$MAC_DMG" "$LINUX_APPIMAGE" "$LINUX_DEB" "$SHA_FILE")"
+          ARGS=(release create "$TAG" "${ASSET_FILES[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Remix Soup $TAG" --notes "$NOTES" --generate-notes)
+          [ "$IS_PRERELEASE" = "true" ] && ARGS+=(--prerelease)
+          gh "${ARGS[@]}"
