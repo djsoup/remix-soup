@@ -13,6 +13,7 @@ const CHUNK_SIZE: usize = 64 * 1024;
 #[derive(Clone)]
 pub struct MediaServerInfo {
     pub base_url: String,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub token: String,
 }
 
