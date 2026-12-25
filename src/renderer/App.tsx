@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AudioEditClip,
   AudioEditKind,
@@ -90,10 +90,6 @@ import { MediaBin } from './components/MediaBin';
 import { ProgramMonitor } from './components/ProgramMonitor';
 import { InspectorPanel } from './components/InspectorPanel';
 import { Timeline } from './components/Timeline';
-import { LibraryModal, XmlModal } from './components/XmlModal';
-import { ManualModal } from './components/ManualModal';
-import { CacheModal } from './components/CacheModal';
-import { UpdatesModal } from './components/UpdatesModal';
 import {
   IS_TAURI,
   notifyAppReady,
@@ -104,6 +100,22 @@ import {
   ProjectLoadingBar,
   type ProjectOpeningState,
 } from './components/ProjectLoadingBar';
+
+const XmlModal = lazy(() =>
+  import('./components/XmlModal').then((m) => ({ default: m.XmlModal }))
+);
+const LibraryModal = lazy(() =>
+  import('./components/XmlModal').then((m) => ({ default: m.LibraryModal }))
+);
+const ManualModal = lazy(() =>
+  import('./components/ManualModal').then((m) => ({ default: m.ManualModal }))
+);
+const CacheModal = lazy(() =>
+  import('./components/CacheModal').then((m) => ({ default: m.CacheModal }))
+);
+const UpdatesModal = lazy(() =>
+  import('./components/UpdatesModal').then((m) => ({ default: m.UpdatesModal }))
+);
 
 const VIDEO_EXTS = ['.mp4', '.mov', '.m4v', '.webm', '.mkv', '.avi'];
 const MAX_HISTORY = 80;
@@ -3529,51 +3541,53 @@ export const App: React.FC = () => {
         }}
       />
 
-      {showXmlModal && (
-        <XmlModal xml={generatedXml} onClose={() => setShowXmlModal(false)} />
-      )}
+      <Suspense fallback={null}>
+        {showXmlModal && (
+          <XmlModal xml={generatedXml} onClose={() => setShowXmlModal(false)} />
+        )}
 
-      {showLibraryModal && (
-        <LibraryModal
-          entries={libraryEntries}
-          loading={libraryLoading}
-          onRefresh={handleRefreshLibrary}
-          onSelect={handleOpenLibraryPath}
-          onRename={handleRenameLibraryPath}
-          onDelete={handleDeleteLibraryPath}
-          onClose={() => setShowLibraryModal(false)}
-        />
-      )}
+        {showLibraryModal && (
+          <LibraryModal
+            entries={libraryEntries}
+            loading={libraryLoading}
+            onRefresh={handleRefreshLibrary}
+            onSelect={handleOpenLibraryPath}
+            onRename={handleRenameLibraryPath}
+            onDelete={handleDeleteLibraryPath}
+            onClose={() => setShowLibraryModal(false)}
+          />
+        )}
 
-      {showManualModal && (
-        <ManualModal onClose={() => setShowManualModal(false)} />
-      )}
+        {showManualModal && (
+          <ManualModal onClose={() => setShowManualModal(false)} />
+        )}
 
-      {showCacheModal && (
-        <CacheModal
-          summary={cacheSummary}
-          projectVideoSources={projectVideoSources}
-          autoCache={autoCache}
-          useCachedProxies={useCachedProxies}
-          onToggleAutoCache={() => setAutoCache((v) => !v)}
-          onToggleUseCachedProxies={() => setUseCachedProxies((v) => !v)}
-          onChangeQuality={handleChangeCacheQuality}
-          onCacheAll={handleCacheAll}
-          onCancelQueue={handleCancelCache}
-          onClearCache={handleClearCache}
-          onClose={() => setShowCacheModal(false)}
-        />
-      )}
+        {showCacheModal && (
+          <CacheModal
+            summary={cacheSummary}
+            projectVideoSources={projectVideoSources}
+            autoCache={autoCache}
+            useCachedProxies={useCachedProxies}
+            onToggleAutoCache={() => setAutoCache((v) => !v)}
+            onToggleUseCachedProxies={() => setUseCachedProxies((v) => !v)}
+            onChangeQuality={handleChangeCacheQuality}
+            onCacheAll={handleCacheAll}
+            onCancelQueue={handleCancelCache}
+            onClearCache={handleClearCache}
+            onClose={() => setShowCacheModal(false)}
+          />
+        )}
 
-      {showUpdatesModal && (
-        <UpdatesModal
-          autoCheck={updatesAutoCheck}
-          onClose={() => {
-            setUpdatesAutoCheck(false);
-            setShowUpdatesModal(false);
-          }}
-        />
-      )}
+        {showUpdatesModal && (
+          <UpdatesModal
+            autoCheck={updatesAutoCheck}
+            onClose={() => {
+              setUpdatesAutoCheck(false);
+              setShowUpdatesModal(false);
+            }}
+          />
+        )}
+      </Suspense>
 
       {toast && <div className="toast">{toast}</div>}
     </div>
