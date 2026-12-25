@@ -414,7 +414,7 @@ jobs:
           IS_PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease == true }}
         run: |
           set -euo pipefail
-          mapfile -t ASSET_FILES < <(find release-assets -maxdepth 1 -type f | sort)
+          mapfile -t ASSET_FILES < <(find release-assets -maxdepth 1 -type f ! -name '*.sig' | sort)
           NOTES="$(printf '### Downloads — `%s` (Build #%s)\n\n| Platform | Asset |\n| :--- | :--- |\n| Windows (x64) | `%s` |\n| macOS (Universal) | `%s` |\n| Linux (AppImage) | `%s` |\n| Linux (Debian/Ubuntu) | `%s` |\n| Checksums | `%s` |\n' "$TAG" "$RELEASE_NUM" "$WIN_FILE" "$MAC_DMG" "$LINUX_APPIMAGE" "$LINUX_DEB" "$SHA_FILE")"
           ARGS=(release create "$TAG" "${ASSET_FILES[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Remix Soup $TAG" --notes "$NOTES" --generate-notes)
           [ "$IS_PRERELEASE" = "true" ] && ARGS+=(--prerelease)
