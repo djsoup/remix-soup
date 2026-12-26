@@ -1072,7 +1072,8 @@ async fn ai_lyrics_download_engine(
     ai_mgr: tauri::State<'_, AiLyricsManager>,
     variant: String,
 ) -> Result<AiLyricsStatus, String> {
-    ai_mgr.download_engine(&app, &variant).await
+    let mgr = ai_mgr.inner().clone();
+    mgr.download_engine(&app, &variant).await
 }
 
 #[tauri::command]
@@ -1081,7 +1082,8 @@ async fn ai_lyrics_download_model(
     ai_mgr: tauri::State<'_, AiLyricsManager>,
     model_id: String,
 ) -> Result<AiLyricsStatus, String> {
-    ai_mgr.download_model(&app, &model_id).await
+    let mgr = ai_mgr.inner().clone();
+    mgr.download_model(&app, &model_id).await
 }
 
 #[tauri::command]
@@ -1090,7 +1092,8 @@ async fn ai_lyrics_transcribe_track(
     ai_mgr: tauri::State<'_, AiLyricsManager>,
     args: TranscribeTrackArgs,
 ) -> Result<AiTranscribeResult, String> {
-    ai_mgr.transcribe_track(&app, args).await
+    let mgr = ai_mgr.inner().clone();
+    mgr.transcribe_track(&app, args).await
 }
 
 #[tauri::command]
@@ -1104,7 +1107,8 @@ async fn batch_populate_lyrics(
     ai_mgr: tauri::State<'_, AiLyricsManager>,
     args: BatchPopulateLyricsArgs,
 ) -> Result<BatchPopulateLyricsResult, String> {
-    ai_mgr.batch_populate_lyrics(&app, args).await
+    let mgr = ai_mgr.inner().clone();
+    mgr.batch_populate_lyrics(&app, args).await
 }
 
 #[tauri::command]

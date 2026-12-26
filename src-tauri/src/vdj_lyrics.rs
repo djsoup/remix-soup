@@ -301,7 +301,7 @@ pub fn build_lyrics_status_index() -> LyricsStatusIndex {
         let Ok(mut stmt) = conn.prepare("SELECT lid, substr(xml, 1, 16) FROM lyrics") else {
             continue;
         };
-        let Ok(rows) = stmt.query_map([], |row| {
+        let Ok(rows) = stmt.query_map(params![], |row| {
             let lid: Vec<u8> = row.get(0)?;
             let head: Option<String> = row.get(1)?;
             Ok((lid, head))

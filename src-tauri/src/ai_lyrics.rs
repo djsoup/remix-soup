@@ -422,7 +422,7 @@ impl AiLyricsManager {
         self.cancel_flag.store(false, Ordering::SeqCst);
 
         let models_dir = whisper_root_dir().join("models");
-        let res = async {
+        let res: Result<(), String> = async {
             fs::create_dir_all(&models_dir).map_err(|e| e.to_string())?;
             let final_path = models_dir.join(spec.file_name);
             let part_path = models_dir.join(format!("{}.part", spec.file_name));

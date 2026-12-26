@@ -310,9 +310,9 @@ pub async fn search_online_lyrics(
 pub async fn fetch_best_online_match(
     args: SearchOnlineLyricsArgs,
 ) -> Result<Option<OnlineLyricsCandidate>, String> {
-    let mut candidates = search_online_lyrics(args).await?;
+    let candidates = search_online_lyrics(args).await?;
     Ok(candidates
-        .drain(..)
+        .into_iter()
         .find(|c| !c.instrumental && (c.has_synced || c.has_plain)))
 }
 
