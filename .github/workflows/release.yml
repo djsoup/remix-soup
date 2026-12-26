@@ -37,6 +37,16 @@ on:
         required: false
         default: false
         type: boolean
+      build_macos:
+        description: 'Also build macOS Universal DMG (uses 10x Actions minutes)'
+        required: false
+        default: false
+        type: boolean
+      build_linux:
+        description: 'Also build Linux AppImage & deb'
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: release-installers
@@ -201,6 +211,7 @@ jobs:
     name: Build macOS Universal DMG (Tauri)
     runs-on: macos-latest
     needs: version
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_macos == true }}
     permissions:
       contents: read
     steps:
@@ -273,6 +284,7 @@ jobs:
     name: Build Linux AppImage & deb (Tauri)
     runs-on: ubuntu-22.04
     needs: version
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_linux == true }}
     permissions:
       contents: read
     steps:
@@ -345,7 +357,17 @@ jobs:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
     needs: [version, frontend-checks, build-windows, build-macos, build-linux]
-    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release != false) }}
+    if: >-
+      ${{
+        always() &&
+        !cancelled() &&
+        (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release != false)) &&
+        needs.version.result == 'success' &&
+        needs.frontend-checks.result == 'success' &&
+        needs.build-windows.result == 'success' &&
+        (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') &&
+        (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped')
+      }}
     permissions:
       contents: write
     steps:
@@ -364,12 +386,29 @@ jobs:
           LINUX_APPIMAGE: ${{ needs.version.outputs.linux_appimage_filename }}
           LINUX_DEB: ${{ needs.version.outputs.linux_deb_filename }}
           SHA_FILE: ${{ needs.version.outputs.sha_filename }}
+          BUILD_MACOS: ${{ github.event_name == 'workflow_dispatch' && inputs.build_macos == true }}
+          BUILD_LINUX: ${{ github.event_name == 'workflow_dispatch' && inputs.build_linux == true }}
         run: |
           set -euo pipefail
-          for f in "$WIN_FILE" "$MAC_DMG" "$LINUX_APPIMAGE" "$LINUX_DEB"; do
-            test -f "release-assets/${f}"
-          done
-          (cd release-assets && sha256sum "$WIN_FILE" "$MAC_DMG" "$LINUX_APPIMAGE" "$LINUX_DEB" > "$SHA_FILE")
+          test -f "release-assets/${WIN_FILE}"
+          SHA_TARGETS=("$WIN_FILE")
+          if [ "$BUILD_MACOS" = "true" ]; then
+            test -f "release-assets/${MAC_DMG}"
+          fi
+          if [ -f "release-assets/${MAC_DMG}" ]; then
+            SHA_TARGETS+=("$MAC_DMG")
+          fi
+          if [ "$BUILD_LINUX" = "true" ]; then
+            test -f "release-assets/${LINUX_APPIMAGE}"
+            test -f "release-assets/${LINUX_DEB}"
+          fi
+          if [ -f "release-assets/${LINUX_APPIMAGE}" ]; then
+            SHA_TARGETS+=("$LINUX_APPIMAGE")
+          fi
+          if [ -f "release-assets/${LINUX_DEB}" ]; then
+            SHA_TARGETS+=("$LINUX_DEB")
+          fi
+          (cd release-assets && sha256sum "${SHA_TARGETS[@]}" > "$SHA_FILE")
           node -e "
             const fs = require('fs'), path = require('path');
             const dir = 'release-assets';
@@ -415,7 +454,23 @@ jobs:
         run: |
           set -euo pipefail
           mapfile -t ASSET_FILES < <(find release-assets -maxdepth 1 -type f ! -name '*.sig' | sort)
-          NOTES="$(printf '### Downloads — `%s` (Build #%s)\n\n| Platform | Asset |\n| :--- | :--- |\n| Windows (x64) | `%s` |\n| macOS (Universal) | `%s` |\n| Linux (AppImage) | `%s` |\n| Linux (Debian/Ubuntu) | `%s` |\n| Checksums | `%s` |\n' "$TAG" "$RELEASE_NUM" "$WIN_FILE" "$MAC_DMG" "$LINUX_APPIMAGE" "$LINUX_DEB" "$SHA_FILE")"
-          ARGS=(release create "$TAG" "${ASSET_FILES[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Remix Soup $TAG" --notes "$NOTES" --generate-notes)
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          {
+            printf '### Downloads — `%s` (Build #%s)\n\n' "$TAG" "$RELEASE_NUM"
+            printf '| Platform | Asset |\n'
+            printf '| :--- | :--- |\n'
+            printf '| Windows (x64) | `%s` |\n' "$WIN_FILE"
+            if [ -f "release-assets/${MAC_DMG}" ]; then
+              printf '| macOS (Universal) | `%s` |\n' "$MAC_DMG"
+            fi
+            if [ -f "release-assets/${LINUX_APPIMAGE}" ]; then
+              printf '| Linux (AppImage) | `%s` |\n' "$LINUX_APPIMAGE"
+            fi
+            if [ -f "release-assets/${LINUX_DEB}" ]; then
+              printf '| Linux (Debian/Ubuntu) | `%s` |\n' "$LINUX_DEB"
+            fi
+            printf '| Checksums | `%s` |\n' "$SHA_FILE"
+          } > "$NOTES_FILE"
+          ARGS=(release create "$TAG" "${ASSET_FILES[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Remix Soup $TAG" --notes-file "$NOTES_FILE" --generate-notes)
           [ "$IS_PRERELEASE" = "true" ] && ARGS+=(--prerelease)
           gh "${ARGS[@]}"
