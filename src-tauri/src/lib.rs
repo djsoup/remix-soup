@@ -70,6 +70,7 @@ struct AppShellState {
     splash_started_at: Instant,
     main_revealed: AtomicBool,
     last_fullscreen: AtomicBool,
+    allow_close: AtomicBool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -182,6 +183,15 @@ fn show_main_window(app: &tauri::AppHandle) {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
+    }
+}
+
+fn perform_exit_cleanup(app: &tauri::AppHandle) {
+    app.state::<VideoCacheManager>().cancel_queue();
+    app.state::<AiLyricsManager>().cancel_batch();
+    let _ = app.save_window_state(StateFlags::all());
+    if let Some(splash) = app.get_webview_window("splash") {
+        let _ = splash.close();
     }
 }
 
@@ -708,6 +718,10 @@ async fn install_update(
         .map_err(|e| format!("Failed to install update: {e}"))?;
 
     cache_mgr.cancel_queue();
+    app.state::<AiLyricsManager>().cancel_batch();
+    app.state::<AppShellState>()
+        .allow_close
+        .store(true, Ordering::SeqCst);
     let _ = app.save_window_state(StateFlags::all());
     app.restart();
 }
@@ -745,6 +759,15 @@ fn window_close(app: tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.close();
     }
+}
+
+#[tauri::command]
+fn window_confirm_close(app: tauri::AppHandle) {
+    app.state::<AppShellState>()
+        .allow_close
+        .store(true, Ordering::SeqCst);
+    perform_exit_cleanup(&app);
+    app.exit(0);
 }
 
 // ============================================================================
@@ -1372,6 +1395,7 @@ pub fn run() {
             splash_started_at: Instant::now(),
             main_revealed: AtomicBool::new(false),
             last_fullscreen: AtomicBool::new(false),
+            allow_close: AtomicBool::new(false),
         })
         .manage(cache_mgr.clone())
         .manage(stems_mgr.clone())
@@ -1473,9 +1497,21 @@ pub fn run() {
                         let _ = app.emit("app://check-updates", ());
                     }
                     "quit" => {
-                        app.state::<VideoCacheManager>().cancel_queue();
-                        app.state::<AiLyricsManager>().cancel_batch();
-                        let _ = app.save_window_state(StateFlags::all());
+                        let main_revealed = app
+                            .state::<AppShellState>()
+                            .main_revealed
+                            .load(Ordering::SeqCst);
+                        if main_revealed {
+                            if let Some(win) = app.get_webview_window("main") {
+                                show_main_window(app);
+                                let _ = win.emit("app://close-requested", ());
+                                return;
+                            }
+                        }
+                        app.state::<AppShellState>()
+                            .allow_close
+                            .store(true, Ordering::SeqCst);
+                        perform_exit_cleanup(app);
                         app.exit(0);
                     }
                     _ => {}
@@ -1512,13 +1548,17 @@ pub fn run() {
                         }
                     }
                 }
-                WindowEvent::CloseRequested { .. } => {
-                    // Quit-on-close: clean up background FFmpeg proxy worker and persist geometry
-                    window.app_handle().state::<VideoCacheManager>().cancel_queue();
-                    window.app_handle().state::<AiLyricsManager>().cancel_batch();
-                    let _ = window.app_handle().save_window_state(StateFlags::all());
-                    if let Some(splash) = window.app_handle().get_webview_window("splash") {
-                        let _ = splash.close();
+                WindowEvent::CloseRequested { api, .. } => {
+                    let app_handle = window.app_handle();
+                    let shell = app_handle.state::<AppShellState>();
+                    if shell.allow_close.load(Ordering::SeqCst)
+                        || !shell.main_revealed.load(Ordering::SeqCst)
+                    {
+                        // Quit-on-close: clean up background workers and persist geometry
+                        perform_exit_cleanup(app_handle);
+                    } else {
+                        api.prevent_close();
+                        let _ = window.emit("app://close-requested", ());
                     }
                 }
                 _ => {}
@@ -1535,6 +1575,7 @@ pub fn run() {
             window_toggle_fullscreen,
             window_minimize,
             window_close,
+            window_confirm_close,
             open_vdj_edit_dialog,
             read_text_file,
             pick_save_vdj_edit_path,
