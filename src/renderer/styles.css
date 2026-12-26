@@ -888,7 +888,8 @@ body,
   font-weight: 600;
 }
 
-.insp-field input {
+.insp-field input,
+.insp-field select {
   background: var(--bg-root);
   border: 1px solid var(--border-strong);
   border-radius: 5px;
@@ -900,11 +901,18 @@ body,
   width: 100%;
 }
 
-.insp-field input:focus {
+.insp-field select option {
+  background: var(--bg-panel);
+  color: var(--text-primary);
+}
+
+.insp-field input:focus,
+.insp-field select:focus {
   border-color: var(--cyan);
 }
 
-.insp-field input:disabled {
+.insp-field input:disabled,
+.insp-field select:disabled {
   opacity: 0.45;
 }
 
@@ -2106,6 +2114,7 @@ body,
 .project-load-bar-fill {
   height: 100%;
   border-radius: 999px;
+  background: linear-gradient(90deg, #ea580c, #f97316, #38bdf8);
   transition: width 0.22s ease;
 }
 
