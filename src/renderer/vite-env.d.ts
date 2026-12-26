@@ -1,7 +1,18 @@
 /// <reference types="vite/client" />
 import type {
+  AiDownloadProgressEvent,
+  AiLyricsStatus,
+  AiTranscribeProgressEvent,
+  AiTranscribeResult,
+  BatchLyricsProgressEvent,
+  BatchPopulateLyricsArgs,
+  BatchPopulateLyricsResult,
+  BatchSyncDraftsResult,
   CacheQuality,
   InstalledVdjVideoFxPlugin,
+  OnlineLyricsCandidate,
+  SearchVdjSongsArgs,
+  SearchVdjSongsResult,
   StemBundleEntry,
   VdjLibraryEditEntry,
   VdjTrackMeta,
@@ -55,6 +66,7 @@ export interface VdjDesktopApi {
     filePath: string
   ) => Promise<{ exists: boolean; size: number; name: string }>;
   listVdjLibraryEdits: (forceRefresh?: boolean) => Promise<VdjLibraryEditEntry[]>;
+  searchVdjSongs: (args: SearchVdjSongsArgs) => Promise<SearchVdjSongsResult>;
   deleteVdjEditFile: (
     filePath: string
   ) => Promise<{ deleted: boolean; existed: boolean; trashed: boolean; filePath: string }>;
@@ -85,9 +97,10 @@ export interface VdjDesktopApi {
     audioSig?: string;
     existingDbPath?: string;
     vdjWordsText: string;
+    draftOnly?: boolean;
   }) => Promise<{
     ok: boolean;
-    reason?: 'vdj-running' | 'no-audiosig' | 'no-db' | 'db-busy' | 'empty' | 'error';
+    reason?: 'vdj-running' | 'no-audiosig' | 'no-db' | 'db-busy' | 'empty' | 'error' | 'draft-saved';
     message: string;
     extraDbPath?: string;
     backupPath?: string;
@@ -95,6 +108,36 @@ export interface VdjDesktopApi {
     wordCount?: number;
     removedSidecarLrcCount?: number;
   }>;
+  syncAllPendingLyricDrafts: () => Promise<BatchSyncDraftsResult>;
+  countPendingLyricDrafts: () => Promise<number>;
+  searchOnlineLyrics: (args: {
+    artist?: string;
+    title?: string;
+    fileName?: string;
+    duration?: number;
+  }) => Promise<OnlineLyricsCandidate[]>;
+  getAiLyricsStatus: () => Promise<AiLyricsStatus>;
+  downloadAiEngine: (variant: 'cpu' | 'cuda') => Promise<AiLyricsStatus>;
+  downloadAiModel: (modelId: string) => Promise<AiLyricsStatus>;
+  transcribeTrackLyrics: (args: {
+    filePath: string;
+    provider: 'local' | 'cloud';
+    modelId?: string;
+    useGpu?: boolean;
+    language?: string;
+    preferVocalStem?: boolean;
+    explicitStemsPath?: string;
+    promptHint?: string;
+    cloudEndpoint?: string;
+    cloudModel?: string;
+    cloudApiKey?: string;
+  }) => Promise<AiTranscribeResult>;
+  cancelAiLyrics: () => Promise<void>;
+  onAiDownloadProgress: (callback: (evt: AiDownloadProgressEvent) => void) => () => void;
+  onAiTranscribeProgress: (callback: (evt: AiTranscribeProgressEvent) => void) => () => void;
+  batchPopulateLyrics: (args: BatchPopulateLyricsArgs) => Promise<BatchPopulateLyricsResult>;
+  cancelBatchPopulateLyrics: () => Promise<void>;
+  onBatchLyricsProgress: (callback: (evt: BatchLyricsProgressEvent) => void) => () => void;
   listInstalledVideoFx: () => Promise<InstalledVdjVideoFxPlugin[]>;
   toMediaUrl: (filePath: string) => string;
   getCacheSummary: () => Promise<VideoCacheSummary | null>;

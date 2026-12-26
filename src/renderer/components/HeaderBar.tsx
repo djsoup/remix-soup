@@ -56,6 +56,12 @@ interface HeaderBarProps {
   onToggleFullscreen: () => void;
   onMinimizeWindow: () => void;
   onCloseWindow: () => void;
+  songQueueIndex?: number;
+  songQueueTotal?: number;
+  pendingDraftCount?: number;
+  activeSongTitle?: string;
+  onStepSongQueue?: (delta: number) => void;
+  onSaveLyricsAndNext?: () => void;
 }
 
 const SNAP_OPTIONS: { value: SnapDivision; label: string }[] = [
@@ -99,14 +105,27 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onToggleFullscreen,
   onMinimizeWindow,
   onCloseWindow,
+  songQueueIndex,
+  songQueueTotal,
+  pendingDraftCount,
+  activeSongTitle,
+  onStepSongQueue,
+  onSaveLyricsAndNext,
 }) => {
   const fileName = currentFilePath
     ? currentFilePath.split(/[\\/]/).pop() ?? currentFilePath
-    : 'Untitled.vdjedit';
+    : activeSongTitle || 'Untitled.vdjedit';
 
   const nextVerLabel = currentFilePath
     ? `v${computeNextVersionedPath(currentFilePath).versionNumber}`
     : 'v2';
+
+  const hasSongQueue =
+    !currentFilePath &&
+    songQueueTotal !== undefined &&
+    songQueueTotal > 0 &&
+    songQueueIndex !== undefined &&
+    songQueueIndex >= 0;
 
   return (
     <header className="header-bar">
@@ -175,7 +194,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       </div>
 
       <div className="header-center">
-        <span className="project-filename" title={currentFilePath ?? 'Unsaved .vdjedit'}>
+        <span className="project-filename" title={currentFilePath ?? activeSongTitle ?? 'Unsaved .vdjedit'}>
           {fileName}
           {dirty ? <span className="dirty-dot" title="Unsaved changes">●</span> : null}
         </span>
@@ -186,6 +205,47 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               <span className="duration-orig"> (Src {formatTimecode(sourceDuration)})</span>
             )}
           </span>
+        )}
+        {hasSongQueue && onStepSongQueue && (
+          <div className="song-queue-stepper">
+            <button
+              className="btn btn-xs btn-ghost"
+              disabled={(songQueueIndex ?? 0) <= 0}
+              onClick={() => onStepSongQueue(-1)}
+              title="Open previous song in library queue"
+            >
+              ← Prev
+            </button>
+            <span className="song-queue-count">
+              {(songQueueIndex ?? 0) + 1} / {songQueueTotal}
+            </span>
+            {onSaveLyricsAndNext && (
+              <button
+                className="btn btn-xs btn-primary"
+                onClick={onSaveLyricsAndNext}
+                title="Save lyrics to VirtualDJ extra.db (or draft if VDJ is open) and advance to the next song"
+              >
+                Save &amp; Next →
+              </button>
+            )}
+            <button
+              className="btn btn-xs btn-ghost"
+              disabled={(songQueueIndex ?? 0) + 1 >= (songQueueTotal ?? 0)}
+              onClick={() => onStepSongQueue(1)}
+              title="Skip to next song in library queue"
+            >
+              Next →
+            </button>
+          </div>
+        )}
+        {pendingDraftCount !== undefined && pendingDraftCount > 0 && (
+          <button
+            className="btn btn-xs btn-accent-soft"
+            onClick={onOpenLibrary}
+            title="You have pending lyric drafts waiting to sync into VirtualDJ extra.db"
+          >
+            {pendingDraftCount} Draft{pendingDraftCount === 1 ? '' : 's'}
+          </button>
         )}
       </div>
 

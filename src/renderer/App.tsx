@@ -20,6 +20,8 @@ import type {
   VdjCuePoint,
   VdjEditDocument,
   VdjLibraryEditEntry,
+  VdjLibrarySongEntry,
+  VdjTrackMeta,
   VideoCacheSummary,
   VideoEditClip,
   VideoFxActionClip,
@@ -44,8 +46,10 @@ import {
   upsertAutomixPoi,
 } from '../shared/automix';
 import {
+  alignFirstLyricLineToTime,
   createLyricLine,
   moveLyricLine,
+  parsePlainLyricsToLines,
   parseVdjLyricsText,
   rebuildLyricsData,
   resizeLyricLine,
@@ -115,6 +119,9 @@ const CacheModal = lazy(() =>
 );
 const UpdatesModal = lazy(() =>
   import('./components/UpdatesModal').then((m) => ({ default: m.UpdatesModal }))
+);
+const LyricsAcquireModal = lazy(() =>
+  import('./components/LyricsAcquireModal').then((m) => ({ default: m.LyricsAcquireModal }))
 );
 
 const VIDEO_EXTS = ['.mp4', '.mov', '.m4v', '.webm', '.mkv', '.avi'];
@@ -337,15 +344,24 @@ export const App: React.FC = () => {
   const [showCacheModal, setShowCacheModal] = useState(false);
   const [showUpdatesModal, setShowUpdatesModal] = useState(false);
   const [updatesAutoCheck, setUpdatesAutoCheck] = useState(false);
+  const [lyricsAcquireModalTab, setLyricsAcquireModalTab] = useState<'online' | 'ai' | null>(null);
+  const [librarySongQueue, setLibrarySongQueue] = useState<VdjLibrarySongEntry[]>([]);
+  const [librarySongIndex, setLibrarySongIndex] = useState<number>(-1);
+  const [pendingDraftCount, setPendingDraftCount] = useState<number>(0);
+
+  const refreshPendingDraftCount = useCallback(() => {
+    window.vdjApi?.countPendingLyricDrafts().then(setPendingDraftCount).catch(() => {});
+  }, []);
 
   useEffect(() => {
     notifyAppReady();
+    refreshPendingDraftCount();
     const off = onCheckUpdatesRequested(() => {
       setUpdatesAutoCheck(true);
       setShowUpdatesModal(true);
     });
     return () => off();
-  }, []);
+  }, [refreshPendingDraftCount]);
   const [cacheSummary, setCacheSummary] = useState<VideoCacheSummary | null>(null);
   const [autoCache, setAutoCache] = useState<boolean>(true);
   const [useCachedProxies, setUseCachedProxies] = useState<boolean>(true);
@@ -858,6 +874,8 @@ export const App: React.FC = () => {
     setPast([]);
     setFuture([]);
     setCurrentFilePath(null);
+    setLibrarySongQueue([]);
+    setLibrarySongIndex(-1);
     setDirty(false);
     setSelection(null);
     setMediaBin([]);
@@ -876,6 +894,8 @@ export const App: React.FC = () => {
     try {
       const parsed = parseVdjEditXml(res.content);
       await loadDocument(parsed, res.filePath);
+      setLibrarySongQueue([]);
+      setLibrarySongIndex(-1);
       showToast(`Opened ${res.filePath.split(/[\\/]/).pop()}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to parse .vdjedit');
@@ -922,6 +942,8 @@ export const App: React.FC = () => {
         const res = await window.vdjApi.readTextFile(filePath);
         const parsed = parseVdjEditXml(res.content);
         await loadDocument(parsed, res.filePath);
+        setLibrarySongQueue([]);
+        setLibrarySongIndex(-1);
         showToast(`Loaded ${shortName}`);
       } catch (err) {
         setOpeningState({ active: false, title: '', detail: '', progress: 0 });
@@ -929,6 +951,75 @@ export const App: React.FC = () => {
       }
     },
     [loadDocument, showToast]
+  );
+
+  const handleOpenVdjSong = useCallback(
+    async (
+      song: VdjLibrarySongEntry,
+      queue?: VdjLibrarySongEntry[],
+      index?: number
+    ) => {
+      playback.pause();
+      setShowLibraryModal(false);
+      setLoadBarDismissed(false);
+
+      let fileSize = 0;
+      if (window.vdjApi) {
+        try {
+          const st = await window.vdjApi.statFile(song.filePath);
+          if (st?.size) fileSize = st.size;
+        } catch {
+          // ignore stat errors
+        }
+      }
+
+      const songMeta: VdjTrackMeta = {
+        filePath: song.filePath,
+        cues: [],
+        ...(song.author ? { author: song.author } : {}),
+        ...(song.title ? { title: song.title } : {}),
+        ...(song.remix ? { remix: song.remix } : {}),
+        ...(song.genre ? { genre: song.genre } : {}),
+        ...(song.key ? { key: song.key } : {}),
+        ...(song.songLength ? { songLength: song.songLength } : {}),
+        ...(song.bpm ? { bpm: song.bpm, beatDuration: 60 / song.bpm } : {}),
+        ...(song.phase !== undefined ? { phase: song.phase } : {}),
+        ...(song.audioSig ? { audioSig: song.audioSig } : {}),
+      };
+
+      const freshDoc: VdjEditDocument = {
+        ...createEmptyDocument(),
+        source: song.filePath,
+        sourcesize: fileSize,
+        meta: songMeta,
+      };
+
+      await loadDocument(freshDoc, null);
+      setMonitorTab('lyrics');
+
+      if (queue) {
+        setLibrarySongQueue(queue);
+        setLibrarySongIndex(
+          index ?? queue.findIndex((s) => s.filePath === song.filePath)
+        );
+      }
+
+      const label = song.title
+        ? `${song.author ? `${song.author} — ` : ''}${song.title}`
+        : song.fileName;
+      showToast(`Loaded "${label}" in Lyrics Studio`);
+    },
+    [playback, loadDocument, showToast]
+  );
+
+  const handleStepSongQueue = useCallback(
+    (delta: number) => {
+      const nextIdx = librarySongIndex + delta;
+      if (nextIdx >= 0 && nextIdx < librarySongQueue.length) {
+        void handleOpenVdjSong(librarySongQueue[nextIdx], librarySongQueue, nextIdx);
+      }
+    },
+    [librarySongIndex, librarySongQueue, handleOpenVdjSong]
   );
 
   const handleDeleteLibraryPath = useCallback(
@@ -1130,6 +1221,7 @@ export const App: React.FC = () => {
         existingDbPath: doc.lyrics.dbPath,
         vdjWordsText,
       });
+      refreshPendingDraftCount();
 
       if (syncRes.ok) {
         setDoc((prev) => ({
@@ -1153,7 +1245,7 @@ export const App: React.FC = () => {
         vdjRunning: syncRes.reason === 'vdj-running',
       };
     },
-    [doc.lyricsEdited, doc.lyrics, doc.source, doc.meta.audioSig]
+    [doc.lyricsEdited, doc.lyrics, doc.source, doc.meta.audioSig, refreshPendingDraftCount]
   );
 
   const handleSyncLyricsToVdj = useCallback(async () => {
@@ -1175,6 +1267,7 @@ export const App: React.FC = () => {
       existingDbPath: doc.lyrics.dbPath,
       vdjWordsText,
     });
+    refreshPendingDraftCount();
 
     if (!res.ok) {
       showToast(res.message);
@@ -1201,7 +1294,33 @@ export const App: React.FC = () => {
     showToast(
       `Synced ${res.wordCount ?? doc.lyrics.words.length} lyric words to VirtualDJ extra.db (backup saved)${cleanedNote}`
     );
-  }, [doc.lyrics, doc.source, doc.meta.audioSig, currentFilePath, showToast]);
+  }, [
+    doc.lyrics,
+    doc.source,
+    doc.meta.audioSig,
+    currentFilePath,
+    showToast,
+    refreshPendingDraftCount,
+  ]);
+
+  const handleSaveLyricsAndNext = useCallback(async () => {
+    if (doc.lyrics && doc.lyrics.lines.length > 0) {
+      await handleSyncLyricsToVdj();
+    }
+    if (librarySongIndex >= 0 && librarySongIndex + 1 < librarySongQueue.length) {
+      await handleOpenVdjSong(
+        librarySongQueue[librarySongIndex + 1],
+        librarySongQueue,
+        librarySongIndex + 1
+      );
+    }
+  }, [
+    doc.lyrics,
+    handleSyncLyricsToVdj,
+    librarySongIndex,
+    librarySongQueue,
+    handleOpenVdjSong,
+  ]);
 
   const handleSaveLrcFile = useCallback(
     async () => {
@@ -1274,6 +1393,16 @@ export const App: React.FC = () => {
   const handleSave = useCallback(async () => {
     if (!window.vdjApi) return;
     if (!currentFilePath) {
+      if (
+        doc.source &&
+        doc.videoClips.length === 0 &&
+        doc.audioEdits.length === 0 &&
+        (doc.videoFxClips?.length ?? 0) === 0 &&
+        (doc.lyrics?.lines.length ?? 0) > 0
+      ) {
+        await handleSyncLyricsToVdj();
+        return;
+      }
       await handleSaveAs();
       return;
     }
@@ -1303,6 +1432,12 @@ export const App: React.FC = () => {
     );
   }, [
     currentFilePath,
+    doc.source,
+    doc.videoClips.length,
+    doc.audioEdits.length,
+    doc.videoFxClips,
+    doc.lyrics,
+    handleSyncLyricsToVdj,
     handleSaveAs,
     prepareXmlForSave,
     saveSidecarLrcIfEdited,
@@ -2090,6 +2225,66 @@ export const App: React.FC = () => {
     [doc.lyrics, commitDoc, showToast]
   );
 
+  const handleApplyAcquiredLyrics = useCallback(
+    (rawText: string, source: 'online' | 'ai-whisper', label: string) => {
+      const parsed = parseVdjLyricsText(rawText);
+      if (parsed.lines.length === 0) {
+        showToast('No timed lyric lines were found.');
+        return;
+      }
+      commitDoc((prev) => ({
+        ...prev,
+        lyrics: {
+          source,
+          audioSig: prev.meta.audioSig ?? prev.lyrics?.audioSig,
+          dbPath: prev.lyrics?.dbPath,
+          words: parsed.words,
+          lines: parsed.lines,
+        },
+        lyricsEdited: true,
+      }));
+      setMonitorTab('lyrics');
+      showToast(label);
+    },
+    [commitDoc, showToast]
+  );
+
+  const handleApplyPlainLyrics = useCallback(
+    (plainText: string, label: string) => {
+      const data = parsePlainLyricsToLines(plainText, sourceDuration);
+      if (data.lines.length === 0) {
+        showToast('No lyric lines found.');
+        return;
+      }
+      commitDoc((prev) => ({
+        ...prev,
+        lyrics: {
+          ...data,
+          audioSig: prev.meta.audioSig ?? prev.lyrics?.audioSig,
+          dbPath: prev.lyrics?.dbPath,
+        },
+        lyricsEdited: true,
+      }));
+      setMonitorTab('lyrics');
+      showToast(`${label} — drag lines or use Align 1st Line to fine-tune timing`);
+    },
+    [sourceDuration, commitDoc, showToast]
+  );
+
+  const handleAlignFirstLyricToPlayhead = useCallback(() => {
+    if (!doc.lyrics || doc.lyrics.lines.length === 0) return;
+    const targetTime = playback.currentTime;
+    commitDoc((prev) => {
+      if (!prev.lyrics) return prev;
+      return {
+        ...prev,
+        lyrics: alignFirstLyricLineToTime(prev.lyrics, targetTime),
+        lyricsEdited: true,
+      };
+    });
+    showToast(`Aligned first lyric line to ${formatTimecode(targetTime)}`);
+  }, [doc.lyrics, playback.currentTime, commitDoc, showToast]);
+
   const handleSplitAtPlayhead = useCallback(() => {
     const t = playback.currentTime;
     let didSplit = false;
@@ -2844,6 +3039,7 @@ export const App: React.FC = () => {
         setShowLibraryModal(false);
         setShowCacheModal(false);
         setShowUpdatesModal(false);
+        setLyricsAcquireModalTab(null);
         return;
       }
 
@@ -3160,6 +3356,18 @@ export const App: React.FC = () => {
     >
       <HeaderBar
         currentFilePath={currentFilePath}
+        activeSongTitle={
+          !currentFilePath && doc.source
+            ? doc.meta.title
+              ? `${doc.meta.author ? `${doc.meta.author} — ` : ''}${doc.meta.title}`
+              : (doc.source.split(/[\\/]/).pop() ?? doc.source)
+            : undefined
+        }
+        songQueueIndex={librarySongIndex}
+        songQueueTotal={librarySongQueue.length}
+        pendingDraftCount={pendingDraftCount}
+        onStepSongQueue={handleStepSongQueue}
+        onSaveLyricsAndNext={handleSaveLyricsAndNext}
         dirty={dirty}
         bpm={bpm}
         snapDivision={snapDivision}
@@ -3288,6 +3496,9 @@ export const App: React.FC = () => {
           onToggleLyricsOverlay={() => setShowLyricsOverlay((v) => !v)}
           onMuteLyricSpan={handleMuteLyricSpan}
           onMuteAllExplicitLyrics={handleMuteAllExplicitLyrics}
+          onOpenLyricsAcquire={(tab) => setLyricsAcquireModalTab(tab)}
+          onAlignFirstLyricToPlayhead={handleAlignFirstLyricToPlayhead}
+          onSyncLyricsToVdj={handleSyncLyricsToVdj}
           onChangeMonitorTab={setMonitorTab}
           onChangeBaseStemMode={setBaseStemMode}
           onLinkBaseStems={() => handleLinkStemsForPath(doc.source)}
@@ -3414,6 +3625,8 @@ export const App: React.FC = () => {
           onShiftAllLyrics={handleShiftAllLyrics}
           onSaveLrcFile={handleSaveLrcFile}
           onSyncLyricsToVdj={handleSyncLyricsToVdj}
+          onOpenLyricsAcquire={(tab) => setLyricsAcquireModalTab(tab)}
+          onAlignFirstLyricToPlayhead={handleAlignFirstLyricToPlayhead}
           onUpdateAudioEdit={(id, patch) =>
             commitDoc((prev) => ({
               ...prev,
@@ -3484,6 +3697,8 @@ export const App: React.FC = () => {
         onShiftAllLyrics={handleShiftAllLyrics}
         onSaveLrcFile={handleSaveLrcFile}
         onSyncLyricsToVdj={handleSyncLyricsToVdj}
+        onOpenLyricsAcquire={(tab) => setLyricsAcquireModalTab(tab)}
+        onAlignFirstLyricToPlayhead={handleAlignFirstLyricToPlayhead}
         clearHotCuesForPhases={clearHotCuesForPhases}
         onToggleClearHotCuesForPhases={() =>
           setClearHotCuesForPhases((v) => {
@@ -3552,6 +3767,10 @@ export const App: React.FC = () => {
             loading={libraryLoading}
             onRefresh={handleRefreshLibrary}
             onSelect={handleOpenLibraryPath}
+            onSelectSong={handleOpenVdjSong}
+            onOpenAiSettings={() => setLyricsAcquireModalTab('ai')}
+            onDraftsChanged={setPendingDraftCount}
+            onNotify={showToast}
             onRename={handleRenameLibraryPath}
             onDelete={handleDeleteLibraryPath}
             onClose={() => setShowLibraryModal(false)}
@@ -3585,6 +3804,20 @@ export const App: React.FC = () => {
               setUpdatesAutoCheck(false);
               setShowUpdatesModal(false);
             }}
+          />
+        )}
+
+        {lyricsAcquireModalTab && (
+          <LyricsAcquireModal
+            initialTab={lyricsAcquireModalTab}
+            filePath={doc.source || undefined}
+            artist={doc.meta.author}
+            title={doc.meta.title}
+            duration={sourceDuration > 0 ? sourceDuration : undefined}
+            stemBundle={baseStemBundle ?? null}
+            onApplySyncedLyrics={handleApplyAcquiredLyrics}
+            onApplyPlainLyrics={handleApplyPlainLyrics}
+            onClose={() => setLyricsAcquireModalTab(null)}
           />
         )}
       </Suspense>
