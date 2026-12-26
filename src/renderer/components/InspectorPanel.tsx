@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Save,
   Scissors,
+  SkipBack,
   Sliders,
   Sparkles,
   Trash2,
@@ -115,6 +116,8 @@ interface InspectorPanelProps {
   onShiftAllLyrics: (deltaSec: number) => void;
   onSaveLrcFile: () => void;
   onSyncLyricsToVdj: () => void;
+  onOpenLyricsAcquire: (tab: 'online' | 'ai') => void;
+  onAlignFirstLyricToPlayhead: () => void;
   onUpdateAudioEdit: (id: string, patch: Partial<AudioEditClip>) => void;
   onDeleteAudioEdit: (id: string) => void;
   onChangePhase: (phase: number) => void;
@@ -174,6 +177,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onShiftAllLyrics,
   onSaveLrcFile,
   onSyncLyricsToVdj,
+  onOpenLyricsAcquire,
+  onAlignFirstLyricToPlayhead,
   onUpdateAudioEdit,
   onDeleteAudioEdit,
   onChangePhase,
@@ -1582,6 +1587,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 }
               >
                 <VolumeX size={12} /> Mute Vocal
+              </button>
+              <button
+                className="btn btn-xs btn-ghost"
+                onClick={onAlignFirstLyricToPlayhead}
+                title="Shift all lyrics so the first line starts at the current playhead"
+              >
+                <SkipBack size={12} /> Align 1st Line
+              </button>
+              <button
+                className="btn btn-xs btn-ghost"
+                onClick={() => onOpenLyricsAcquire('online')}
+                title="Fetch online lyrics (LRCLIB) or run AI vocal-stem transcription"
+              >
+                <Sparkles size={12} /> Fetch / AI…
               </button>
               <button
                 className={`btn btn-xs ${lyricsEdited ? 'btn-primary' : 'btn-ghost'}`}

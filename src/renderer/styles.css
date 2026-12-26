@@ -3453,6 +3453,7 @@ body,
 .lyrics-toolbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--border);
@@ -4353,4 +4354,566 @@ body,
   background: rgba(34, 197, 94, 0.1);
   border-color: rgba(22, 163, 74, 0.35);
 }
+
+/* ==========================================================================
+   VDJ Song Library Browser, Batch Mode, Queue Stepper & Lyrics Acquire Modal
+   ========================================================================== */
+
+.modal-library-xl {
+  width: min(1040px, 95vw);
+  max-height: 88vh;
+}
+
+.library-songs-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.library-songs-search-row .modal-search {
+  flex: 1;
+  min-width: 0;
+}
+
+.song-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 16px 8px;
+}
+
+.song-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.song-filter-chip:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.song-filter-chip.active {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: var(--cyan);
+}
+
+.song-draft-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 16px 8px;
+  padding: 8px 12px;
+  border-radius: 7px;
+  border: 1px solid rgba(249, 115, 22, 0.45);
+  background: rgba(249, 115, 22, 0.12);
+  font-size: 11.5px;
+  color: var(--text-primary);
+}
+
+.song-batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 16px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.song-batch-progress {
+  margin: 8px 16px 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.song-batch-summary {
+  margin: 8px 16px 0;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(16, 185, 129, 0.38);
+  background: rgba(16, 185, 129, 0.12);
+  color: var(--text-primary);
+  font-size: 11.5px;
+}
+
+.song-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 8px;
+}
+
+.song-row.is-selected {
+  background: rgba(56, 189, 248, 0.08);
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
+.song-row-check {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--cyan-strong);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.song-pagination-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 16px 12px;
+  border-top: 1px solid var(--border);
+  gap: 10px;
+}
+
+.song-queue-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  padding: 2px 5px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.song-queue-count {
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+/* Song lyric status badges */
+.pill-stems {
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  color: var(--cyan);
+}
+
+.pill-status-custom {
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  color: #6ee7b7;
+}
+
+.pill-status-vdj {
+  background: rgba(59, 130, 246, 0.16);
+  border: 1px solid rgba(59, 130, 246, 0.45);
+  color: #93c5fd;
+}
+
+.pill-status-draft {
+  background: rgba(249, 115, 22, 0.18);
+  border: 1px solid rgba(249, 115, 22, 0.5);
+  color: #fdba74;
+}
+
+.pill-status-missing {
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  color: #fca5a5;
+}
+
+.pill-status-no-sig {
+  background: rgba(100, 116, 139, 0.16);
+  border: 1px solid rgba(100, 116, 139, 0.4);
+  color: var(--text-secondary);
+}
+
+.pill-lrc-synced {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(16, 185, 129, 0.48);
+  color: #6ee7b7;
+}
+
+.pill-lrc-plain {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(249, 115, 22, 0.16);
+  border: 1px solid rgba(249, 115, 22, 0.42);
+  color: #fdba74;
+}
+
+.lyrics-empty-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+/* Lyrics Acquire Modal (LRCLIB + Local/Cloud Whisper AI) */
+.modal-lyrics-acquire {
+  width: min(880px, 95vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.acquire-body {
+  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.acquire-search-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: end;
+}
+
+.acquire-search-action {
+  display: flex;
+  align-items: flex-end;
+}
+
+.acquire-banner {
+  padding: 8px 11px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  border: 1px solid var(--border);
+}
+
+.acquire-warn {
+  border-color: rgba(249, 115, 22, 0.45);
+  background: rgba(249, 115, 22, 0.12);
+  color: #fed7aa;
+}
+
+.acquire-error {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.12);
+  color: #fca5a5;
+}
+
+.acquire-online-split {
+  display: grid;
+  grid-template-columns: minmax(250px, 0.95fr) minmax(0, 1.05fr);
+  gap: 12px;
+  min-height: 300px;
+  max-height: 52vh;
+}
+
+.acquire-cand-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.acquire-cand-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.acquire-cand-row:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.acquire-cand-row.active {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.58);
+}
+
+.acquire-cand-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.acquire-cand-title {
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acquire-cand-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acquire-cand-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.acquire-preview-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-root);
+  overflow: hidden;
+}
+
+.acquire-preview-text {
+  flex: 1;
+  margin: 0;
+  padding: 10px 12px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
+.acquire-preview-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.acquire-provider-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.acquire-stem-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  font-size: 11.5px;
+}
+
+.acquire-local-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.acquire-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.acquire-card-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.acquire-engine-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.acquire-gpu-check {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.acquire-model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.acquire-model-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.acquire-model-row:hover {
+  border-color: var(--border-strong);
+}
+
+.acquire-model-row.active {
+  border-color: rgba(56, 189, 248, 0.58);
+  background: rgba(56, 189, 248, 0.1);
+}
+
+.acquire-model-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.acquire-model-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.acquire-options-row {
+  display: grid;
+  grid-template-columns: 165px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.acquire-hint-field {
+  min-width: 0;
+}
+
+.acquire-footer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+@media (max-width: 760px) {
+  .acquire-search-grid,
+  .acquire-online-split,
+  .acquire-local-grid,
+  .acquire-options-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Light theme overrides for VDJ Song Browser & Lyrics Acquire Modal */
+:root[data-theme='light'] .song-filter-chip.active {
+  background: rgba(2, 132, 199, 0.12);
+  border-color: rgba(2, 132, 199, 0.45);
+  color: #0369a1;
+}
+
+:root[data-theme='light'] .song-draft-banner {
+  background: rgba(249, 115, 22, 0.1);
+  border-color: rgba(234, 88, 12, 0.4);
+  color: #7c2d12;
+}
+
+:root[data-theme='light'] .song-batch-summary {
+  background: rgba(16, 185, 129, 0.1);
+  border-color: rgba(5, 150, 105, 0.35);
+  color: #065f46;
+}
+
+:root[data-theme='light'] .song-row.is-selected {
+  background: rgba(2, 132, 199, 0.08);
+  border-color: rgba(2, 132, 199, 0.35);
+}
+
+:root[data-theme='light'] .pill-stems {
+  color: #0369a1;
+}
+
+:root[data-theme='light'] .pill-status-custom,
+:root[data-theme='light'] .pill-lrc-synced {
+  color: #047857;
+  background: rgba(16, 185, 129, 0.14);
+}
+
+:root[data-theme='light'] .pill-status-vdj {
+  color: #1d4ed8;
+  background: rgba(59, 130, 246, 0.12);
+}
+
+:root[data-theme='light'] .pill-status-draft,
+:root[data-theme='light'] .pill-lrc-plain {
+  color: #c2410c;
+  background: rgba(249, 115, 22, 0.14);
+}
+
+:root[data-theme='light'] .pill-status-missing {
+  color: #b91c1c;
+  background: rgba(239, 68, 68, 0.12);
+}
+
+:root[data-theme='light'] .acquire-warn {
+  background: rgba(249, 115, 22, 0.1);
+  border-color: rgba(234, 88, 12, 0.35);
+  color: #9a3412;
+}
+
+:root[data-theme='light'] .acquire-error {
+  background: rgba(239, 68, 68, 0.1);
+  border-color: rgba(220, 38, 38, 0.35);
+  color: #991b1b;
+}
+
+:root[data-theme='light'] .acquire-cand-row.active,
+:root[data-theme='light'] .acquire-model-row.active {
+  background: rgba(2, 132, 199, 0.1);
+  border-color: rgba(2, 132, 199, 0.45);
+}
+
 

@@ -90,6 +90,71 @@ pub struct VdjLibraryEditEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct VdjLibrarySongEntry {
+    pub file_path: String,
+    pub file_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remix: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub genre: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub song_length: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bpm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_sig: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flag: Option<u32>,
+    #[serde(default)]
+    pub lyrics_status: String,
+    #[serde(default)]
+    pub has_stems: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchVdjSongsArgs {
+    pub query: Option<String>,
+    pub filter: Option<String>,
+    pub sort: Option<String>,
+    pub offset: Option<usize>,
+    pub limit: Option<usize>,
+    pub force_refresh: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VdjSongCounts {
+    pub all: usize,
+    pub missing: usize,
+    pub has_lyrics: usize,
+    pub custom: usize,
+    pub draft: usize,
+    pub no_sig: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchVdjSongsResult {
+    pub songs: Vec<VdjLibrarySongEntry>,
+    pub total_matched: usize,
+    pub counts: VdjSongCounts,
+    pub pending_draft_count: usize,
+    pub vdj_running: bool,
+    pub offset: usize,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct DbFileStat {
     mtime_ms: u128,
     size: u64,
@@ -106,9 +171,19 @@ struct DiskCacheSchema {
     track_meta: HashMap<String, VdjDatabaseTrackMeta>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SongDiskCacheSchema {
+    version: u32,
+    updated_at: u128,
+    db_stats: HashMap<String, DbFileStat>,
+    songs: Vec<VdjLibrarySongEntry>,
+}
+
 struct DbState {
     cached_db_paths: Option<Vec<String>>,
     disk_cache: Option<DiskCacheSchema>,
+    songs_cache: Option<SongDiskCacheSchema>,
     raw_db_memory_cache: HashMap<String, (u128, String)>,
 }
 
@@ -118,6 +193,7 @@ fn db_state() -> &'static Mutex<DbState> {
         Mutex::new(DbState {
             cached_db_paths: None,
             disk_cache: None,
+            songs_cache: None,
             raw_db_memory_cache: HashMap::new(),
         })
     })
@@ -125,6 +201,10 @@ fn db_state() -> &'static Mutex<DbState> {
 
 fn cache_file_path() -> PathBuf {
     app_data_dir().join("vdj-library-cache.json")
+}
+
+fn songs_cache_file_path() -> PathBuf {
+    app_data_dir().join("vdj-songs-cache.json")
 }
 
 fn mtime_ms(meta: &fs::Metadata) -> u128 {
@@ -911,6 +991,373 @@ pub fn clear_karaoke_flag_in_vdj_databases(target_paths: &[Option<&str>]) -> usi
     total_cleared
 }
 
+fn attr_value_fast(attrs: &str, name: &str) -> Option<String> {
+    let needle = format!("{name}=\"");
+    let start = attrs.find(&needle)? + needle.len();
+    let end_rel = attrs[start..].find('"')?;
+    let val = &attrs[start..start + end_rel];
+    if val.is_empty() {
+        None
+    } else {
+        Some(unescape_xml(val))
+    }
+}
+
+fn is_virtual_or_skipped_song_path(path: &str) -> bool {
+    let lower = path.trim().to_lowercase();
+    if lower.is_empty()
+        || lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("netsearch://")
+        || lower.starts_with("vdj://")
+        || lower.starts_with("spotify:")
+    {
+        return true;
+    }
+    lower.ends_with(".vdjedit")
+        || lower.ends_with(".vdjcache")
+        || lower.ends_with(".vdjstems")
+        || lower.ends_with(".lrc")
+        || lower.ends_with(".txt")
+        || lower.ends_with(".xml")
+}
+
+/// Fast bulk scanner for all local audio/video `<Song>` entries in a VirtualDJ `database.xml`.
+/// Uses `OnceLock<Regex>` and substring scanning so 50k+ song libraries parse in milliseconds.
+pub fn extract_all_songs_from_database_xml(content: &str) -> Vec<VdjLibrarySongEntry> {
+    static TAGS_RE: OnceLock<Regex> = OnceLock::new();
+    static INFOS_RE: OnceLock<Regex> = OnceLock::new();
+    static SCAN_RE: OnceLock<Regex> = OnceLock::new();
+
+    let tags_re = TAGS_RE.get_or_init(|| Regex::new(r"(?i)<Tags\b([^>]*)/?>").unwrap());
+    let infos_re = INFOS_RE.get_or_init(|| Regex::new(r"(?i)<Infos\b([^>]*)/?>").unwrap());
+    let scan_re = SCAN_RE.get_or_init(|| Regex::new(r"(?i)<Scan\b([^>]*)/?>").unwrap());
+
+    let mut out = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut cursor = 0usize;
+
+    while let Some(rel) = content[cursor..].find("<Song ") {
+        let start = cursor + rel;
+        let Some(open_end_rel) = content[start..].find('>') else {
+            break;
+        };
+        let open_end = start + open_end_rel;
+        let open_attrs = &content[start + 6..open_end];
+        let is_self_closing = open_attrs.trim_end().ends_with('/');
+        let block_end = if is_self_closing {
+            cursor = open_end + 1;
+            open_end + 1
+        } else {
+            let Some(close_rel) = content[open_end + 1..].find("</Song>") else {
+                break;
+            };
+            let end = open_end + 1 + close_rel;
+            cursor = end + 7;
+            end
+        };
+
+        let Some(raw_fp) = attr_value_fast(open_attrs, "FilePath") else {
+            continue;
+        };
+        if is_virtual_or_skipped_song_path(&raw_fp) {
+            continue;
+        }
+        let norm_fp = normalize_path_str(&raw_fp);
+        let dedupe_key = norm_fp.to_lowercase();
+        if !seen.insert(dedupe_key) {
+            continue;
+        }
+
+        let flag = attr_value_fast(open_attrs, "Flag").and_then(|s| s.parse::<u32>().ok());
+        let body = if block_end > open_end + 1 {
+            &content[open_end + 1..block_end]
+        } else {
+            ""
+        };
+
+        let mut author = None;
+        let mut title = None;
+        let mut remix = None;
+        let mut genre = None;
+        let mut key = None;
+        let mut bpm = None;
+        let mut song_length = None;
+        let mut phase = None;
+        let mut audio_sig = None;
+
+        if let Some(caps) = tags_re.captures(body) {
+            let a = &caps[1];
+            author = attr_value_fast(a, "Author");
+            title = attr_value_fast(a, "Title");
+            remix = attr_value_fast(a, "Remix");
+            genre = attr_value_fast(a, "Genre");
+            key = attr_value_fast(a, "Key");
+            if let Some(bd) = attr_value_fast(a, "Bpm").and_then(|s| s.parse::<f64>().ok()) {
+                if bd > 0.0 && bd.is_finite() {
+                    bpm = Some(60.0 / bd);
+                }
+            }
+        }
+        if let Some(caps) = infos_re.captures(body) {
+            let a = &caps[1];
+            if let Some(len) = attr_value_fast(a, "SongLength").and_then(|s| s.parse::<f64>().ok()) {
+                if len.is_finite() && len > 0.0 {
+                    song_length = Some(len);
+                }
+            }
+        }
+        if let Some(caps) = scan_re.captures(body) {
+            let a = &caps[1];
+            if let Some(bd) = attr_value_fast(a, "Bpm").and_then(|s| s.parse::<f64>().ok()) {
+                if bd > 0.0 && bd.is_finite() {
+                    bpm = Some(60.0 / bd);
+                }
+            }
+            if let Some(ph) = attr_value_fast(a, "Phase").and_then(|s| s.parse::<f64>().ok()) {
+                if ph.is_finite() {
+                    phase = Some(ph);
+                }
+            }
+            if key.is_none() {
+                key = attr_value_fast(a, "Key");
+            }
+            audio_sig = attr_value_fast(a, "AudioSig");
+        }
+
+        let file_name = Path::new(&norm_fp)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| norm_fp.clone());
+
+        out.push(VdjLibrarySongEntry {
+            file_path: norm_fp,
+            file_name,
+            author,
+            title,
+            remix,
+            genre,
+            key,
+            song_length,
+            bpm,
+            phase,
+            audio_sig,
+            flag,
+            lyrics_status: String::new(),
+            has_stems: false,
+        });
+    }
+
+    out
+}
+
+fn ensure_songs_cache_loaded(state: &mut DbState) -> &mut SongDiskCacheSchema {
+    if state.songs_cache.is_none() {
+        let loaded = fs::read_to_string(songs_cache_file_path())
+            .ok()
+            .and_then(|raw| serde_json::from_str::<SongDiskCacheSchema>(&raw).ok())
+            .filter(|c| c.version == CACHE_VERSION);
+        state.songs_cache = Some(loaded.unwrap_or(SongDiskCacheSchema {
+            version: CACHE_VERSION,
+            updated_at: 0,
+            db_stats: HashMap::new(),
+            songs: Vec::new(),
+        }));
+    }
+    state.songs_cache.as_mut().unwrap()
+}
+
+pub fn refresh_vdj_songs_cache(force_rescan: bool) -> Vec<VdjLibrarySongEntry> {
+    let db_paths = discover_vdj_database_paths(force_rescan);
+    let mut current_stats: HashMap<String, DbFileStat> = HashMap::new();
+    for p in &db_paths {
+        if let Ok(st) = fs::metadata(p) {
+            current_stats.insert(
+                p.clone(),
+                DbFileStat {
+                    mtime_ms: mtime_ms(&st),
+                    size: st.len(),
+                },
+            );
+        }
+    }
+
+    let needs_rebuild = {
+        let mut state = db_state().lock().unwrap();
+        let cache = ensure_songs_cache_loaded(&mut state);
+        if force_rescan || (cache.songs.is_empty() && !current_stats.is_empty()) {
+            true
+        } else if cache.db_stats.len() != current_stats.len() {
+            true
+        } else {
+            current_stats.iter().any(|(k, stat)| {
+                cache
+                    .db_stats
+                    .get(k)
+                    .map(|prev| prev.mtime_ms != stat.mtime_ms || prev.size != stat.size)
+                    .unwrap_or(true)
+            })
+        }
+    };
+
+    if !needs_rebuild {
+        let mut state = db_state().lock().unwrap();
+        return ensure_songs_cache_loaded(&mut state).songs.clone();
+    }
+
+    let mut merged: Vec<VdjLibrarySongEntry> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for db_path in &db_paths {
+        let Some(content) = read_database_cached(db_path) else {
+            continue;
+        };
+        for song in extract_all_songs_from_database_xml(&content) {
+            if seen.insert(song.file_path.to_lowercase()) {
+                merged.push(song);
+            }
+        }
+    }
+
+    let mut state = db_state().lock().unwrap();
+    let cache = ensure_songs_cache_loaded(&mut state);
+    cache.db_stats = current_stats;
+    cache.songs = merged.clone();
+    cache.updated_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    if let Ok(json) = serde_json::to_string(cache) {
+        let _ = write_text_file_atomic(&songs_cache_file_path(), &json);
+    }
+
+    merged
+}
+
+pub fn search_vdj_songs(args: SearchVdjSongsArgs) -> SearchVdjSongsResult {
+    let force = args.force_refresh.unwrap_or(false);
+    let all_songs = refresh_vdj_songs_cache(force);
+    let status_idx = crate::vdj_lyrics::build_lyrics_status_index();
+    let pending_draft_count = crate::vdj_lyrics::count_pending_lyric_drafts();
+    let vdj_running = crate::vdj_lyrics::is_virtual_dj_running();
+
+    let mut counts = VdjSongCounts::default();
+    let mut annotated: Vec<VdjLibrarySongEntry> = Vec::with_capacity(all_songs.len());
+    let filter_mode = args.filter.as_deref().unwrap_or("all").to_lowercase();
+    let tokens: Vec<String> = args
+        .query
+        .unwrap_or_default()
+        .to_lowercase()
+        .split_whitespace()
+        .map(|s| s.to_string())
+        .collect();
+
+    for mut song in all_songs {
+        let st = crate::vdj_lyrics::classify_song_lyrics_status(
+            &status_idx,
+            song.audio_sig.as_deref(),
+            &song.file_path,
+        );
+        song.lyrics_status = st.to_string();
+
+        counts.all += 1;
+        match st {
+            "missing" => counts.missing += 1,
+            "vdj" => counts.has_lyrics += 1,
+            "custom" => {
+                counts.has_lyrics += 1;
+                counts.custom += 1;
+            }
+            "draft" => counts.draft += 1,
+            "no-sig" => counts.no_sig += 1,
+            _ => {}
+        }
+
+        let passes_filter = match filter_mode.as_str() {
+            "missing" => st == "missing",
+            "has-lyrics" => st == "vdj" || st == "custom",
+            "custom" => st == "custom",
+            "draft" => st == "draft",
+            "no-sig" => st == "no-sig",
+            _ => true,
+        };
+        if !passes_filter {
+            continue;
+        }
+
+        if !tokens.is_empty() {
+            let haystack = format!(
+                "{} {} {} {} {} {}",
+                song.author.as_deref().unwrap_or(""),
+                song.title.as_deref().unwrap_or(""),
+                song.remix.as_deref().unwrap_or(""),
+                song.genre.as_deref().unwrap_or(""),
+                song.file_name,
+                song.file_path,
+            )
+            .to_lowercase();
+            if !tokens.iter().all(|tok| haystack.contains(tok.as_str())) {
+                continue;
+            }
+        }
+
+        annotated.push(song);
+    }
+
+    let sort_key = args.sort.as_deref().unwrap_or("artist").to_lowercase();
+    annotated.sort_by(|a, b| match sort_key.as_str() {
+        "title" => a
+            .title
+            .as_deref()
+            .unwrap_or(&a.file_name)
+            .to_lowercase()
+            .cmp(&b.title.as_deref().unwrap_or(&b.file_name).to_lowercase()),
+        "bpm" => a
+            .bpm
+            .unwrap_or(0.0)
+            .partial_cmp(&b.bpm.unwrap_or(0.0))
+            .unwrap_or(std::cmp::Ordering::Equal),
+        "duration" => a
+            .song_length
+            .unwrap_or(0.0)
+            .partial_cmp(&b.song_length.unwrap_or(0.0))
+            .unwrap_or(std::cmp::Ordering::Equal),
+        "status" => a.lyrics_status.cmp(&b.lyrics_status),
+        _ => {
+            let aa = a.author.as_deref().unwrap_or(&a.file_name).to_lowercase();
+            let ba = b.author.as_deref().unwrap_or(&b.file_name).to_lowercase();
+            match aa.cmp(&ba) {
+                std::cmp::Ordering::Equal => a
+                    .title
+                    .as_deref()
+                    .unwrap_or(&a.file_name)
+                    .to_lowercase()
+                    .cmp(&b.title.as_deref().unwrap_or(&b.file_name).to_lowercase()),
+                ord => ord,
+            }
+        }
+    });
+
+    let total_matched = annotated.len();
+    let limit = args.limit.unwrap_or(100).clamp(1, 500);
+    let offset = args.offset.unwrap_or(0).min(total_matched);
+    let end = (offset + limit).min(total_matched);
+
+    let mut page: Vec<VdjLibrarySongEntry> = annotated.into_iter().skip(offset).take(end - offset).collect();
+    for s in &mut page {
+        s.has_stems = crate::vdj_stems::find_vdj_stems_file(&s.file_path).is_some();
+    }
+
+    SearchVdjSongsResult {
+        songs: page,
+        total_matched,
+        counts,
+        pending_draft_count,
+        vdj_running,
+        offset,
+        limit,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -947,6 +1394,29 @@ mod tests {
         let edits = extract_vdj_edits_from_database_xml(db);
         assert_eq!(edits.len(), 1);
         assert_eq!(edits[0].title.as_deref(), Some("My Mix"));
+    }
+
+    #[test]
+    fn extracts_all_local_songs_and_skips_virtual_or_edits() {
+        let db = r#"<VirtualDJ_Database Version="2024">
+  <Song FilePath="D:\Music\Artist - Hit.mp3" FileSize="1234" Flag="0">
+    <Tags Author="Artist" Title="Hit" Remix="Intro Clean" Genre="Pop" Key="8A" />
+    <Infos SongLength="210.5" />
+    <Scan Bpm="0.5" Phase="0.2" AudioSig="AQIDBAUGBwgJCgsMDQ4PEB-A" />
+  </Song>
+  <Song FilePath="D:\Videos\Clip.mp4" FileSize="5678" Flag="64">
+    <Tags Author="VJ" Title="Clip" />
+  </Song>
+  <Song FilePath="D:\Music\Skip.vdjedit" FileSize="99"></Song>
+  <Song FilePath="netsearch://track123" FileSize="0" />
+</VirtualDJ_Database>"#;
+        let songs = extract_all_songs_from_database_xml(db);
+        assert_eq!(songs.len(), 2);
+        assert_eq!(songs[0].author.as_deref(), Some("Artist"));
+        assert_eq!(songs[0].remix.as_deref(), Some("Intro Clean"));
+        assert_eq!(songs[0].audio_sig.as_deref(), Some("AQIDBAUGBwgJCgsMDQ4PEB-A"));
+        assert!((songs[0].bpm.unwrap() - 120.0).abs() < 0.01);
+        assert_eq!(songs[1].file_name, "Clip.mp4");
     }
 
     #[test]

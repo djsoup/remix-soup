@@ -1,6 +1,15 @@
 import type {
+  AiDownloadProgressEvent,
+  AiLyricsStatus,
+  AiTranscribeProgressEvent,
+  AiTranscribeResult,
+  BatchLyricsProgressEvent,
+  BatchPopulateLyricsResult,
+  BatchSyncDraftsResult,
   CacheQuality,
   InstalledVdjVideoFxPlugin,
+  OnlineLyricsCandidate,
+  SearchVdjSongsResult,
   StemBundleEntry,
   VdjLibraryEditEntry,
   VdjTrackMeta,
@@ -111,6 +120,9 @@ export function installTauriVdjApi(): void {
         forceRefresh: Boolean(forceRefresh),
       }),
 
+    searchVdjSongs: (args) =>
+      invokeTauri<SearchVdjSongsResult>('search_vdj_songs', { args }),
+
     deleteVdjEditFile: (filePath: string) =>
       invokeTauri<{ deleted: boolean; existed: boolean; trashed: boolean; filePath: string }>(
         'delete_vdj_edit_file',
@@ -141,7 +153,7 @@ export function installTauriVdjApi(): void {
     syncLyricsToVdj: (args) =>
       invokeTauri<{
         ok: boolean;
-        reason?: 'vdj-running' | 'no-audiosig' | 'no-db' | 'db-busy' | 'empty' | 'error';
+        reason?: 'vdj-running' | 'no-audiosig' | 'no-db' | 'db-busy' | 'empty' | 'error' | 'draft-saved';
         message: string;
         extraDbPath?: string;
         backupPath?: string;
@@ -149,6 +161,45 @@ export function installTauriVdjApi(): void {
         wordCount?: number;
         removedSidecarLrcCount?: number;
       }>('sync_lyrics_to_extra_db', { args }),
+
+    syncAllPendingLyricDrafts: () =>
+      invokeTauri<BatchSyncDraftsResult>('sync_all_pending_lyric_drafts'),
+
+    countPendingLyricDrafts: () =>
+      invokeTauri<number>('count_pending_lyric_drafts'),
+
+    searchOnlineLyrics: (args) =>
+      invokeTauri<OnlineLyricsCandidate[]>('search_online_lyrics', { args }),
+
+    getAiLyricsStatus: () =>
+      invokeTauri<AiLyricsStatus>('ai_lyrics_get_status'),
+
+    downloadAiEngine: (variant) =>
+      invokeTauri<AiLyricsStatus>('ai_lyrics_download_engine', { variant }),
+
+    downloadAiModel: (modelId) =>
+      invokeTauri<AiLyricsStatus>('ai_lyrics_download_model', { modelId }),
+
+    transcribeTrackLyrics: (args) =>
+      invokeTauri<AiTranscribeResult>('ai_lyrics_transcribe_track', { args }),
+
+    cancelAiLyrics: () =>
+      invokeTauri<void>('ai_lyrics_cancel'),
+
+    onAiDownloadProgress: (callback) =>
+      subscribeTauriEvent<AiDownloadProgressEvent>('ai-lyrics:download-progress', callback),
+
+    onAiTranscribeProgress: (callback) =>
+      subscribeTauriEvent<AiTranscribeProgressEvent>('ai-lyrics:progress', callback),
+
+    batchPopulateLyrics: (args) =>
+      invokeTauri<BatchPopulateLyricsResult>('batch_populate_lyrics', { args }),
+
+    cancelBatchPopulateLyrics: () =>
+      invokeTauri<void>('batch_populate_lyrics_cancel'),
+
+    onBatchLyricsProgress: (callback) =>
+      subscribeTauriEvent<BatchLyricsProgressEvent>('lyrics-batch:progress', callback),
 
     listInstalledVideoFx: () =>
       invokeTauri<InstalledVdjVideoFxPlugin[]>('list_installed_video_fx'),

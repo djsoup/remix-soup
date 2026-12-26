@@ -10,8 +10,10 @@ import {
   Eye,
   EyeOff,
   Gauge,
+  Globe,
   Layers,
   Maximize2,
+  Mic2,
   MousePointer2,
   MoveHorizontal,
   Pencil,
@@ -21,6 +23,7 @@ import {
   RotateCcw,
   Save,
   Scissors,
+  SkipBack,
   Sparkles,
   SplitSquareHorizontal,
   Trash2,
@@ -193,6 +196,8 @@ interface TimelineProps {
   onShiftAllLyrics: (deltaSec: number) => void;
   onSaveLrcFile: () => void;
   onSyncLyricsToVdj: () => void;
+  onOpenLyricsAcquire: (tab: 'online' | 'ai') => void;
+  onAlignFirstLyricToPlayhead: () => void;
   clearHotCuesForPhases: boolean;
   onToggleClearHotCuesForPhases: () => void;
   audioEdits: AudioEditClip[];
@@ -376,6 +381,8 @@ export const Timeline: React.FC<TimelineProps> = ({
   onShiftAllLyrics,
   onSaveLrcFile,
   onSyncLyricsToVdj,
+  onOpenLyricsAcquire,
+  onAlignFirstLyricToPlayhead,
   clearHotCuesForPhases,
   onToggleClearHotCuesForPhases,
   audioEdits,
@@ -1677,6 +1684,13 @@ export const Timeline: React.FC<TimelineProps> = ({
                 title="Add a new synced lyric line at playhead"
               >
                 <Plus size={11} />
+              </button>
+              <button
+                className="mini-toggle"
+                onClick={() => onOpenLyricsAcquire('online')}
+                title="Fetch Online (LRCLIB) or AI Vocal-Stem Lyrics"
+              >
+                <Sparkles size={11} />
               </button>
               <button
                 className={`mini-toggle ${lyricsEdited ? 'on-audio' : ''}`}
@@ -3393,8 +3407,35 @@ export const Timeline: React.FC<TimelineProps> = ({
                       <Plus size={13} />
                       <span className="tl-ctx-label">Add Lyric Line Here</span>
                     </button>
+                    <button
+                      type="button"
+                      className="tl-ctx-item"
+                      role="menuitem"
+                      onClick={() => runMenuAction(() => onOpenLyricsAcquire('online'))}
+                    >
+                      <Globe size={13} />
+                      <span className="tl-ctx-label">Fetch Online Lyrics (LRCLIB)…</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="tl-ctx-item"
+                      role="menuitem"
+                      onClick={() => runMenuAction(() => onOpenLyricsAcquire('ai'))}
+                    >
+                      <Mic2 size={13} />
+                      <span className="tl-ctx-label">Transcribe Vocals (AI)…</span>
+                    </button>
                     {lyrics && lyrics.lines.length > 0 && (
                       <>
+                        <button
+                          type="button"
+                          className="tl-ctx-item"
+                          role="menuitem"
+                          onClick={() => runMenuAction(onAlignFirstLyricToPlayhead)}
+                        >
+                          <SkipBack size={13} />
+                          <span className="tl-ctx-label">Align First Line to Playhead</span>
+                        </button>
                         <button
                           type="button"
                           className="tl-ctx-item"

@@ -34,9 +34,9 @@ pub struct StemBundleEntry {
     pub error: Option<String>,
 }
 
-struct ProbedAudioStream {
-    audio_index: usize,
-    title: String,
+pub(crate) struct ProbedAudioStream {
+    pub(crate) audio_index: usize,
+    pub(crate) title: String,
 }
 
 pub fn find_vdj_stems_file(source_path: &str) -> Option<String> {
@@ -67,7 +67,7 @@ fn default_five_stem_layout() -> Vec<ProbedAudioStream> {
     ]
 }
 
-fn probe_vdj_stems_streams(ffprobe_path: Option<&str>, stems_file_path: &str) -> Vec<ProbedAudioStream> {
+pub(crate) fn probe_vdj_stems_streams(ffprobe_path: Option<&str>, stems_file_path: &str) -> Vec<ProbedAudioStream> {
     let Some(ffprobe) = ffprobe_path else {
         return default_five_stem_layout();
     };

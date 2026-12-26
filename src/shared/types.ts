@@ -101,7 +101,7 @@ export interface LyricLine {
 }
 
 export interface TrackLyricsData {
-  source: 'vdj-extra-db' | 'lrc-file' | 'edited';
+  source: 'vdj-extra-db' | 'lrc-file' | 'edited' | 'online' | 'ai-whisper';
   audioSig?: string;
   dbPath?: string;
   words: LyricWord[];
@@ -333,4 +333,187 @@ export interface StemBundleEntry {
   acapellaPath: string | null;
   instrumentalPath: string | null;
   error?: string;
+}
+
+export type SongLyricsStatus = 'custom' | 'vdj' | 'draft' | 'missing' | 'no-sig';
+
+export interface VdjLibrarySongEntry {
+  filePath: string;
+  fileName: string;
+  author?: string;
+  title?: string;
+  remix?: string;
+  genre?: string;
+  key?: string;
+  songLength?: number;
+  bpm?: number;
+  phase?: number;
+  audioSig?: string;
+  flag?: number;
+  lyricsStatus: SongLyricsStatus;
+  hasStems: boolean;
+}
+
+export type SongLibraryFilter =
+  | 'all'
+  | 'missing'
+  | 'has-lyrics'
+  | 'custom'
+  | 'draft'
+  | 'no-sig';
+
+export type SongLibrarySort = 'artist' | 'title' | 'bpm' | 'duration' | 'status';
+
+export interface SearchVdjSongsArgs {
+  query?: string;
+  filter?: SongLibraryFilter;
+  sort?: SongLibrarySort;
+  offset?: number;
+  limit?: number;
+  forceRefresh?: boolean;
+}
+
+export interface VdjSongCounts {
+  all: number;
+  missing: number;
+  hasLyrics: number;
+  custom: number;
+  draft: number;
+  noSig: number;
+}
+
+export interface SearchVdjSongsResult {
+  songs: VdjLibrarySongEntry[];
+  totalMatched: number;
+  counts: VdjSongCounts;
+  pendingDraftCount: number;
+  vdjRunning: boolean;
+  offset: number;
+  limit: number;
+}
+
+export interface BatchSyncDraftsResult {
+  ok: boolean;
+  reason?: string;
+  syncedCount: number;
+  skippedNoSigCount: number;
+  failedCount: number;
+  message: string;
+  backupPaths: string[];
+}
+
+export interface OnlineLyricsCandidate {
+  id: number;
+  trackName: string;
+  artistName: string;
+  albumName?: string;
+  duration?: number;
+  instrumental: boolean;
+  hasSynced: boolean;
+  hasPlain: boolean;
+  syncedLyrics?: string;
+  plainLyrics?: string;
+  durationDiffSec?: number;
+}
+
+export interface AiModelStatus {
+  id: string;
+  label: string;
+  fileName: string;
+  approxBytes: number;
+  description: string;
+  installed: boolean;
+  sizeBytes: number;
+}
+
+export interface AiLyricsStatus {
+  ffmpegAvailable: boolean;
+  nvidiaGpu: string | null;
+  whisperTag: string;
+  engineCpuInstalled: boolean;
+  engineCudaInstalled: boolean;
+  enginePathFallback: string | null;
+  installDir: string;
+  platformSupportsAutoDownload: boolean;
+  models: AiModelStatus[];
+}
+
+export interface AiLyricsConfig {
+  provider: 'local' | 'cloud';
+  modelId: string;
+  useGpu: boolean;
+  language: string;
+  preferVocalStem: boolean;
+  cloudEndpoint: string;
+  cloudModel: string;
+  cloudApiKey: string;
+}
+
+export interface AiTranscribeResult {
+  vdjWordsText: string;
+  wordCount: number;
+  usedVocalStem: boolean;
+  engineUsed: string;
+  message: string;
+}
+
+export interface AiDownloadProgressEvent {
+  kind: 'engine' | 'model';
+  id: string;
+  stage: 'downloading' | 'extracting' | 'ready';
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number;
+  message: string;
+}
+
+export interface AiTranscribeProgressEvent {
+  percent: number;
+  stage: 'preparing' | 'transcribing' | 'done';
+  message: string;
+}
+
+export type BatchLyricsMode = 'online-only' | 'online-then-ai' | 'ai-only';
+
+export interface BatchPopulateLyricsArgs {
+  songs: Array<{
+    filePath: string;
+    fileName: string;
+    author?: string;
+    title?: string;
+    duration?: number;
+    audioSig?: string;
+  }>;
+  mode: BatchLyricsMode;
+  provider?: 'local' | 'cloud';
+  modelId?: string;
+  useGpu?: boolean;
+  language?: string;
+  preferVocalStem?: boolean;
+  cloudEndpoint?: string;
+  cloudModel?: string;
+  cloudApiKey?: string;
+  autoSyncAfter?: boolean;
+}
+
+export interface BatchLyricsProgressEvent {
+  index: number;
+  total: number;
+  filePath: string;
+  displayTitle: string;
+  stage: string;
+  succeeded: number;
+  skipped: number;
+  failed: number;
+  lastNote: string;
+}
+
+export interface BatchPopulateLyricsResult {
+  canceled: boolean;
+  processed: number;
+  succeeded: number;
+  skipped: number;
+  failed: number;
+  syncedToVdj: number;
+  message: string;
 }

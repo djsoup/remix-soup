@@ -1,3 +1,5 @@
+mod ai_lyrics;
+mod lyrics_online;
 mod media_server;
 mod paths;
 mod vdj_database;
@@ -32,16 +34,26 @@ use tauri_plugin_window_state::{AppHandleExt, StateFlags, WindowExt};
 use tokio::sync::oneshot;
 use url::Url;
 
+use ai_lyrics::{
+    AiLyricsManager, AiLyricsStatus, AiTranscribeResult, BatchPopulateLyricsArgs,
+    BatchPopulateLyricsResult, TranscribeTrackArgs,
+};
+use lyrics_online::{
+    search_online_lyrics as online_lyrics_search, OnlineLyricsCandidate, SearchOnlineLyricsArgs,
+};
 use media_server::start_media_server;
 use paths::{normalize_path_str, write_text_file_atomic};
 use vdj_database::{
     escape_xml_attr, forget_vdj_edit_file, list_vdj_library_edits as db_list_library_edits,
     lookup_vdj_track_meta as db_lookup_track_meta, remember_vdj_edit_file,
-    rename_vdj_edit_in_cache, warm_vdj_library_cache, VdjDatabaseTrackMeta, VdjLibraryEditEntry,
+    rename_vdj_edit_in_cache, search_vdj_songs as db_search_vdj_songs, warm_vdj_library_cache,
+    SearchVdjSongsArgs, SearchVdjSongsResult, VdjDatabaseTrackMeta, VdjLibraryEditEntry,
 };
 use vdj_lyrics::{
-    lookup_vdj_lyrics as lyrics_lookup, sync_lyrics_to_vdj_extra_db as lyrics_sync,
-    LookupLyricsArgs, SyncLyricsArgs, SyncLyricsToVdjResult, VdjRawLyricsResult,
+    count_pending_lyric_drafts as lyrics_count_drafts, lookup_vdj_lyrics as lyrics_lookup,
+    sync_all_pending_lyric_drafts as lyrics_sync_all_drafts,
+    sync_lyrics_to_vdj_extra_db as lyrics_sync, BatchSyncDraftsResult, LookupLyricsArgs,
+    SyncLyricsArgs, SyncLyricsToVdjResult, VdjRawLyricsResult,
 };
 use vdj_stems::{StemBundleEntry, VdjStemsManager};
 use vdj_video_fx::{discover_installed_vdj_video_fx, DiscoveredVdjVideoFx};
@@ -1017,6 +1029,94 @@ async fn sync_lyrics_to_extra_db(args: SyncLyricsArgs) -> Result<SyncLyricsToVdj
 }
 
 #[tauri::command]
+async fn search_vdj_songs(args: SearchVdjSongsArgs) -> Result<SearchVdjSongsResult, String> {
+    tokio::task::spawn_blocking(move || db_search_vdj_songs(args))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sync_all_pending_lyric_drafts() -> Result<BatchSyncDraftsResult, String> {
+    tokio::task::spawn_blocking(lyrics_sync_all_drafts)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn count_pending_lyric_drafts() -> Result<usize, String> {
+    tokio::task::spawn_blocking(lyrics_count_drafts)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn search_online_lyrics(
+    args: SearchOnlineLyricsArgs,
+) -> Result<Vec<OnlineLyricsCandidate>, String> {
+    online_lyrics_search(args).await
+}
+
+#[tauri::command]
+async fn ai_lyrics_get_status(
+    ai_mgr: tauri::State<'_, AiLyricsManager>,
+) -> Result<AiLyricsStatus, String> {
+    let mgr = ai_mgr.inner().clone();
+    tokio::task::spawn_blocking(move || mgr.get_status())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn ai_lyrics_download_engine(
+    app: tauri::AppHandle,
+    ai_mgr: tauri::State<'_, AiLyricsManager>,
+    variant: String,
+) -> Result<AiLyricsStatus, String> {
+    let mgr = ai_mgr.inner().clone();
+    mgr.download_engine(&app, &variant).await
+}
+
+#[tauri::command]
+async fn ai_lyrics_download_model(
+    app: tauri::AppHandle,
+    ai_mgr: tauri::State<'_, AiLyricsManager>,
+    model_id: String,
+) -> Result<AiLyricsStatus, String> {
+    let mgr = ai_mgr.inner().clone();
+    mgr.download_model(&app, &model_id).await
+}
+
+#[tauri::command]
+async fn ai_lyrics_transcribe_track(
+    app: tauri::AppHandle,
+    ai_mgr: tauri::State<'_, AiLyricsManager>,
+    args: TranscribeTrackArgs,
+) -> Result<AiTranscribeResult, String> {
+    let mgr = ai_mgr.inner().clone();
+    mgr.transcribe_track(&app, args).await
+}
+
+#[tauri::command]
+fn ai_lyrics_cancel(ai_mgr: tauri::State<'_, AiLyricsManager>) {
+    ai_mgr.cancel_active();
+}
+
+#[tauri::command]
+async fn batch_populate_lyrics(
+    app: tauri::AppHandle,
+    ai_mgr: tauri::State<'_, AiLyricsManager>,
+    args: BatchPopulateLyricsArgs,
+) -> Result<BatchPopulateLyricsResult, String> {
+    let mgr = ai_mgr.inner().clone();
+    mgr.batch_populate_lyrics(&app, args).await
+}
+
+#[tauri::command]
+fn batch_populate_lyrics_cancel(ai_mgr: tauri::State<'_, AiLyricsManager>) {
+    ai_mgr.cancel_batch();
+}
+
+#[tauri::command]
 async fn list_installed_video_fx() -> Result<Vec<DiscoveredVdjVideoFx>, String> {
     tokio::task::spawn_blocking(discover_installed_vdj_video_fx)
         .await
@@ -1264,6 +1364,7 @@ pub fn run() {
     let media_base = media_server.base_url.clone();
     let cache_mgr = VideoCacheManager::new();
     let stems_mgr = VdjStemsManager::new();
+    let ai_lyrics_mgr = AiLyricsManager::new();
 
     tauri::Builder::default()
         .manage(PendingUpdate(Mutex::new(None)))
@@ -1274,6 +1375,7 @@ pub fn run() {
         })
         .manage(cache_mgr.clone())
         .manage(stems_mgr.clone())
+        .manage(ai_lyrics_mgr)
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
@@ -1372,6 +1474,7 @@ pub fn run() {
                     }
                     "quit" => {
                         app.state::<VideoCacheManager>().cancel_queue();
+                        app.state::<AiLyricsManager>().cancel_batch();
                         let _ = app.save_window_state(StateFlags::all());
                         app.exit(0);
                     }
@@ -1412,6 +1515,7 @@ pub fn run() {
                 WindowEvent::CloseRequested { .. } => {
                     // Quit-on-close: clean up background FFmpeg proxy worker and persist geometry
                     window.app_handle().state::<VideoCacheManager>().cancel_queue();
+                    window.app_handle().state::<AiLyricsManager>().cancel_batch();
                     let _ = window.app_handle().save_window_state(StateFlags::all());
                     if let Some(splash) = window.app_handle().get_webview_window("splash") {
                         let _ = splash.close();
@@ -1445,6 +1549,17 @@ pub fn run() {
             lookup_vdj_lyrics,
             save_lrc_file,
             sync_lyrics_to_extra_db,
+            search_vdj_songs,
+            sync_all_pending_lyric_drafts,
+            count_pending_lyric_drafts,
+            search_online_lyrics,
+            ai_lyrics_get_status,
+            ai_lyrics_download_engine,
+            ai_lyrics_download_model,
+            ai_lyrics_transcribe_track,
+            ai_lyrics_cancel,
+            batch_populate_lyrics,
+            batch_populate_lyrics_cancel,
             list_installed_video_fx,
             cache_get_summary,
             cache_inspect,

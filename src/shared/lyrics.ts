@@ -590,3 +590,45 @@ export function findActiveLyricAtTime(
 
   return { lineIndex: -1, line: null, nextLine: null, activeWordIndex: -1 };
 }
+
+/**
+ * Globally shifts lyrics so the earliest lyric line begins at `targetTime` (e.g., playhead).
+ */
+export function alignFirstLyricLineToTime(
+  lyrics: TrackLyricsData,
+  targetTime: number
+): TrackLyricsData {
+  if (lyrics.lines.length === 0) return lyrics;
+  const earliest = Math.min(...lyrics.lines.map((l) => l.start));
+  const delta = Math.max(0, targetTime) - earliest;
+  return shiftAllLyrics(lyrics, delta);
+}
+
+/**
+ * Distributes plain unsynced lyric lines evenly across a track's duration as an editable starting point.
+ */
+export function parsePlainLyricsToLines(
+  plainText: string,
+  totalDuration: number
+): TrackLyricsData {
+  const rawLines = plainText
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !/^\[[^\]]+\]$/.test(l));
+  if (rawLines.length === 0) {
+    return { source: 'online', words: [], lines: [] };
+  }
+  const safeDur = Math.max(rawLines.length * 2.5, totalDuration > 10 ? totalDuration * 0.88 : rawLines.length * 3.5);
+  const startOffset = totalDuration > 20 ? Math.min(8, totalDuration * 0.05) : 0;
+  const slot = Math.max(1.2, (safeDur - startOffset) / rawLines.length);
+  const lines = rawLines.map((text, idx) =>
+    createLyricLine(
+      startOffset + idx * slot,
+      Math.max(0.8, slot * 0.86),
+      text,
+      `pl_${idx}`
+    )
+  );
+  return rebuildLyricsData({ source: 'online', words: [], lines }, lines);
+}

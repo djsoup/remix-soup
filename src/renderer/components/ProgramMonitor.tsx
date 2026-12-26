@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  Database,
   Eye,
   Film,
+  Globe,
   Link2,
   Loader2,
   MessageSquareText,
@@ -19,6 +21,7 @@ import {
   Search,
   ShieldAlert,
   SkipBack,
+  Sparkles,
   Volume2,
   VolumeX,
   Wand2,
@@ -83,6 +86,9 @@ interface ProgramMonitorProps {
   onToggleLyricsOverlay: () => void;
   onMuteLyricSpan: (start: number, end: number, label: string) => void;
   onMuteAllExplicitLyrics: () => void;
+  onOpenLyricsAcquire: (tab: 'online' | 'ai') => void;
+  onAlignFirstLyricToPlayhead: () => void;
+  onSyncLyricsToVdj: () => void;
   onChangeMonitorTab: (tab: 'program' | 'source' | 'lyrics') => void;
   onChangeBaseStemMode: (mode: StemMode) => void;
   onLinkBaseStems: () => void;
@@ -140,6 +146,9 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
   onToggleLyricsOverlay,
   onMuteLyricSpan,
   onMuteAllExplicitLyrics,
+  onOpenLyricsAcquire,
+  onAlignFirstLyricToPlayhead,
+  onSyncLyricsToVdj,
   onChangeMonitorTab,
   onChangeBaseStemMode,
   onLinkBaseStems,
@@ -634,9 +643,27 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
             {!lyrics ? (
               <div className="viewport-placeholder">
                 <MessageSquareText size={32} className="text-muted" />
-                <div className="placeholder-title">No VirtualDJ lyrics found for this track</div>
+                <div className="placeholder-title">No lyrics loaded for this track yet</div>
                 <div className="placeholder-sub">
-                  Remix Soup reads VirtualDJ&apos;s <code>extra.db</code> synced lyrics automatically (or a sidecar <code>.lrc</code> file next to your song). Analyze lyrics in VirtualDJ once to populate them.
+                  Fetch synced lyrics free from <strong>LRCLIB</strong> or run built-in <strong>AI Vocal-Stem Transcription</strong> (uses VirtualDJ&apos;s isolated vocal stem when available).
+                </div>
+                <div className="lyrics-empty-actions">
+                  <button
+                    className="btn btn-xs btn-primary"
+                    disabled={!baseSourcePath}
+                    onClick={() => onOpenLyricsAcquire('online')}
+                  >
+                    <Globe size={12} />
+                    <span>Fetch Online (LRCLIB)</span>
+                  </button>
+                  <button
+                    className="btn btn-xs btn-accent-soft"
+                    disabled={!baseSourcePath}
+                    onClick={() => onOpenLyricsAcquire('ai')}
+                  >
+                    <Mic2 size={12} />
+                    <span>AI Transcribe Vocals</span>
+                  </button>
                 </div>
               </div>
             ) : (
@@ -653,8 +680,39 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
                     />
                   </div>
                   <span className="lyrics-meta-badge">
-                    {lyrics.source === 'vdj-extra-db' ? 'VDJ extra.db' : '.lrc'} • {lyrics.words.length} words
+                    {lyrics.source === 'vdj-extra-db'
+                      ? 'VDJ extra.db'
+                      : lyrics.source === 'online'
+                        ? 'LRCLIB'
+                        : lyrics.source === 'ai-whisper'
+                          ? 'AI Whisper'
+                          : '.lrc'}{' '}
+                    • {lyrics.words.length} words
                   </span>
+                  <button
+                    className="btn btn-xs btn-ghost"
+                    onClick={() => onOpenLyricsAcquire('online')}
+                    title="Fetch or replace lyrics from LRCLIB or AI Vocal-Stem Whisper"
+                  >
+                    <Sparkles size={11} />
+                    <span>Fetch / AI</span>
+                  </button>
+                  <button
+                    className="btn btn-xs btn-ghost"
+                    onClick={onAlignFirstLyricToPlayhead}
+                    title="Globally shift all lyrics so the first line starts right at the current playhead"
+                  >
+                    <SkipBack size={11} />
+                    <span>Align 1st Line</span>
+                  </button>
+                  <button
+                    className="btn btn-xs btn-accent-soft"
+                    onClick={onSyncLyricsToVdj}
+                    title="Save word-by-word #CUSTOM lyrics into VirtualDJ extra.db (or private draft if VDJ is open)"
+                  >
+                    <Database size={11} />
+                    <span>Save to VDJ</span>
+                  </button>
                   {explicitWordCount > 0 && (
                     <button
                       className="btn btn-xs btn-mutevocal"
