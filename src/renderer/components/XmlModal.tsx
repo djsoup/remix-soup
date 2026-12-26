@@ -536,7 +536,7 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
                 </div>
                 <div className="project-load-bar-track">
                   <div
-                    className="project-load-bar-fill"
+                    className="project-load-bar-fill is-active"
                     style={{
                       width: `${Math.round((batchProgress.index / Math.max(1, batchProgress.total)) * 100)}%`,
                     }}

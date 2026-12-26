@@ -686,7 +686,7 @@ export const LyricsAcquireModal: React.FC<LyricsAcquireModalProps> = ({
                 <div className="updates-progress-label">{downloadProgress.message}</div>
                 <div className="project-load-bar-track">
                   <div
-                    className="project-load-bar-fill"
+                    className={`project-load-bar-fill ${downloadProgress.percent >= 100 ? 'is-done' : 'is-active'}`}
                     style={{ width: `${downloadProgress.percent}%` }}
                   />
                 </div>
@@ -698,7 +698,7 @@ export const LyricsAcquireModal: React.FC<LyricsAcquireModalProps> = ({
                 <div className="updates-progress-label">{transcribeProgress.message}</div>
                 <div className="project-load-bar-track">
                   <div
-                    className="project-load-bar-fill"
+                    className={`project-load-bar-fill ${transcribeProgress.percent >= 100 ? 'is-done' : 'is-active'}`}
                     style={{ width: `${transcribeProgress.percent}%` }}
                   />
                 </div>

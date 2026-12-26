@@ -149,7 +149,7 @@ export const UpdatesModal: React.FC<UpdatesModalProps> = ({ autoCheck = false, o
               <div className="updates-progress-label">{progressText}</div>
               <div className="project-load-bar-track">
                 <div
-                  className="project-load-bar-fill"
+                  className={`project-load-bar-fill ${(progressPct ?? 0) >= 100 ? 'is-done' : 'is-active'}`}
                   style={{ width: `${progressPct ?? 15}%` }}
                 />
               </div>
