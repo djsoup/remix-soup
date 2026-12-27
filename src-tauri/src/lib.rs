@@ -807,13 +807,6 @@ fn window_minimize(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-fn window_close(app: tauri::AppHandle) {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.close();
-    }
-}
-
-#[tauri::command]
 fn window_confirm_close(app: tauri::AppHandle) {
     app.state::<AppShellState>()
         .allow_close
@@ -903,32 +896,6 @@ async fn pick_save_vdj_edit_path(
         return Ok(None);
     };
     let target = ensure_extension(path_buf.to_string_lossy().to_string(), "vdjedit");
-    Ok(Some(FilePathResult { file_path: target }))
-}
-
-#[tauri::command]
-async fn save_vdj_edit_dialog(
-    app: tauri::AppHandle,
-    default_path: Option<String>,
-    content: String,
-) -> Result<Option<FilePathResult>, String> {
-    let (tx, rx) = oneshot::channel();
-    let builder = app
-        .dialog()
-        .file()
-        .set_title("Save VirtualDJ Edit File")
-        .add_filter("VirtualDJ Edit Files", &["vdjedit"]);
-    let builder = apply_default_path(builder, default_path.as_deref());
-    builder.save_file(move |fp| {
-        let _ = tx.send(fp.and_then(|p| p.into_path().ok()));
-    });
-
-    let Some(path_buf) = rx.await.ok().flatten() else {
-        return Ok(None);
-    };
-    let target = ensure_extension(path_buf.to_string_lossy().to_string(), "vdjedit");
-    write_text_file_atomic(Path::new(&target), &content)?;
-    remember_vdj_edit_file(&target, Some(&content));
     Ok(Some(FilePathResult { file_path: target }))
 }
 
@@ -1659,12 +1626,10 @@ pub fn run() {
             window_get_fullscreen,
             window_toggle_fullscreen,
             window_minimize,
-            window_close,
             window_confirm_close,
             open_vdj_edit_dialog,
             read_text_file,
             pick_save_vdj_edit_path,
-            save_vdj_edit_dialog,
             write_text_file,
             pick_media,
             stat_file,

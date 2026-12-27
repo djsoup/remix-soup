@@ -15,6 +15,8 @@
   - Click **Rescan VDJ DB** anytime to discover newly created edits from VirtualDJ.
   - Click the **Pencil icon** on any row to rename a `.vdjedit` file inline (`Enter` to save, `Esc` to cancel)—automatically syncing its embedded `<dbi FilePath>` and `FileSize`.
   - Click the **Trash icon** on any row for a 2-step inline confirmation to move the `.vdjedit` safely to the **Windows Recycle Bin** (never touches `.mp3`/`.mp4` source files or VirtualDJ's `database.xml`).
+  - Switch to the **Songs** tab inside **VDJ Library** to browse **all songs** indexed in VirtualDJ's database, filter for songs missing lyrics, and step straight through your queue with **Prev** and **Save Lyrics & Next**.
+- **Unsaved-Changes Protection:** Remix Soup prompts to **Save**, **Discard**, or **Cancel** whenever you exit, create a **New** project, **Open** another `.vdjedit`, or switch songs with unsaved edits or lyric changes.
 - **Built-in Help:** Press **`F1`** or click **Manual** in the top-right bar anytime to view this guide inside the app.
 
 ---
@@ -129,6 +131,10 @@ Remix Soup loads your **existing VirtualDJ word-by-word synced lyrics** from Vir
   - Before writing, Remix Soup verifies VirtualDJ is **not running** (`tasklist` check + no active `-wal`/`-journal` file), creates a timestamped safety backup in `%APPDATA%\vdj-video-nle\extra-db-backups\` (keeping the 10 most recent per drive), and commits inside a single atomic transaction.
   - **If VirtualDJ is open:** Remix Soup saves your unsynced edits privately in `%APPDATA%\vdj-video-nle\lyric-drafts\`—it **never** drops an automatic sidecar `.lrc` file in your media folder, preventing VirtualDJ from reclassifying `.vdjedit` video files as Karaoke (`0x20`) instead of Video (`0x40`).
   - **Automatic Cleanup on Sync:** When `extra.db` sync succeeds with VirtualDJ closed, Remix Soup removes any stale `[by:Remix Soup]` sidecar `.lrc` files and clears any stale Karaoke flag (`0x20`) in VirtualDJ's `database.xml` (atomic write with backup in `%APPDATA%\vdj-video-nle\database-xml-backups\`). Manual `.lrc` export remains available anytime via **Export `.lrc`**.
+- **Online Fetch, Vocal-Stem AI & Batch Mode:**
+  - **Fetch Online (LRCLIB):** Pull synced or plain lyrics matching the track's artist, title, and duration directly from LRCLIB.
+  - **Vocal-Stem AI Transcription (Whisper):** Run local **Whisper** (with **NVIDIA CUDA** GPU or CPU engine downloads) or an OpenAI-compatible **Cloud Whisper** endpoint against the track's separated `.vdjstems` vocal stem (falling back to full audio) to generate word-timed lyrics.
+  - **Batch Acquire:** From the **Songs** tab in **VDJ Library**, populate missing lyrics across multiple database tracks automatically using LRCLIB first and optional AI transcription fallback, saving drafts safely when VirtualDJ is open.
 
 ---
 

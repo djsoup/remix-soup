@@ -107,7 +107,16 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
                     <code>.vdjedit</code> files instantly. Click the <strong>Pencil</strong> icon on
                     any row to rename a file inline (syncs <code>&lt;dbi FilePath&gt;</code>{' '}
                     automatically), or click the <strong>Trash</strong> icon for a 2-step
-                    confirmation to move it safely to the Windows Recycle Bin.
+                    confirmation to move it safely to the Windows Recycle Bin. Switch to the{' '}
+                    <strong>Songs</strong> tab to browse all songs in VirtualDJ&apos;s database,
+                    filter tracks missing lyrics, and step through them with <strong>Prev</strong>{' '}
+                    and <strong>Save Lyrics &amp; Next</strong>.
+                  </li>
+                  <li>
+                    <strong>Unsaved-Changes Protection:</strong> Remix Soup prompts to{' '}
+                    <strong>Save</strong>, <strong>Discard</strong>, or <strong>Cancel</strong>{' '}
+                    before exiting, starting a New project, opening another file, or switching songs
+                    with unsaved edits or lyric changes.
                   </li>
                   <li>
                     <strong>Borderless Fullscreen, Updates, Panels &amp; Themes:</strong> Press{' '}
@@ -391,6 +400,15 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
                     stale <code>[by:Remix Soup]</code> sidecars are removed and any stale Karaoke
                     flag is cleared in <code>database.xml</code> (with backup). Use{' '}
                     <strong>Export .lrc</strong> anytime for manual karaoke export.
+                  </li>
+                  <li>
+                    <strong>Online Fetch (LRCLIB), Whisper AI &amp; Batch Mode:</strong> Pull synced
+                    or plain lyrics from <strong>LRCLIB</strong>, transcribe vocals with built-in{' '}
+                    <strong>Whisper AI</strong> (local <strong>NVIDIA CUDA</strong> / CPU engine or{' '}
+                    <strong>Cloud Whisper</strong>, preferring the separated <code>.vdjstems</code>{' '}
+                    vocal stem), or run <strong>Batch Acquire</strong> from the{' '}
+                    <strong>VDJ Library → Songs</strong> tab to fill missing lyrics across your
+                    database automatically.
                   </li>
                 </ul>
               </div>

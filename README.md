@@ -57,7 +57,7 @@
 
 - **Dual-Waveform Sync &amp; `.vdjstems`:** Overlay a video clip's 100 Hz magenta waveform directly over `A1`'s cyan waveform, run 1-click **`Align Start`** or 2-anchor **`Auto-Stretch Fit`**, and switch **`Full | Aca | Inst`** stems independently per track.
 - **Song Phases &amp; 8 Automix POIs:** Auto-detect color-coded **`PH`** structure blocks (`Type="remix"`) and visually place all 8 canonical VirtualDJ **`AM`** mix-in / mix-out points (`Type="automix"`), automatically remapped around Track Cleaner edits.
-- **Word-by-Word Lyrics &amp; Safe `extra.db` Sync:** Edit phrases on the **`LY`** lane and individual karaoke word timings in the Inspector, drop precision `<mutevocal>` censors with **`Shift+Click`**, and sync safely to VirtualDJ's `extra.db` (`#CUSTOM`) with automatic backups.
+- **Word-by-Word Lyrics, Song Browser &amp; AI Transcription:** Browse all songs in VirtualDJ's database (filter missing lyrics, step with **Prev / Save Lyrics &amp; Next**), edit phrases on the **`LY`** lane and individual karaoke word timings in the Inspector, fetch online synced lyrics via **LRCLIB**, run **built-in vocal-stem Whisper AI** (local NVIDIA CUDA / CPU or Cloud Whisper) in single-track or **Batch** mode, drop precision `<mutevocal>` censors with **`Shift+Click`**, and sync safely to VirtualDJ's `extra.db` (`#CUSTOM`) with automatic backups and **unsaved-changes protection** on exit, New, Open, and song switching.
 - **Custom DX11 Video FX &amp; Auto-Discovery:** Author paired **ON → OFF** Action POIs across 8 built-in custom plugin presets, 12 VirtualDJ built-in FX entries, and any `.dll` + `.ini` plugins discovered in `Plugins64\VideoEffect\`.
 
 ---
@@ -157,18 +157,18 @@ Defined in [`src/shared/videoFx.ts`](src/shared/videoFx.ts) and automatically en
 
 ## Desktop Downloads
 
-Every push to `main` builds and publishes incremental versioned installers on [GitHub Releases](https://github.com/djsoup/remix-soup/releases):
+Every push to `main` builds and publishes the **Windows (x64)** installer automatically (on the self-hosted Windows runner) to [GitHub Releases](https://github.com/djsoup/remix-soup/releases). **macOS (Universal)** and **Linux (x64)** builds are opt-in via manual `workflow_dispatch`:
 
 | Platform | Package | Notes |
 | :--- | :--- | :--- |
-| **Windows (x64)** | `Remix-Soup-Setup-v1.0.<N>.exe` | Per-user NSIS installer with WebView2 bootstrapper &amp; silent install/uninstall smoke test |
-| **macOS (Universal)** | `Remix-Soup-macOS-Universal-v1.0.<N>.dmg` | Native Universal binary (`arm64` + `x86_64`), plus signed `.app.tar.gz` updater bundle |
-| **Linux (x64 AppImage)** | `Remix-Soup-Linux-x64-v1.0.<N>.AppImage` | Portable AppImage built on Ubuntu 22.04 |
-| **Linux (Debian/Ubuntu)** | `Remix-Soup-Linux-x64-v1.0.<N>.deb` | Native `.deb` package |
+| **Windows (x64)** | `Remix-Soup-Setup-v1.0.<N>.exe` | Default release build; per-user NSIS installer with WebView2 bootstrapper &amp; version/size verification |
+| **macOS (Universal)** | `Remix-Soup-macOS-Universal-v1.0.<N>.dmg` | Opt-in (`workflow_dispatch`); native Universal binary (`arm64` + `x86_64`) plus signed `.app.tar.gz` updater bundle |
+| **Linux (x64 AppImage)** | `Remix-Soup-Linux-x64-v1.0.<N>.AppImage` | Opt-in (`workflow_dispatch`); portable AppImage built on Ubuntu 22.04 |
+| **Linux (Debian/Ubuntu)** | `Remix-Soup-Linux-x64-v1.0.<N>.deb` | Opt-in (`workflow_dispatch`); native `.deb` package |
 | **Updater &amp; Verification** | `latest.json` &amp; `SHA256SUMS-v1.0.<N>.txt` | Signed Tauri updater manifest and SHA-256 checksums for all release assets |
 
 > [!NOTE]
-> **Lightweight Tauri v2 Footprint:** Powered by Rust + OS native WebView instead of bundling Chromium, signed CI release artifacts weigh in around **4.65 MB** on Windows (`.exe` zip), **25.1 MB** on macOS (Universal `.dmg` + signed `.app.tar.gz` zip), and **86.3 MB** on Linux (`.AppImage` + `.deb` zip).
+> **Lightweight Tauri v2 Footprint:** Powered by Rust + OS native WebView instead of bundling Chromium, signed CI release artifacts weigh in around **4.65–5.0 MB** on Windows (`.exe`), **25.1 MB** on macOS (Universal `.dmg` + signed `.app.tar.gz` zip), and **86.3 MB** on Linux (`.AppImage` + `.deb` zip).
 
 ---
 
@@ -217,9 +217,9 @@ Remix Soup preserves the `vdj-video-nle` data directory so existing caches, libr
 | Path | Description |
 | :--- | :--- |
 | [`src/renderer/`](src/renderer/) | React 19 UI (`App.tsx`, `styles.css`, `tauriBridge.ts`, hooks, and studio components) |
-| [`src/renderer/components/`](src/renderer/components/) | `HeaderBar`, `MediaBin`, `ProgramMonitor`, `Timeline`, `InspectorPanel`, `CacheModal`, `ManualModal`, `UpdatesModal`, `XmlModal`, `ProjectLoadingBar` |
+| [`src/renderer/components/`](src/renderer/components/) | `HeaderBar`, `MediaBin`, `ProgramMonitor`, `Timeline`, `InspectorPanel`, `CacheModal`, `ExitConfirmModal`, `LyricsAcquireModal`, `ManualModal`, `UpdatesModal`, `XmlModal`, `ProjectLoadingBar` |
 | [`src/shared/`](src/shared/) | Pure TS domain modules &amp; Vitest specs (`vdjedit.ts`, `timelineMath.ts`, `automix.ts`, `songPhases.ts`, `videoFx.ts`, `lyrics.ts`, `types.ts`) |
-| [`src-tauri/src/`](src-tauri/src/) | Rust Tauri v2 backend (`lib.rs`, `media_server.rs`, `paths.rs`, `vdj_database.rs`, `vdj_lyrics.rs`, `vdj_stems.rs`, `vdj_video_fx.rs`, `video_cache.rs`) |
-| [`public/`](public/) &amp; [`assets/`](assets/) | Studio icons, splash screen HTML, and splash background artwork |
-| [`.github/workflows/release.yml`](.github/workflows/release.yml) | Cross-platform CI build, signing, smoke-testing, and incremental GitHub Releases workflow |
+| [`src-tauri/src/`](src-tauri/src/) | Rust Tauri v2 backend (`lib.rs`, `media_server.rs`, `paths.rs`, `ai_lyrics.rs`, `lyrics_online.rs`, `vdj_database.rs`, `vdj_lyrics.rs`, `vdj_stems.rs`, `vdj_video_fx.rs`, `video_cache.rs`) |
+| [`public/`](public/) | Studio icons, splash screen HTML, and splash background artwork |
+| [`.github/workflows/release.yml`](.github/workflows/release.yml) &amp; [`.github/scripts/`](.github/scripts/) | Self-hosted Windows CI, opt-in macOS/Linux builds, signing, and incremental GitHub Releases scripts |
 | [`USER_MANUAL.md`](USER_MANUAL.md) | Complete end-to-end user manual (mirrored inside the in-app **Manual** modal) |

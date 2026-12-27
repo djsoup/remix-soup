@@ -97,12 +97,6 @@ export function installTauriVdjApi(): void {
         defaultPath: args.defaultPath ?? null,
       }),
 
-    saveVdjEditDialog: (args: { defaultPath?: string; content: string }) =>
-      invokeTauri<{ filePath: string } | null>('save_vdj_edit_dialog', {
-        defaultPath: args.defaultPath ?? null,
-        content: args.content,
-      }),
-
     writeTextFile: (args: { filePath: string; content: string }) =>
       invokeTauri<{ filePath: string }>('write_text_file', {
         filePath: args.filePath,
@@ -242,8 +236,6 @@ export function installTauriVdjApi(): void {
     toggleFullscreen: () => invokeTauri<boolean>('window_toggle_fullscreen'),
 
     minimizeWindow: () => invokeTauri<void>('window_minimize'),
-
-    closeWindow: () => invokeTauri<void>('window_close'),
 
     confirmCloseWindow: () => invokeTauri<void>('window_confirm_close'),
 
