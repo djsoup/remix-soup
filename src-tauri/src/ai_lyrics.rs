@@ -805,7 +805,11 @@ impl AiLyricsManager {
                     }
                 }
                 if stderr_tail.len() > 2000 {
-                    stderr_tail.drain(..1000);
+                    let mut cut = 1000.min(stderr_tail.len());
+                    while cut < stderr_tail.len() && !stderr_tail.is_char_boundary(cut) {
+                        cut += 1;
+                    }
+                    stderr_tail.drain(..cut);
                 }
                 stderr_tail.push_str(&line);
                 stderr_tail.push('\n');

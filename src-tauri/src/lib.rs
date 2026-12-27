@@ -1269,10 +1269,16 @@ async fn rename_vdj_edit_file(
                         .to_string()
                 };
 
-                let pass1 = stamp_size(&with_path, with_path.len());
-                let pass2 = stamp_size(&pass1, pass1.len());
-                let _ = write_text_file_atomic(&new_p, &pass2);
-                updated_content = Some(pass2);
+                let mut stamped = with_path;
+                for _ in 0..5 {
+                    let byte_len = stamped.len();
+                    stamped = stamp_size(&stamped, byte_len);
+                    if stamped.len() == byte_len {
+                        break;
+                    }
+                }
+                write_text_file_atomic(&new_p, &stamped)?;
+                updated_content = Some(stamped);
             } else {
                 updated_content = Some(xml);
             }

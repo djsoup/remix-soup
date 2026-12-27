@@ -533,13 +533,17 @@ pub fn extract_vdj_edits_from_database_xml(content: &str) -> Vec<VdjLibraryEditE
         if fp_val_end != idx + 8 {
             continue;
         }
-        let Some(song_end_rel) = content[open_end..].find("</Song>") else {
-            continue;
-        };
-        let song_end = open_end + song_end_rel;
-
+        let is_self_closing = content[song_start..open_end].trim_end().ends_with('/');
         let fp = unescape_xml(&content[fp_val_start..fp_val_end]);
-        let block = &content[song_start..song_end + 7];
+        let block = if is_self_closing {
+            &content[song_start..=open_end]
+        } else {
+            let Some(song_end_rel) = content[open_end + 1..].find("</Song>") else {
+                continue;
+            };
+            let song_end = open_end + 1 + song_end_rel;
+            &content[song_start..song_end + 7]
+        };
         let meta = parse_song_block(block, &fp);
 
         let (exists, file_size) = match fs::metadata(&fp) {
@@ -600,8 +604,14 @@ pub fn lookup_in_xml_content(content: &str, normalized_target: &str) -> Option<V
 
     let idx = found_idx?;
     let song_start = content[..idx].rfind("<Song")?;
-    let song_end = idx + content[idx..].find("</Song>")?;
-    let block = &content[song_start..song_end + 7];
+    let open_tag_end = idx + content[idx..].find('>')?;
+    let is_self_closing = content[song_start..open_tag_end].trim_end().ends_with('/');
+    let block = if is_self_closing {
+        &content[song_start..=open_tag_end]
+    } else {
+        let song_end = open_tag_end + 1 + content[open_tag_end + 1..].find("</Song>")?;
+        &content[song_start..song_end + 7]
+    };
     Some(parse_song_block(block, normalized_target))
 }
 
@@ -1420,5 +1430,19 @@ mod tests {
         let db = r#"<Song FilePath="D:\Music\Don&apos;t Stop.mp3"><Tags Title="Don't Stop" /></Song>"#;
         let found = lookup_in_xml_content(db, r"d:\music\don't stop.mp3").unwrap();
         assert_eq!(found.title.as_deref(), Some("Don't Stop"));
+    }
+
+    #[test]
+    fn lookup_handles_self_closing_song_without_bleeding_into_next_song() {
+        let db = r#"<VirtualDJ_Database Version="2024">
+  <Song FilePath="D:\Music\Empty.mp3" FileSize="100" />
+  <Song FilePath="D:\Music\Next.mp3" FileSize="200">
+    <Tags Title="Wrong Track" />
+    <Scan AudioSig="AQIDBAUGBwgJCgsMDQ4PEB-A" />
+  </Song>
+</VirtualDJ_Database>"#;
+        let found = lookup_in_xml_content(db, r"D:\Music\Empty.mp3").unwrap();
+        assert_eq!(found.title, None);
+        assert_eq!(found.audio_sig, None);
     }
 }

@@ -239,32 +239,69 @@ fn resolve_draft_key(audio_sig: &str, file_path: &str, edit_file_path: &str) -> 
     None
 }
 
-fn save_pending_lyric_draft(audio_sig: &str, file_path: &str, edit_file_path: &str, vdj_words_text: &str) {
+fn save_pending_lyric_draft(
+    audio_sig: &str,
+    file_path: &str,
+    edit_file_path: &str,
+    vdj_words_text: &str,
+) -> Result<(), String> {
     if vdj_words_text.trim().is_empty() {
-        return;
+        return Err("No lyric words to save as draft.".to_string());
     }
     let payload = if vdj_words_text.trim_start().starts_with("#CUSTOM") {
         vdj_words_text.to_string()
     } else {
         format!("#CUSTOM\n{}\n", vdj_words_text.trim())
     };
-    if let Some(key) = resolve_draft_key(audio_sig, file_path, edit_file_path) {
-        let _ = write_text_file_atomic(&draft_file_path_for_key(&key), &payload);
-        let saved_at_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let meta = DraftMeta {
-            audio_sig: (!audio_sig.trim().is_empty()).then(|| audio_sig.trim().to_string()),
-            file_path: (!file_path.trim().is_empty()).then(|| normalize_path_str(file_path)),
-            edit_file_path: (!edit_file_path.trim().is_empty()).then(|| normalize_path_str(edit_file_path)),
-            title: None,
-            artist: None,
-            saved_at_ms,
-        };
-        if let Ok(json) = serde_json::to_string(&meta) {
-            let _ = write_text_file_atomic(&draft_meta_path_for_key(&key), &json);
-        }
+    let key = resolve_draft_key(audio_sig, file_path, edit_file_path)
+        .ok_or_else(|| "Could not determine a unique key for this lyric draft.".to_string())?;
+    write_text_file_atomic(&draft_file_path_for_key(&key), &payload)?;
+    let saved_at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let meta = DraftMeta {
+        audio_sig: (!audio_sig.trim().is_empty()).then(|| audio_sig.trim().to_string()),
+        file_path: (!file_path.trim().is_empty()).then(|| normalize_path_str(file_path)),
+        edit_file_path: (!edit_file_path.trim().is_empty()).then(|| normalize_path_str(edit_file_path)),
+        title: None,
+        artist: None,
+        saved_at_ms,
+    };
+    let json = serde_json::to_string(&meta).map_err(|e| format!("Failed to serialize draft metadata: {e}"))?;
+    write_text_file_atomic(&draft_meta_path_for_key(&key), &json)?;
+    Ok(())
+}
+
+fn extract_drive_prefix(path: &str) -> Option<&str> {
+    let b = path.as_bytes();
+    if b.len() >= 3
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && (b[2] == b'\\' || b[2] == b'/')
+    {
+        Some(&path[..3])
+    } else if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        Some(&path[..2])
+    } else {
+        None
+    }
+}
+
+fn draft_save_error(
+    err: String,
+    audio_sig: &str,
+    extra_db_path: Option<String>,
+) -> SyncLyricsToVdjResult {
+    SyncLyricsToVdjResult {
+        ok: false,
+        reason: Some("error".to_string()),
+        message: format!("Could not save pending lyric draft: {err}"),
+        extra_db_path,
+        backup_path: None,
+        audio_sig: (!audio_sig.is_empty()).then(|| audio_sig.to_string()),
+        word_count: None,
+        removed_sidecar_lrc_count: None,
     }
 }
 
@@ -450,14 +487,7 @@ pub fn lookup_vdj_lyrics(args: LookupLyricsArgs) -> Option<VdjRawLyricsResult> {
     let mut extra_db_candidate: Option<(String, String, u128)> = None;
     if !audio_sig.is_empty() {
         if let Some(lid) = decode_vdj_audio_sig_to_lid(&audio_sig) {
-            let prefer_drive = if file_path.len() >= 3
-                && file_path.as_bytes()[0].is_ascii_alphabetic()
-                && file_path.as_bytes()[1] == b':'
-            {
-                Some(&file_path[..3])
-            } else {
-                None
-            };
+            let prefer_drive = extract_drive_prefix(&file_path);
             for extra_path in discover_vdj_extra_db_paths(prefer_drive) {
                 if let Some(xml) = query_lyrics_from_extra_db(&extra_path, &lid) {
                     let mt = file_mtime_ms(Path::new(&extra_path));
@@ -599,7 +629,9 @@ pub fn sync_lyrics_to_vdj_extra_db(args: SyncLyricsArgs) -> SyncLyricsToVdjResul
     let audio_sig = resolve_audio_sig(&file_path, args.audio_sig.as_deref().unwrap_or(""));
 
     if args.draft_only {
-        save_pending_lyric_draft(&audio_sig, &file_path, &edit_file_path, &vdj_words_text);
+        if let Err(err) = save_pending_lyric_draft(&audio_sig, &file_path, &edit_file_path, &vdj_words_text) {
+            return draft_save_error(err, &audio_sig, None);
+        }
         let word_count = vdj_words_text
             .lines()
             .filter(|l| l.trim().starts_with('['))
@@ -617,7 +649,9 @@ pub fn sync_lyrics_to_vdj_extra_db(args: SyncLyricsArgs) -> SyncLyricsToVdjResul
     }
 
     if is_virtual_dj_running() {
-        save_pending_lyric_draft(&audio_sig, &file_path, &edit_file_path, &vdj_words_text);
+        if let Err(err) = save_pending_lyric_draft(&audio_sig, &file_path, &edit_file_path, &vdj_words_text) {
+            return draft_save_error(err, &audio_sig, None);
+        }
         return SyncLyricsToVdjResult {
             ok: false,
             reason: Some("vdj-running".to_string()),
@@ -634,7 +668,9 @@ pub fn sync_lyrics_to_vdj_extra_db(args: SyncLyricsArgs) -> SyncLyricsToVdjResul
         .then(|| decode_vdj_audio_sig_to_lid(&audio_sig))
         .flatten()
     else {
-        save_pending_lyric_draft(&audio_sig, &file_path, &edit_file_path, &vdj_words_text);
+        if let Err(err) = save_pending_lyric_draft(&audio_sig, &file_path, &edit_file_path, &vdj_words_text) {
+            return draft_save_error(err, &audio_sig, None);
+        }
         return SyncLyricsToVdjResult {
             ok: false,
             reason: Some("no-audiosig".to_string()),
@@ -647,14 +683,7 @@ pub fn sync_lyrics_to_vdj_extra_db(args: SyncLyricsArgs) -> SyncLyricsToVdjResul
         };
     };
 
-    let prefer_drive = if file_path.len() >= 3
-        && file_path.as_bytes()[0].is_ascii_alphabetic()
-        && file_path.as_bytes()[1] == b':'
-    {
-        Some(&file_path[..3])
-    } else {
-        None
-    };
+    let prefer_drive = extract_drive_prefix(&file_path);
     let extra_dbs = discover_vdj_extra_db_paths(prefer_drive);
 
     let mut target_db_path: Option<String> = None;
@@ -676,7 +705,9 @@ pub fn sync_lyrics_to_vdj_extra_db(args: SyncLyricsArgs) -> SyncLyricsToVdjResul
     }
 
     let Some(target_db_path) = target_db_path.filter(|p| Path::new(p).is_file()) else {
-        save_pending_lyric_draft(&audio_sig, &file_path, &edit_file_path, &vdj_words_text);
+        if let Err(err) = save_pending_lyric_draft(&audio_sig, &file_path, &edit_file_path, &vdj_words_text) {
+            return draft_save_error(err, &audio_sig, None);
+        }
         return SyncLyricsToVdjResult {
             ok: false,
             reason: Some("no-db".to_string()),
@@ -693,7 +724,9 @@ pub fn sync_lyrics_to_vdj_extra_db(args: SyncLyricsArgs) -> SyncLyricsToVdjResul
         let side = format!("{target_db_path}{suffix}");
         if let Ok(st) = fs::metadata(&side) {
             if st.len() > 0 {
-                save_pending_lyric_draft(&audio_sig, &file_path, &edit_file_path, &vdj_words_text);
+                if let Err(err) = save_pending_lyric_draft(&audio_sig, &file_path, &edit_file_path, &vdj_words_text) {
+                    return draft_save_error(err, &audio_sig, Some(target_db_path));
+                }
                 return SyncLyricsToVdjResult {
                     ok: false,
                     reason: Some("db-busy".to_string()),
@@ -879,14 +912,7 @@ pub fn sync_all_pending_lyric_drafts() -> BatchSyncDraftsResult {
             continue;
         };
 
-        let prefer_drive = if file_path.len() >= 3
-            && file_path.as_bytes()[0].is_ascii_alphabetic()
-            && file_path.as_bytes()[1] == b':'
-        {
-            Some(&file_path[..3])
-        } else {
-            None
-        };
+        let prefer_drive = extract_drive_prefix(&file_path);
 
         let mut target_db = None;
         for cand in &extra_dbs {
@@ -1113,5 +1139,13 @@ mod tests {
         let xml = query_lyrics_from_extra_db(&db_path.to_string_lossy(), &lid).unwrap();
         assert!(xml.contains("Hello"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extracts_drive_prefix_safely_for_unicode_paths() {
+        assert_eq!(extract_drive_prefix("C:é.mp3"), Some("C:"));
+        assert_eq!(extract_drive_prefix("D:\\Track.mp3"), Some("D:\\"));
+        assert_eq!(extract_drive_prefix("D:/Track.mp3"), Some("D:/"));
+        assert_eq!(extract_drive_prefix("/home/track.mp3"), None);
     }
 }

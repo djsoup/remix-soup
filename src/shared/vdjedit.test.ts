@@ -977,4 +977,82 @@ describe('vdjedit XML parser & serializer', () => {
     expect(reparsed.videoFxClips[0].preset).toBe('soup');
     expect(reparsed.videoFxClips[0].sliders).toEqual({ 1: 100, 2: 23 });
   });
+
+  it('round-trips custom (VDJFX) clips intact through serialize -> parse -> serialize', () => {
+    const doc = parseVdjEditXml(SAMPLE_VIDEO_EDIT);
+    doc.videoFxClips = [
+      {
+        id: 'fx_custom_1',
+        preset: 'custom',
+        vdjName: 'My Flash',
+        label: 'My Flash',
+        pos: 4.0,
+        length: 2.5,
+        syntax: 'custom',
+        customOnAction: "set '$fx_on' 1 & video_fx 'strobe' on",
+        customOffAction: "set '$fx_on' 0 & video_fx 'strobe' off",
+      },
+    ];
+    const xml1 = serializeVdjEditXml(doc);
+    expect(xml1).toContain('Name="My Flash On (VDJFX)"');
+    expect(xml1).toContain('Name="My Flash Off (VDJFX)"');
+
+    const reparsed = parseVdjEditXml(xml1);
+    expect(reparsed.videoFxClips).toHaveLength(1);
+    expect(reparsed.videoFxClips[0]).toMatchObject({
+      preset: 'custom',
+      syntax: 'custom',
+      label: 'My Flash',
+      customOnAction: "set '$fx_on' 1 & video_fx 'strobe' on",
+      customOffAction: "set '$fx_on' 0 & video_fx 'strobe' off",
+    });
+
+    const xml2 = serializeVdjEditXml(reparsed);
+    expect(xml2).toContain('Name="My Flash On (VDJFX)"');
+    expect(xml2).toContain('Action="set &apos;$fx_on&apos; 1 &amp; video_fx &apos;strobe&apos; on"');
+    expect(xml2).toContain('Action="set &apos;$fx_on&apos; 0 &amp; video_fx &apos;strobe&apos; off"');
+  });
+
+  it('preserves $var, $&, and $$ literals in POI names and actions without JS replace corruption', () => {
+    const doc = parseVdjEditXml(SAMPLE_VIDEO_EDIT);
+    doc.videoFxClips = [
+      {
+        id: 'fx_dollar',
+        preset: 'custom',
+        vdjName: 'Dollar $& $$',
+        label: 'Dollar $& $$',
+        pos: 2.0,
+        length: 1.5,
+        syntax: 'custom',
+        customOnAction: "set '$var' 1 & log '$& $$ $1'",
+        customOffAction: "set '$var' 0",
+      },
+    ];
+    const xml = serializeVdjEditXml(doc);
+    expect(xml).toContain('Name="Dollar $&amp; $$ On (VDJFX)"');
+    expect(xml).toContain('Action="set &apos;$var&apos; 1 &amp; log &apos;$&amp; $$ $1&apos;"');
+    expect(xml).not.toContain('</dbi> $$');
+  });
+
+  it('converges <dbi FileSize="..."> to the exact UTF-8 byte length across a 999->1000 digit boundary', () => {
+    const encoder = new TextEncoder();
+    let convergedCount = 0;
+    for (let padLen = 100; padLen < 1200; padLen += 1) {
+      const doc = parseVdjEditXml(SAMPLE_VIDEO_EDIT);
+      doc.rawDbiXml = `<dbi FilePath="D:\\test.vdjedit" Flag="64">\r\n\t\t<Tags Comment="${'a'.repeat(padLen)}" />\r\n\t</dbi>`;
+      const xml = serializeVdjEditXml(doc);
+      const match = xml.match(/<dbi\b[^>]*\bFileSize="(\d+)"/);
+      expect(match).not.toBeNull();
+      const stamped = Number(match![1]);
+      const actual = encoder.encode(xml).length;
+      if (actual >= 1000) {
+        expect(stamped).toBe(actual);
+        convergedCount++;
+        if (actual >= 1005) break;
+      } else {
+        expect(stamped).toBe(actual);
+      }
+    }
+    expect(convergedCount).toBeGreaterThan(0);
+  });
 });
