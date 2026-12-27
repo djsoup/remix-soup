@@ -185,6 +185,15 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
   const [targetBeats, setTargetBeats] = useState<number>(8);
   const [stretchMode, setStretchMode] = useState<boolean>(false);
   const [targetLayer, setTargetLayer] = useState<number>(0);
+  const safeTargetLayer = videoLayers.some((l) => l.index === targetLayer)
+    ? targetLayer
+    : (videoLayers[0]?.index ?? 0);
+
+  useEffect(() => {
+    if (safeTargetLayer !== targetLayer) {
+      setTargetLayer(safeTargetLayer);
+    }
+  }, [safeTargetLayer, targetLayer]);
   const [lyricQuery, setLyricQuery] = useState<string>('');
   const activeLyricRowRef = useRef<HTMLDivElement | null>(null);
 
@@ -269,7 +278,7 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
       sourcelen,
       targetLength,
       mode: stretchMode ? 'stretch' : 'normal',
-      layer: targetLayer,
+      layer: safeTargetLayer,
     });
     onChangeMonitorTab('program');
   };
@@ -869,7 +878,7 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
 
                 <select
                   className="snap-select"
-                  value={targetLayer}
+                  value={safeTargetLayer}
                   onChange={(e) => setTargetLayer(Number(e.target.value))}
                   title="Target video layer"
                 >

@@ -428,7 +428,6 @@ export const Timeline: React.FC<TimelineProps> = ({
 }) => {
   const [pxPerSec, setPxPerSec] = useState(32);
   const [newEditBeats, setNewEditBeats] = useState(4);
-  const [quickPhaseKind, setQuickPhaseKind] = useState<SongPhaseKind>('chorus');
   const [editingLyricId, setEditingLyricId] = useState<string | null>(null);
   const [editingLyricText, setEditingLyricText] = useState<string>('');
   const [contextMenu, setContextMenu] = useState<TimelineContextMenuState | null>(null);
@@ -1366,14 +1365,17 @@ export const Timeline: React.FC<TimelineProps> = ({
           </button>
           <select
             className="snap-select"
-            value={quickPhaseKind}
+            value=""
             onChange={(e) => {
-              const kind = e.target.value as SongPhaseKind;
-              setQuickPhaseKind(kind);
+              const kind = e.target.value as SongPhaseKind | '';
+              if (!kind) return;
               onAddSongPhase(kind);
             }}
             title="Drop a Song Phase marker (VirtualDJ Remix POI) at playhead"
           >
+            <option value="" disabled>
+              + Phase…
+            </option>
             {SONG_PHASE_PRESETS.filter((p) => p.kind !== 'custom').map((p) => (
               <option key={p.kind} value={p.kind}>
                 + {p.label}

@@ -21,6 +21,7 @@ import {
   VolumeX,
   Wand2,
 } from 'lucide-react';
+import { NumericInput } from './NumericInput';
 import type {
   AudioEditClip,
   AudioEditKind,
@@ -471,19 +472,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     )
                   }
                 />
-                <input
-                  type="number"
+                <NumericInput
                   className="speed-num-input"
                   min={0.1}
                   max={8}
                   step={0.01}
-                  value={Number(currentSpeed.toFixed(3))}
-                  onChange={(e) => {
-                    const v = parseFloat(e.target.value);
-                    if (Number.isFinite(v) && v >= 0.1 && v <= 8) {
-                      onApplyVideoSpeed(selectedVideo.id, v, speedAnchor);
-                    }
-                  }}
+                  decimals={3}
+                  value={currentSpeed}
+                  onCommit={(v) => onApplyVideoSpeed(selectedVideo.id, v, speedAnchor)}
                 />
               </div>
 
@@ -593,69 +589,51 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <div className="insp-grid">
               <label className="insp-field">
                 <span>Timeline Pos (s)</span>
-                <input
-                  type="number"
+                <NumericInput
                   step={0.01}
                   min={0}
-                  value={Number(selectedVideo.pos.toFixed(4))}
-                  onChange={(e) => {
-                    const v = parseFloat(e.target.value);
-                    if (Number.isFinite(v) && v >= 0) {
-                      onUpdateVideoClip(selectedVideo.id, { pos: v });
-                    }
-                  }}
+                  decimals={4}
+                  value={selectedVideo.pos}
+                  onCommit={(v) => onUpdateVideoClip(selectedVideo.id, { pos: v })}
                 />
               </label>
 
               <label className="insp-field">
                 <span>Length (s)</span>
-                <input
-                  type="number"
+                <NumericInput
                   step={0.01}
                   min={0.05}
-                  value={Number(selectedVideo.length.toFixed(4))}
-                  onChange={(e) => {
-                    const v = parseFloat(e.target.value);
-                    if (Number.isFinite(v) && v >= 0.05) {
-                      onUpdateVideoClip(selectedVideo.id, { length: v });
-                    }
-                  }}
+                  decimals={4}
+                  value={selectedVideo.length}
+                  onCommit={(v) => onUpdateVideoClip(selectedVideo.id, { length: v })}
                 />
               </label>
 
               <label className="insp-field">
                 <span>Source In (s)</span>
-                <input
-                  type="number"
+                <NumericInput
                   step={0.005}
                   min={0}
-                  value={Number(selectedVideo.sourcepos.toFixed(4))}
-                  onChange={(e) => {
-                    const v = parseFloat(e.target.value);
-                    if (Number.isFinite(v) && v >= 0) {
-                      onUpdateVideoClip(selectedVideo.id, { sourcepos: v });
-                    }
-                  }}
+                  decimals={4}
+                  value={selectedVideo.sourcepos}
+                  onCommit={(v) => onUpdateVideoClip(selectedVideo.id, { sourcepos: v })}
                 />
               </label>
 
               <label className="insp-field">
                 <span>Source Len (s)</span>
-                <input
-                  type="number"
+                <NumericInput
                   step={0.01}
                   min={0.05}
+                  decimals={4}
                   disabled={selectedVideo.mode !== 'stretch'}
-                  value={Number((selectedVideo.sourcelen ?? selectedVideo.length).toFixed(4))}
-                  onChange={(e) => {
-                    const v = parseFloat(e.target.value);
-                    if (Number.isFinite(v) && v >= 0.05) {
-                      onUpdateVideoClip(selectedVideo.id, {
-                        sourcelen: v,
-                        mode: 'stretch',
-                      });
-                    }
-                  }}
+                  value={selectedVideo.sourcelen ?? selectedVideo.length}
+                  onCommit={(v) =>
+                    onUpdateVideoClip(selectedVideo.id, {
+                      sourcelen: v,
+                      mode: 'stretch',
+                    })
+                  }
                 />
               </label>
             </div>
@@ -760,33 +738,23 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <div className="insp-grid">
               <label className="insp-field">
                 <span>Start Pos (s)</span>
-                <input
-                  type="number"
+                <NumericInput
                   step={0.01}
                   min={0}
-                  value={Number(selectedAudio.pos.toFixed(4))}
-                  onChange={(e) => {
-                    const v = parseFloat(e.target.value);
-                    if (Number.isFinite(v) && v >= 0) {
-                      onUpdateAudioEdit(selectedAudio.id, { pos: v });
-                    }
-                  }}
+                  decimals={4}
+                  value={selectedAudio.pos}
+                  onCommit={(v) => onUpdateAudioEdit(selectedAudio.id, { pos: v })}
                 />
               </label>
 
               <label className="insp-field">
                 <span>Length (s)</span>
-                <input
-                  type="number"
+                <NumericInput
                   step={0.01}
                   min={0.05}
-                  value={Number(selectedAudio.length.toFixed(4))}
-                  onChange={(e) => {
-                    const v = parseFloat(e.target.value);
-                    if (Number.isFinite(v) && v >= 0.05) {
-                      onUpdateAudioEdit(selectedAudio.id, { length: v });
-                    }
-                  }}
+                  decimals={4}
+                  value={selectedAudio.length}
+                  onCommit={(v) => onUpdateAudioEdit(selectedAudio.id, { length: v })}
                 />
               </label>
             </div>
@@ -794,18 +762,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             {selectedAudio.kind === 'loop' && (
               <label className="insp-field">
                 <span>Loop Repeat Count (XML loop=&quot;N&quot;)</span>
-                <input
-                  type="number"
+                <NumericInput
                   min={1}
                   max={32}
                   step={1}
+                  integer
                   value={selectedAudio.loop ?? 2}
-                  onChange={(e) => {
-                    const v = parseInt(e.target.value, 10);
-                    if (Number.isFinite(v) && v >= 1) {
-                      onUpdateAudioEdit(selectedAudio.id, { loop: v });
-                    }
-                  }}
+                  onCommit={(v) => onUpdateAudioEdit(selectedAudio.id, { loop: v })}
                 />
               </label>
             )}
@@ -1070,33 +1033,23 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <div className="insp-grid">
                 <label className="insp-field">
                   <span>ON POI Pos (s)</span>
-                  <input
-                    type="number"
+                  <NumericInput
                     step={0.01}
                     min={0}
-                    value={Number(selectedVfx.pos.toFixed(4))}
-                    onChange={(e) => {
-                      const v = parseFloat(e.target.value);
-                      if (Number.isFinite(v) && v >= 0) {
-                        onUpdateVideoFx(selectedVfx.id, { pos: v });
-                      }
-                    }}
+                    decimals={4}
+                    value={selectedVfx.pos}
+                    onCommit={(v) => onUpdateVideoFx(selectedVfx.id, { pos: v })}
                   />
                 </label>
 
                 <label className="insp-field">
                   <span>Duration (s)</span>
-                  <input
-                    type="number"
+                  <NumericInput
                     step={0.01}
                     min={0.05}
-                    value={Number(selectedVfx.length.toFixed(4))}
-                    onChange={(e) => {
-                      const v = parseFloat(e.target.value);
-                      if (Number.isFinite(v) && v >= 0.05) {
-                        onUpdateVideoFx(selectedVfx.id, { length: v });
-                      }
-                    }}
+                    decimals={4}
+                    value={selectedVfx.length}
+                    onCommit={(v) => onUpdateVideoFx(selectedVfx.id, { length: v })}
                   />
                 </label>
               </div>
@@ -1238,17 +1191,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
             <label className="insp-field">
               <span>Start Position (s)</span>
-              <input
-                type="number"
+              <NumericInput
                 step={0.01}
                 min={0}
-                value={Number(selectedPhase.pos.toFixed(4))}
-                onChange={(e) => {
-                  const v = parseFloat(e.target.value);
-                  if (Number.isFinite(v) && v >= 0) {
-                    onUpdateSongPhase(selectedPhase.id, { pos: v });
-                  }
-                }}
+                decimals={4}
+                value={selectedPhase.pos}
+                onCommit={(v) => onUpdateSongPhase(selectedPhase.id, { pos: v })}
               />
             </label>
 
@@ -1398,38 +1346,32 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <div className="insp-grid-2">
               <label className="insp-field">
                 <span>Start (s)</span>
-                <input
-                  type="number"
+                <NumericInput
                   step="0.05"
                   min={0}
-                  value={Number(selectedLyric.start.toFixed(3))}
-                  onChange={(e) => {
-                    const v = Math.max(0, Number(e.target.value));
-                    if (Number.isFinite(v)) {
-                      onUpdateLyricLine(selectedLyric.id, {
-                        start: Math.min(v, selectedLyric.end - 0.15),
-                        end: selectedLyric.end,
-                      });
-                    }
-                  }}
+                  decimals={3}
+                  value={selectedLyric.start}
+                  onCommit={(v) =>
+                    onUpdateLyricLine(selectedLyric.id, {
+                      start: Math.min(v, selectedLyric.end - 0.15),
+                      end: selectedLyric.end,
+                    })
+                  }
                 />
               </label>
               <label className="insp-field">
                 <span>End (s)</span>
-                <input
-                  type="number"
+                <NumericInput
                   step="0.05"
                   min={selectedLyric.start + 0.15}
-                  value={Number(selectedLyric.end.toFixed(3))}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    if (Number.isFinite(v)) {
-                      onUpdateLyricLine(selectedLyric.id, {
-                        start: selectedLyric.start,
-                        end: Math.max(selectedLyric.start + 0.15, v),
-                      });
-                    }
-                  }}
+                  decimals={3}
+                  value={selectedLyric.end}
+                  onCommit={(v) =>
+                    onUpdateLyricLine(selectedLyric.id, {
+                      start: selectedLyric.start,
+                      end: Math.max(selectedLyric.start + 0.15, v),
+                    })
+                  }
                 />
               </label>
             </div>
@@ -1510,36 +1452,30 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           if (e.key === 'Enter') e.currentTarget.blur();
                         }}
                       />
-                      <input
+                      <NumericInput
                         className="lyric-word-time-in"
-                        type="number"
                         step="0.05"
                         min={0}
+                        decimals={2}
                         title="Word start (s)"
-                        value={Number(w.start.toFixed(2))}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
-                          if (Number.isFinite(v)) {
-                            onUpdateLyricWord(selectedLyric.id, w.id, { start: Math.max(0, v) });
-                          }
-                        }}
+                        value={w.start}
+                        onCommit={(v) =>
+                          onUpdateLyricWord(selectedLyric.id, w.id, { start: Math.max(0, v) })
+                        }
                       />
                       <span className="lyric-word-dash">–</span>
-                      <input
+                      <NumericInput
                         className="lyric-word-time-in"
-                        type="number"
                         step="0.05"
                         min={0}
+                        decimals={2}
                         title="Word end (s)"
-                        value={Number(w.end.toFixed(2))}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
-                          if (Number.isFinite(v)) {
-                            onUpdateLyricWord(selectedLyric.id, w.id, {
-                              end: Math.max(w.start + 0.03, v),
-                            });
-                          }
-                        }}
+                        value={w.end}
+                        onCommit={(v) =>
+                          onUpdateLyricWord(selectedLyric.id, w.id, {
+                            end: Math.max(w.start + 0.03, v),
+                          })
+                        }
                       />
                     </div>
                   ))}
@@ -1658,17 +1594,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
               <label className="insp-field">
                 <span>Position (s) • {formatTimecode(selectedAutomix.pos)}</span>
-                <input
-                  type="number"
+                <NumericInput
                   step="0.05"
                   min={0}
-                  value={Number(selectedAutomix.pos.toFixed(4))}
-                  onChange={(e) => {
-                    const v = Math.max(0, Number(e.target.value));
-                    if (Number.isFinite(v)) {
-                      onUpdateAutomixPoi(selectedAutomix.id, { pos: v });
-                    }
-                  }}
+                  decimals={4}
+                  value={selectedAutomix.pos}
+                  onCommit={(v) => onUpdateAutomixPoi(selectedAutomix.id, { pos: Math.max(0, v) })}
                 />
               </label>
 
@@ -1771,14 +1702,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             )}
             <label className="insp-field">
               <span>Beatgrid Anchor / Phase (s)</span>
-              <input
-                type="number"
+              <NumericInput
                 step={0.005}
-                value={Number(phase.toFixed(4))}
-                onChange={(e) => {
-                  const v = parseFloat(e.target.value);
-                  if (Number.isFinite(v)) onChangePhase(v);
-                }}
+                decimals={4}
+                value={phase}
+                onCommit={onChangePhase}
               />
             </label>
             <p className="insp-hint">
