@@ -9,6 +9,10 @@ priv fn resolve_default_dist_dir() -> str needs { std.sys.Fs, std.sys.Process } 
     }
     if (try std.sys.Process.self_path()) is .Ok(exe_path) {
         if remix_core.parent_dir_of(exe_path) is .Some(exe_dir) {
+            let c0: str = remix_core.join_win_path(exe_dir, "dist")
+            if remix_core.is_file(remix_core.join_win_path(c0, "index.html")) {
+                return remix_core.normalize_path_str(c0)
+            }
             let c1: str = remix_core.join_win_path(remix_core.join_win_path(exe_dir, "frontend"), "dist")
             if remix_core.is_file(remix_core.join_win_path(c1, "index.html")) {
                 return remix_core.normalize_path_str(c1)

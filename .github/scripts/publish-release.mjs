@@ -9,18 +9,13 @@ const {
   TAG: tag = '',
   VERSION: version = '',
   RELEASE_NUM: releaseNum = '',
-  WIN_FILE: winFile = '',
-  MAC_DMG: macDmg = '',
-  MAC_UPDATER: macUpdater = '',
-  LINUX_APPIMAGE: linuxAppImage = '',
-  LINUX_DEB: linuxDeb = '',
+  WIN_INSTALLER_FILE: winInstallerFile = '',
+  WIN_PORTABLE_FILE: winPortableFile = '',
   SHA_FILE: shaFile = '',
-  BUILD_MACOS: buildMacos = 'false',
-  BUILD_LINUX: buildLinux = 'false',
   IS_PRERELEASE: isPrerelease = 'false',
 } = process.env;
 
-if (!GH_TOKEN || !repo || !sha || !tag || !version || !winFile || !shaFile) {
+if (!GH_TOKEN || !repo || !sha || !tag || !version || !winInstallerFile || !winPortableFile || !shaFile) {
   console.error('Missing required environment variables for publish-release.mjs.');
   process.exit(1);
 }
@@ -35,20 +30,10 @@ const requireAsset = (fileName) => {
   return full;
 };
 
-const existsAsset = (fileName) => Boolean(fileName) && fs.existsSync(path.join(assetsDir, fileName));
+requireAsset(winInstallerFile);
+requireAsset(winPortableFile);
 
-requireAsset(winFile);
-if (buildMacos === 'true') requireAsset(macDmg);
-if (buildLinux === 'true') {
-  requireAsset(linuxAppImage);
-  requireAsset(linuxDeb);
-}
-
-const shaTargets = [winFile];
-if (existsAsset(macDmg)) shaTargets.push(macDmg);
-if (existsAsset(linuxAppImage)) shaTargets.push(linuxAppImage);
-if (existsAsset(linuxDeb)) shaTargets.push(linuxDeb);
-
+const shaTargets = [winInstallerFile, winPortableFile];
 const shaLines = shaTargets.map((fileName) => {
   const data = fs.readFileSync(path.join(assetsDir, fileName));
   const digest = crypto.createHash('sha256').update(data).digest('hex');
@@ -56,61 +41,16 @@ const shaLines = shaTargets.map((fileName) => {
 });
 fs.writeFileSync(path.join(assetsDir, shaFile), `${shaLines.join('\n')}\n`, 'utf8');
 
-const readSig = (fileName) => {
-  if (!fileName) return null;
-  const sigPath = path.join(assetsDir, `${fileName}.sig`);
-  return fs.existsSync(sigPath) ? fs.readFileSync(sigPath, 'utf8').trim() : null;
-};
-
-const base = `https://github.com/${repo}/releases/download/${tag}/`;
-const platforms = {};
-
-const winSig = readSig(winFile);
-if (winSig) {
-  platforms['windows-x86_64'] = { signature: winSig, url: base + winFile };
-  platforms['windows-x86_64-nsis'] = { signature: winSig, url: base + winFile };
-}
-const macSig = readSig(macUpdater);
-if (macSig) {
-  platforms['darwin-aarch64'] = { signature: macSig, url: base + macUpdater };
-  platforms['darwin-x86_64'] = { signature: macSig, url: base + macUpdater };
-  platforms['darwin-universal'] = { signature: macSig, url: base + macUpdater };
-}
-const linSig = readSig(linuxAppImage);
-if (linSig) {
-  platforms['linux-x86_64'] = { signature: linSig, url: base + linuxAppImage };
-  platforms['linux-x86_64-appimage'] = { signature: linSig, url: base + linuxAppImage };
-}
-
-if (Object.keys(platforms).length > 0) {
-  fs.writeFileSync(
-    path.join(assetsDir, 'latest.json'),
-    `${JSON.stringify(
-      {
-        version,
-        notes: `Remix Soup ${tag}`,
-        pub_date: new Date().toISOString(),
-        platforms,
-      },
-      null,
-      2
-    )}\n`,
-    'utf8'
-  );
-}
-
-const noteLines = [
-  `### Downloads — \`${tag}\` (Build #${releaseNum})`,
+const releaseBody = [
+  `### Downloads — \`${tag}\` (Blood Edition, Build #${releaseNum})`,
   '',
   '| Platform | Asset |',
   '| :--- | :--- |',
-  `| Windows (x64) | \`${winFile}\` |`,
-];
-if (existsAsset(macDmg)) noteLines.push(`| macOS (Universal) | \`${macDmg}\` |`);
-if (existsAsset(linuxAppImage)) noteLines.push(`| Linux (AppImage) | \`${linuxAppImage}\` |`);
-if (existsAsset(linuxDeb)) noteLines.push(`| Linux (Debian/Ubuntu) | \`${linuxDeb}\` |`);
-noteLines.push(`| Checksums | \`${shaFile}\` |`);
-const releaseBody = `${noteLines.join('\n')}\n`;
+  `| Windows Installer (x64) | \`${winInstallerFile}\` |`,
+  `| Windows Portable (x64) | \`${winPortableFile}\` |`,
+  `| Checksums | \`${shaFile}\` |`,
+  '',
+].join('\n');
 
 const createRes = await fetch(`https://api.github.com/repos/${repo}/releases`, {
   method: 'POST',
@@ -124,7 +64,7 @@ const createRes = await fetch(`https://api.github.com/repos/${repo}/releases`, {
   body: JSON.stringify({
     tag_name: tag,
     target_commitish: sha,
-    name: `Remix Soup ${tag}`,
+    name: `Remix Soup ${tag} (Blood Edition)`,
     body: releaseBody,
     prerelease: isPrerelease === 'true',
     generate_release_notes: true,
@@ -149,6 +89,7 @@ const assetFiles = fs
   .sort();
 
 const contentTypeFor = (fileName) => {
+  if (fileName.endsWith('.zip')) return 'application/zip';
   if (fileName.endsWith('.json')) return 'application/json';
   if (fileName.endsWith('.txt')) return 'text/plain; charset=utf-8';
   return 'application/octet-stream';
