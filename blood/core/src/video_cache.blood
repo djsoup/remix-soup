@@ -1,0 +1,788 @@
+namespace remix_core
+
+pub const VIDEO_CACHE_MAX_BYTES: u64 = 4294967296u64 // 4 GiB
+
+@derive(Eq, Show)
+pub struct VideoCacheEntry {
+    pub source_path: str = ""
+    pub proxy_path: Option<str> = .None
+    pub status: str = "idle"
+    pub progress: u32 = 0u32
+    pub proxy_size_bytes: u64 = 0u64
+    pub quality: str = "720p"
+    pub error: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub struct VideoCacheSummary {
+    pub ffmpeg_available: bool = false
+    pub ffmpeg_path: Option<str> = .None
+    pub cache_dir: str = ""
+    pub quality: str = "720p"
+    pub total_files: u64 = 0u64
+    pub total_bytes: u64 = 0u64
+    pub entries: Map<str, VideoCacheEntry> = Map.new()
+}
+
+@derive(Eq, Show)
+pub struct VideoProxyInfo {
+    pub proxy_path: str
+    pub exists: bool
+    pub size: u64
+}
+
+@derive(Eq, Show)
+pub struct VideoCacheJob {
+    pub source_path: str
+    pub quality: str
+    pub ffmpeg_bin: str
+    pub cache_dir: str
+    pub generation: u64
+}
+
+priv struct CacheFileRecord {
+    pub path: str
+    pub size: u64
+    pub modified_ns: i64
+}
+
+/// Computes lowercase SHA-256 hex digest of raw bytes.
+pub fn sha256_hex_bytes(data: [u8]) -> str {
+    let digest: [u8; 32] = std.crypto.sha256(data)
+    bytes_to_hex_lower(digest)
+}
+
+/// Computes lowercase SHA-256 hex digest of a UTF-8 string.
+pub fn sha256_hex_str(text: str) -> str {
+    let raw: [u8] = text
+    sha256_hex_bytes(raw)
+}
+
+/// Terminates a process tree on Windows (`taskkill /PID <pid> /T /F`) with fallback to `Process.kill`.
+pub fn kill_process_tree(pid: u64) needs { std.sys.Process } {
+    if pid == 0u64 { return }
+    let cmd: std.sys.Command = std.sys.command("taskkill")
+    std.sys.arg(mut cmd, "/PID")
+    std.sys.arg(mut cmd, "${pid}")
+    std.sys.arg(mut cmd, "/T")
+    std.sys.arg(mut cmd, "/F")
+    if (try std.sys.Process.run_status(cmd)) is .Err(_) {
+        match (try std.sys.Process.kill(pid, 9i32)) {
+            .Ok(()) => {}
+            .Err(_) => {}
+        }
+    }
+}
+
+/// Normalizes a quality preset string (`540p`/`low`, `720p`/`medium`, `1080p`/`high`).
+pub fn parse_cache_quality(raw: str) -> Option<str> {
+    let low: str = std.text.ascii_lower_str(raw.trim())
+    if low == "540p" || low == "low" {
+        .Some("540p")
+    } else if low == "720p" || low == "medium" {
+        .Some("720p")
+    } else if low == "1080p" || low == "high" {
+        .Some("1080p")
+    } else {
+        .None
+    }
+}
+
+/// Returns target pixel height for a normalized cache quality preset.
+pub fn cache_quality_height(quality: str) -> u32 {
+    if quality == "540p" {
+        540u32
+    } else if quality == "1080p" {
+        1080u32
+    } else {
+        720u32
+    }
+}
+
+priv fn parse_hms_at(line: str, start: u64) -> Option<f64> {
+    let n: u64 = line.len()
+    if start + 8u64 > n { return .None }
+    let h0: u8 = line.byte(start)
+    let h1: u8 = line.byte(start + 1u64)
+    let c1: u8 = line.byte(start + 2u64)
+    let m0: u8 = line.byte(start + 3u64)
+    let m1: u8 = line.byte(start + 4u64)
+    let c2: u8 = line.byte(start + 5u64)
+    let s0: u8 = line.byte(start + 6u64)
+    let s1: u8 = line.byte(start + 7u64)
+    if !std.text.is_ascii_digit(h0)
+        || !std.text.is_ascii_digit(h1)
+        || c1 != ':'
+        || !std.text.is_ascii_digit(m0)
+        || !std.text.is_ascii_digit(m1)
+        || c2 != ':'
+        || !std.text.is_ascii_digit(s0)
+        || !std.text.is_ascii_digit(s1) {
+        return .None
+    }
+
+    let sec_end: u64 = start + 8u64
+    if sec_end < n && line.byte(sec_end) == '.' {
+        let frac_end: u64 = loop (k: u64 = sec_end + 1u64) {
+            if k >= n || !std.text.is_ascii_digit(line.byte(k)) { break k }
+            continue(k + 1u64)
+        }
+        if frac_end > sec_end + 1u64 {
+            sec_end = frac_end
+        }
+    }
+
+    let h_opt: Option<f64> = try std.num.parse_f64(line[start..(start + 2u64)])
+    let .Some(h) = h_opt else { return .None }
+    let m_opt: Option<f64> = try std.num.parse_f64(line[(start + 3u64)..(start + 5u64)])
+    let .Some(m) = m_opt else { return .None }
+    let s_opt: Option<f64> = try std.num.parse_f64(line[(start + 6u64)..sec_end])
+    let .Some(s) = s_opt else { return .None }
+    .Some(h * 3600.0 + m * 60.0 + s)
+}
+
+/// Parses FFmpeg `time=HH:MM:SS.xx` progress field into seconds.
+pub fn parse_ffmpeg_time_to_seconds(line: str) -> Option<f64> {
+    let n: u64 = line.len()
+    loop (pos: u64 = 0u64) {
+        if pos >= n { break .None }
+        let Ok(idx) = (try std.text.find_from(line, "time=", pos)) else { break .None }
+        if parse_hms_at(line, idx + 5u64) is .Some(secs) {
+            break .Some(secs)
+        }
+        continue(idx + 5u64)
+    }
+}
+
+/// Parses FFmpeg `Duration: HH:MM:SS.xx` metadata line into seconds.
+pub fn parse_ffmpeg_duration_to_seconds(line: str) -> Option<f64> {
+    let n: u64 = line.len()
+    loop (pos: u64 = 0u64) {
+        if pos >= n { break .None }
+        let Ok(idx) = (try std.text.find_from(line, "Duration:", pos)) else { break .None }
+        let cur: u64 = loop (k: u64 = idx + 9u64) {
+            if k >= n || !std.text.is_ascii_space(line.byte(k)) { break k }
+            continue(k + 1u64)
+        }
+        if parse_hms_at(line, cur) is .Some(secs) {
+            break .Some(secs)
+        }
+        continue(idx + 9u64)
+    }
+}
+
+priv fn paths_equal_ci(a: str, b: str) -> bool {
+    std.text.ascii_lower_str(normalize_path_str(a)) == std.text.ascii_lower_str(normalize_path_str(b))
+}
+
+priv fn cmp_i64_val(a: i64, b: i64) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn cmp_str_lex(a: str, b: str) -> Ordering {
+    let na: u64 = a.len()
+    let nb: u64 = b.len()
+    let lim: u64 = std.num.min<u64>(na, nb)
+    for i in 0u64..lim {
+        let ba: u8 = a.byte(i)
+        let bb: u8 = b.byte(i)
+        if ba < bb { return .Less }
+        if ba > bb { return .Greater }
+    }
+    if na < nb { .Less } else if na > nb { .Greater } else { .Equal }
+}
+
+/// Enforces `max_bytes` disk cap on `cache_dir` by evicting oldest-modified `.mp4` proxies first (LRU),
+/// skipping any `.tmp.mp4` files and the optional `protect` path.
+pub fn prune_video_cache_dir(
+    cache_dir: str,
+    max_bytes: u64,
+    protect: Option<str>,
+) -> u64 needs { std.sys.Fs } {
+    let Ok(entries) = (try std.sys.Fs.list(cache_dir)) else {
+        return 0u64
+    }
+
+    let files: Vec<CacheFileRecord> = []
+    let total_bytes: u64 = 0u64
+    for entry in entries {
+        let name: str = entry.name
+        let low: str = std.text.ascii_lower_str(name)
+        if !low.ends_with(".mp4") || low.ends_with(".tmp.mp4") {
+            continue
+        }
+        let full: str = normalize_path_str(join_win_path(cache_dir, name))
+        let Ok(st) = (try std.sys.Fs.stat(full)) else { continue }
+        if !(st.kind is .File) { continue }
+        total_bytes += st.len
+        files.push(CacheFileRecord {
+            path: move full
+            size: st.len
+            modified_ns: st.modified.ns
+        })
+    }
+
+    if total_bytes <= max_bytes {
+        return 0u64
+    }
+
+    files.sort_by { a, b =>
+        match cmp_i64_val(a.modified_ns, b.modified_ns) {
+            .Equal => cmp_str_lex(a.path, b.path),
+            ord => ord,
+        }
+    }
+
+    let removed: u64 = 0u64
+    for rec in files {
+        if total_bytes <= max_bytes { break }
+        if protect is .Some(p) {
+            if paths_equal_ci(rec.path, p) { continue }
+        }
+        if (try std.sys.Fs.remove(rec.path)) is .Ok(()) {
+            if total_bytes >= rec.size {
+                total_bytes -= rec.size
+            } else {
+                total_bytes = 0u64
+            }
+            removed += 1u64
+        }
+    }
+    removed
+}
+
+/// Computes deterministic SHA-256-hashed proxy filename for `(source_path, size, mtime, quality)`.
+pub fn compute_video_proxy_path(
+    cache_dir: str,
+    source_path: str,
+    quality: str,
+) -> Option<VideoProxyInfo> needs { std.sys.Fs } {
+    let Ok(st) = (try std.sys.Fs.stat(source_path)) else {
+        return .None
+    }
+    if !(st.kind is .File) { return .None }
+    let mt_ms: u64 = if st.modified.ns > 0i64 { (st.modified.ns / 1000000i64).to_u64() } else { 0u64 }
+    let norm_low: str = std.text.ascii_lower_str(normalize_path_str(source_path))
+    let key: str = "${norm_low}|${st.len}|${mt_ms}|${quality}|v1"
+    let full_hex: str = sha256_hex_str(key)
+    let hash20: str = if full_hex.len() >= 20u64 { full_hex[0u64..20u64].clone() } else { full_hex }
+    let proxy_path: str = normalize_path_str(join_win_path(cache_dir, "proxy_${quality}_${hash20}.mp4"))
+    if (try std.sys.Fs.stat(proxy_path)) is .Ok(pst) {
+        if pst.kind is .File && pst.len > 4096u64 {
+            return .Some(VideoProxyInfo {
+                proxy_path: move proxy_path
+                exists: true
+                size: pst.len
+            })
+        }
+    }
+    .Some(VideoProxyInfo {
+        proxy_path: move proxy_path
+        exists: false
+        size: 0u64
+    })
+}
+
+/// Mutable state for the video proxy cache queue and entry table.
+pub struct VideoCacheState {
+    pub ffmpeg_path: Option<str> = .None
+    pub cache_dir: str = ""
+    pub quality: str = "720p"
+    pub entries: Map<str, VideoCacheEntry> = Map.new()
+    pub queue: Vec<str> = []
+    pub active_source: Option<str> = .None
+    pub generation: u64 = 1u64
+}
+
+pub fn VideoCacheState.new(app_data_dir: str, ffmpeg_path: Option<str>) -> VideoCacheState needs { std.sys.Fs } {
+    let dir: str = normalize_path_str(join_win_path(app_data_dir, "video-cache"))
+    ensure_dir_best_effort(dir)
+    let _ = prune_video_cache_dir(dir, VIDEO_CACHE_MAX_BYTES, .None)
+    VideoCacheState {
+        ffmpeg_path: ffmpeg_path.clone()
+        cache_dir: move dir
+        quality: "720p"
+    }
+}
+
+priv fn check_or_register_entry(
+    mut state: VideoCacheState,
+    source_path: str,
+) -> VideoCacheEntry needs { std.sys.Fs } {
+    let .Some(info) = compute_video_proxy_path(state.cache_dir, source_path, state.quality) else {
+        let err: VideoCacheEntry = VideoCacheEntry {
+            source_path: source_path.clone()
+            proxy_path: .None
+            status: "error"
+            progress: 0u32
+            proxy_size_bytes: 0u64
+            quality: state.quality.clone()
+            error: .Some("Source file not found on disk")
+        }
+        state.entries.insert(source_path.clone(), err.clone())
+        return err
+    }
+
+    if info.exists {
+        let ready: VideoCacheEntry = VideoCacheEntry {
+            source_path: source_path.clone()
+            proxy_path: .Some(info.proxy_path.clone())
+            status: "ready"
+            progress: 100u32
+            proxy_size_bytes: info.size
+            quality: state.quality.clone()
+            error: .None
+        }
+        state.entries.insert(source_path.clone(), ready.clone())
+        return ready
+    }
+
+    if state.entries.get_view(source_path) is .Some(existing) {
+        if existing.status == "queued" || existing.status == "caching" {
+            return existing.to_owned()
+        }
+    }
+
+    let idle: VideoCacheEntry = VideoCacheEntry {
+        source_path: source_path.clone()
+        proxy_path: .None
+        status: "idle"
+        progress: 0u32
+        proxy_size_bytes: 0u64
+        quality: state.quality.clone()
+        error: .None
+    }
+    state.entries.insert(source_path.clone(), idle.clone())
+    idle
+}
+
+/// Builds a snapshot summary of disk usage and entry states.
+pub fn video_cache_get_summary(state: VideoCacheState) -> VideoCacheSummary needs { std.sys.Fs } {
+    let total_files: u64 = 0u64
+    let total_bytes: u64 = 0u64
+    if (try std.sys.Fs.list(state.cache_dir)) is .Ok(items) {
+        for item in items {
+            let low: str = std.text.ascii_lower_str(item.name)
+            if !low.ends_with(".mp4") || low.ends_with(".tmp.mp4") {
+                continue
+            }
+            let full: str = join_win_path(state.cache_dir, item.name)
+            if (try std.sys.Fs.stat(full)) is .Ok(st) {
+                if st.kind is .File {
+                    total_files += 1u64
+                    total_bytes += st.len
+                }
+            }
+        }
+    }
+
+    let entries_copy: Map<str, VideoCacheEntry> = Map.new()
+    state.entries.for_each { k, v =>
+        entries_copy.insert(k.clone(), v.clone())
+    }
+
+    VideoCacheSummary {
+        ffmpeg_available: state.ffmpeg_path.is_some()
+        ffmpeg_path: state.ffmpeg_path.clone()
+        cache_dir: state.cache_dir.clone()
+        quality: state.quality.clone()
+        total_files
+        total_bytes
+        entries: move entries_copy
+    }
+}
+
+/// Inspects `source_paths` for already-cached proxies and returns `(summary, ready_proxy_paths)`.
+pub fn video_cache_inspect(
+    mut state: VideoCacheState,
+    source_paths: [str],
+) -> (VideoCacheSummary, Vec<str>) needs { std.sys.Fs } {
+    let ready_paths: Vec<str> = []
+    for raw in source_paths {
+        if raw.is_empty() { continue }
+        let entry: VideoCacheEntry = check_or_register_entry(mut state, raw)
+        if entry.proxy_path is .Some(pp) {
+            ready_paths.push(move pp)
+        }
+    }
+    (video_cache_get_summary(state), move ready_paths)
+}
+
+/// Queues `source_paths` for proxy transcoding and returns `(summary, ready_proxy_paths, should_wake)`.
+pub fn video_cache_request(
+    mut state: VideoCacheState,
+    source_paths: [str],
+) -> (VideoCacheSummary, Vec<str>, bool) needs { std.sys.Fs } {
+    let ready_paths: Vec<str> = []
+    for raw in source_paths {
+        if raw.is_empty() { continue }
+        let entry: VideoCacheEntry = check_or_register_entry(mut state, raw)
+        if entry.status == "ready" {
+            if entry.proxy_path is .Some(pp) {
+                ready_paths.push(move pp)
+            }
+            continue
+        }
+        if state.ffmpeg_path.is_none() {
+            let err_entry: VideoCacheEntry = VideoCacheEntry {
+                source_path: raw.clone()
+                proxy_path: .None
+                status: "error"
+                progress: 0u32
+                proxy_size_bytes: 0u64
+                quality: state.quality.clone()
+                error: .Some("FFmpeg not found on system")
+            }
+            state.entries.insert(raw.clone(), move err_entry)
+            continue
+        }
+        if entry.status != "caching" && entry.status != "queued" {
+            let queued_entry: VideoCacheEntry = VideoCacheEntry {
+                source_path: raw.clone()
+                proxy_path: .None
+                status: "queued"
+                progress: 0u32
+                proxy_size_bytes: 0u64
+                quality: state.quality.clone()
+                error: .None
+            }
+            state.entries.insert(raw.clone(), move queued_entry)
+            let already_in_q: bool = for q in state.queue {
+                if q == raw { break true }
+            } else {
+                false
+            }
+            if !already_in_q {
+                state.queue.push(raw.clone())
+            }
+        }
+    }
+    let should_wake: bool = !state.queue.is_empty() && state.ffmpeg_path.is_some()
+    (video_cache_get_summary(state), move ready_paths, should_wake)
+}
+
+/// Cancels queued/active proxy entries in state (caller also kills active FFmpeg PID).
+pub fn video_cache_cancel_state(mut state: VideoCacheState) -> VideoCacheSummary needs { std.sys.Fs } {
+    state.generation += 1u64
+    state.queue.clear()
+    state.active_source = .None
+
+    let keys: Vec<str> = []
+    state.entries.for_each { k, _ =>
+        keys.push(k.clone())
+    }
+    for k in keys {
+        if state.entries.get_view(k) is .Some(e) {
+            if e.status == "caching" || e.status == "queued" {
+                let updated: VideoCacheEntry = e.to_owned()
+                updated.status = "idle"
+                updated.progress = 0u32
+                state.entries.insert(k.clone(), move updated)
+            }
+        }
+    }
+    video_cache_get_summary(state)
+}
+
+/// Changes target quality preset, cancels active queue if changed, and re-inspects registered sources.
+pub fn video_cache_set_quality(
+    mut state: VideoCacheState,
+    raw_quality: str,
+) -> (VideoCacheSummary, Vec<str>, bool) needs { std.sys.Fs } {
+    let .Some(next_q) = parse_cache_quality(raw_quality) else {
+        return (video_cache_get_summary(state), [], false)
+    }
+    if state.quality == next_q {
+        return (video_cache_get_summary(state), [], false)
+    }
+    let _ = video_cache_cancel_state(mut state)
+    state.quality = move next_q
+
+    let sources: Vec<str> = []
+    state.entries.for_each { k, _ =>
+        sources.push(k.clone())
+    }
+    state.entries = Map.new()
+    let ready_paths: Vec<str> = []
+    for s in sources {
+        let entry: VideoCacheEntry = check_or_register_entry(mut state, s)
+        if entry.proxy_path is .Some(pp) {
+            ready_paths.push(move pp)
+        }
+    }
+    (video_cache_get_summary(state), move ready_paths, true)
+}
+
+/// Deletes all cached proxy files from disk and resets entries to `idle`.
+pub fn video_cache_clear_state(mut state: VideoCacheState) -> VideoCacheSummary needs { std.sys.Fs } {
+    let _ = video_cache_cancel_state(mut state)
+    if (try std.sys.Fs.list(state.cache_dir)) is .Ok(items) {
+        for item in items {
+            let full: str = join_win_path(state.cache_dir, item.name)
+            remove_file_best_effort(full)
+        }
+    }
+    let keys: Vec<str> = []
+    state.entries.for_each { k, _ =>
+        keys.push(k.clone())
+    }
+    for k in keys {
+        if state.entries.get_view(k) is .Some(e) {
+            let reset: VideoCacheEntry = e.to_owned()
+            reset.status = "idle"
+            reset.proxy_path = .None
+            reset.progress = 0u32
+            reset.proxy_size_bytes = 0u64
+            reset.error = .None
+            state.entries.insert(k.clone(), move reset)
+        }
+    }
+    video_cache_get_summary(state)
+}
+
+/// Pops the next queued source for the background worker and transitions it to `caching`.
+pub fn video_cache_pop_next_job(mut state: VideoCacheState) -> Option<VideoCacheJob> {
+    let .Some(ff) = state.ffmpeg_path.clone() else {
+        state.active_source = .None
+        return .None
+    }
+    if state.queue.is_empty() {
+        state.active_source = .None
+        return .None
+    }
+    let next_src: str = state.queue[0u64].clone()
+    let rest: Vec<str> = []
+    for i in 1u64..state.queue.len() {
+        rest.push(state.queue[i].clone())
+    }
+    state.queue = move rest
+    state.active_source = .Some(next_src.clone())
+
+    let entry: VideoCacheEntry = VideoCacheEntry {
+        source_path: next_src.clone()
+        proxy_path: .None
+        status: "caching"
+        progress: 1u32
+        proxy_size_bytes: 0u64
+        quality: state.quality.clone()
+        error: .None
+    }
+    state.entries.insert(next_src.clone(), move entry)
+
+    .Some(VideoCacheJob {
+        source_path: move next_src
+        quality: state.quality.clone()
+        ffmpeg_bin: move ff
+        cache_dir: state.cache_dir.clone()
+        generation: state.generation
+    })
+}
+
+/// Executes a single FFmpeg proxy transcode job, streaming stderr progress to `on_progress`
+/// and updating `active_pid` so cancellation can immediately terminate FFmpeg.
+pub fn run_video_cache_transcode(
+    job: VideoCacheJob,
+    active_pid: std.sync.Shared<std.sync.Atomic<u64>>,
+    is_stale: || -> bool,
+    on_progress: |u32| -> (),
+) -> Result<VideoProxyInfo, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let .Some(info) = compute_video_proxy_path(job.cache_dir, job.source_path, job.quality) else {
+        return .Err("Source file not found on disk")
+    }
+    if info.exists {
+        return .Ok(move info)
+    }
+
+    let tmp_path: str = "${info.proxy_path}.tmp.mp4"
+    remove_file_best_effort(tmp_path)
+
+    let target_h: u32 = cache_quality_height(job.quality)
+    let cmd: std.sys.Command = std.sys.command(job.ffmpeg_bin)
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-hide_banner")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, job.source_path)
+    std.sys.arg(mut cmd, "-vf")
+    std.sys.arg(mut cmd, "scale=-2:'min(${target_h},ih)'")
+    std.sys.arg(mut cmd, "-c:v")
+    std.sys.arg(mut cmd, "libx264")
+    std.sys.arg(mut cmd, "-preset")
+    std.sys.arg(mut cmd, "ultrafast")
+    std.sys.arg(mut cmd, "-tune")
+    std.sys.arg(mut cmd, "fastdecode")
+    std.sys.arg(mut cmd, "-g")
+    std.sys.arg(mut cmd, "10")
+    std.sys.arg(mut cmd, "-keyint_min")
+    std.sys.arg(mut cmd, "10")
+    std.sys.arg(mut cmd, "-bf")
+    std.sys.arg(mut cmd, "0")
+    std.sys.arg(mut cmd, "-pix_fmt")
+    std.sys.arg(mut cmd, "yuv420p")
+    std.sys.arg(mut cmd, "-crf")
+    std.sys.arg(mut cmd, "22")
+    std.sys.arg(mut cmd, "-c:a")
+    std.sys.arg(mut cmd, "aac")
+    std.sys.arg(mut cmd, "-b:a")
+    std.sys.arg(mut cmd, "128k")
+    std.sys.arg(mut cmd, "-movflags")
+    std.sys.arg(mut cmd, "+faststart")
+    std.sys.arg(mut cmd, tmp_path)
+
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Capture,
+        own_group: false,
+        reset_sigpipe: false,
+        detached: false,
+    }
+    let child: std.sys.IoChild = match (try std.sys.spawn_io(cmd, opts)) {
+        .Ok(c) => move c,
+        .Err(err) => return .Err("Failed to launch FFmpeg: ${err.kind}"),
+    }
+
+    let pid: u64 = child.pid().to_u64()
+    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(active_pid, |a: std.sync.Atomic<u64>| {
+        a.store(pid, std.sync.Ordering.Release)
+    })
+
+    let total_dur: f64 = 0.0
+    let last_pct: u32 = 1u32
+    let last_emit_ns: u64 = 0u64
+    let last_line: str = ""
+    let chunk_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+
+    let exit_opt: Option<std.sys.Exit> = loop {
+        if is_stale() {
+            std.sync.Shared.with<std.sync.Atomic<u64>, ()>(active_pid, |a: std.sync.Atomic<u64>| {
+                a.store(0u64, std.sync.Ordering.Release)
+            })
+            std.sys.IoChild.abort(move child)
+            remove_file_best_effort(tmp_path)
+            return .Err("Canceled")
+        }
+
+        chunk_buf.clear()
+        let got: u64 = match (try child.read_stderr_within(mut chunk_buf, 100000000u64)) {
+            .Ok(n) => n,
+            .Err(_) => 0u64,
+        }
+        if got > 0u64 {
+            let chunk: str = std.text.from_utf8_lossy(chunk_buf.view_of())
+            let norm: str = chunk.replace("\r", "\n")
+            for raw_l in norm.lines() {
+                let trimmed: str = raw_l.trim()
+                if !trimmed.is_empty() {
+                    last_line = trimmed.clone()
+                }
+                if total_dur <= 0.0 {
+                    if parse_ffmpeg_duration_to_seconds(trimmed) is .Some(d) {
+                        if d > 0.0 {
+                            total_dur = d
+                        }
+                    }
+                }
+                if total_dur > 0.0 {
+                    if parse_ffmpeg_time_to_seconds(trimmed) is .Some(cur) {
+                        let ratio: f64 = (cur / total_dur) * 100.0
+                        let clamped: f64 = if ratio < 1.0 { 1.0 } else if ratio > 99.0 { 99.0 } else { ratio }
+                        let pct: u32 = (clamped + 0.5).to_u32()
+                        let now_ns: u64 = std.sys.Clock.now()
+                        if pct != last_pct && (last_emit_ns == 0u64 || now_ns >= last_emit_ns + 250000000u64) {
+                            last_pct = pct
+                            last_emit_ns = now_ns
+                            on_progress(pct)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (try child.try_wait()) is .Ok(.Some(ex)) {
+            std.sys.IoChild.abort(move child)
+            break .Some(ex)
+        }
+    }
+
+    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(active_pid, |a: std.sync.Atomic<u64>| {
+        a.store(0u64, std.sync.Ordering.Release)
+    })
+
+    if is_stale() {
+        remove_file_best_effort(tmp_path)
+        return .Err("Canceled")
+    }
+
+    let ok_exit: bool = match exit_opt {
+        .Some(.Code { code }) => code == 0u8,
+        _ => false,
+    }
+    if ok_exit && is_file(tmp_path) {
+        if (try std.sys.Fs.rename(tmp_path, info.proxy_path)) is .Err(_) {
+            remove_file_best_effort(info.proxy_path)
+            if (try std.sys.Fs.rename(tmp_path, info.proxy_path)) is .Err(e) {
+                remove_file_best_effort(tmp_path)
+                return .Err("Failed to finalize proxy file: ${e.kind}")
+            }
+        }
+        let final_size: u64 = match (try std.sys.Fs.stat(info.proxy_path)) {
+            .Ok(st) => st.len,
+            .Err(_) => 0u64,
+        }
+        let _ = prune_video_cache_dir(job.cache_dir, VIDEO_CACHE_MAX_BYTES, .Some(info.proxy_path.clone()))
+        return .Ok(VideoProxyInfo {
+            proxy_path: info.proxy_path
+            exists: true
+            size: final_size
+        })
+    }
+
+    remove_file_best_effort(tmp_path)
+    if !last_line.is_empty() {
+        .Err(move last_line)
+    } else {
+        .Err("FFmpeg exited with non-zero status")
+    }
+}
+
+/// Encodes a `VideoCacheEntry` as JSON inside an open writer.
+pub fn write_video_cache_entry_json(mut w: std.json.Writer, entry: VideoCacheEntry) {
+    w.begin_object()
+    w.field_str("sourcePath", entry.source_path)
+    match entry.proxy_path {
+        .Some(pp) => w.field_str("proxyPath", pp),
+        .None => w.field_null("proxyPath"),
+    }
+    w.field_str("status", entry.status)
+    w.field_u64("progress", entry.progress.to_u64())
+    w.field_u64("proxySizeBytes", entry.proxy_size_bytes)
+    w.field_str("quality", entry.quality)
+    if entry.error is .Some(err) {
+        w.field_str("error", err)
+    }
+    w.end_object()
+}
+
+/// Encodes a `VideoCacheSummary` into camelCase JSON matching `types.ts`.
+pub fn encode_video_cache_summary_json(summary: VideoCacheSummary) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_bool("ffmpegAvailable", summary.ffmpeg_available)
+    match summary.ffmpeg_path {
+        .Some(fp) => w.field_str("ffmpegPath", fp),
+        .None => w.field_null("ffmpegPath"),
+    }
+    w.field_str("cacheDir", summary.cache_dir)
+    w.field_str("quality", summary.quality)
+    w.field_u64("totalFiles", summary.total_files)
+    w.field_u64("totalBytes", summary.total_bytes)
+    w.key("entries")
+    w.begin_object()
+    summary.entries.for_each { k, v =>
+        w.key(k)
+        write_video_cache_entry_json(mut w, v)
+    }
+    w.end_object()
+    w.end_object()
+    w.finish()
+}

@@ -1,0 +1,2015 @@
+namespace remix_core
+
+pub const WHISPER_TAG: str = "b5907"
+pub const WHISPER_WIN_CPU_URL: str = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip"
+pub const WHISPER_WIN_CUDA_URL: str = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cuda-12.4.0-x64.zip"
+pub const HF_MODEL_BASE: str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main"
+pub const AI_APP_USER_AGENT: str = "Remix-Soup/1.0 (https://github.com/djsoup/remix-soup)"
+
+// Pinned SHA-256 digests verified against upstream Hugging Face releases (PR #19)
+pub const SHA256_BASE_Q5_1: str = "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898"
+pub const SHA256_SMALL_Q5_1: str = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"
+pub const SHA256_LARGE_V3_TURBO_Q5_0: str = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"
+
+@derive(Eq, Show)
+pub struct AiModelSpec {
+    pub id: str
+    pub label: str
+    pub file_name: str
+    pub approx_bytes: u64
+    pub description: str
+    pub sha256: str
+}
+
+@derive(Eq, Show)
+pub struct AiModelStatus {
+    pub id: str = ""
+    pub label: str = ""
+    pub file_name: str = ""
+    pub approx_bytes: u64 = 0u64
+    pub description: str = ""
+    pub installed: bool = false
+    pub size_bytes: u64 = 0u64
+}
+
+@derive(Eq, Show)
+pub struct AiLyricsStatus {
+    pub ffmpeg_available: bool = false
+    pub nvidia_gpu: Option<str> = .None
+    pub whisper_tag: str = WHISPER_TAG
+    pub engine_cpu_installed: bool = false
+    pub engine_cuda_installed: bool = false
+    pub engine_path_fallback: Option<str> = .None
+    pub install_dir: str = ""
+    pub platform_supports_auto_download: bool = true
+    pub models: Vec<AiModelStatus> = []
+}
+
+@derive(Eq, Show)
+pub struct AiDownloadProgressEvent {
+    pub kind: str = ""
+    pub id: str = ""
+    pub stage: str = ""
+    pub downloaded_bytes: u64 = 0u64
+    pub total_bytes: Option<u64> = .None
+    pub percent: u32 = 0u32
+    pub message: str = ""
+}
+
+@derive(Eq, Show)
+pub struct AiTranscribeProgressEvent {
+    pub percent: u32 = 0u32
+    pub stage: str = ""
+    pub message: str = ""
+}
+
+@derive(Eq, Show)
+pub struct TranscribeTrackArgs {
+    pub file_path: str = ""
+    pub provider: str = "local"
+    pub model_id: Option<str> = .None
+    pub use_gpu: Option<bool> = .None
+    pub language: Option<str> = .None
+    pub prefer_vocal_stem: Option<bool> = .None
+    pub explicit_stems_path: Option<str> = .None
+    pub prompt_hint: Option<str> = .None
+    pub cloud_endpoint: Option<str> = .None
+    pub cloud_model: Option<str> = .None
+    pub cloud_api_key: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub struct AiTranscribeResult {
+    pub vdj_words_text: str = ""
+    pub word_count: u64 = 0u64
+    pub used_vocal_stem: bool = false
+    pub engine_used: str = ""
+    pub message: str = ""
+}
+
+@derive(Eq, Show)
+pub struct BatchSongInput {
+    pub file_path: str = ""
+    pub file_name: str = ""
+    pub author: Option<str> = .None
+    pub title: Option<str> = .None
+    pub duration: Option<f64> = .None
+    pub audio_sig: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub struct BatchPopulateLyricsArgs {
+    pub songs: Vec<BatchSongInput> = []
+    pub mode: str = "online-only"
+    pub provider: Option<str> = .None
+    pub model_id: Option<str> = .None
+    pub use_gpu: Option<bool> = .None
+    pub language: Option<str> = .None
+    pub prefer_vocal_stem: Option<bool> = .None
+    pub cloud_endpoint: Option<str> = .None
+    pub cloud_model: Option<str> = .None
+    pub cloud_api_key: Option<str> = .None
+    pub auto_sync_after: Option<bool> = .None
+}
+
+@derive(Eq, Show)
+pub struct BatchLyricsProgressEvent {
+    pub index: u64 = 0u64
+    pub total: u64 = 0u64
+    pub file_path: str = ""
+    pub display_title: str = ""
+    pub stage: str = ""
+    pub succeeded: u64 = 0u64
+    pub skipped: u64 = 0u64
+    pub failed: u64 = 0u64
+    pub last_note: str = ""
+}
+
+@derive(Eq, Show)
+pub struct BatchPopulateLyricsResult {
+    pub canceled: bool = false
+    pub processed: u64 = 0u64
+    pub succeeded: u64 = 0u64
+    pub skipped: u64 = 0u64
+    pub failed: u64 = 0u64
+    pub synced_to_vdj: u64 = 0u64
+    pub message: str = ""
+}
+
+priv struct PreparedAudio {
+    pub path: str
+    pub used_vocal_stem: bool
+}
+
+/// Shareable concurrency & cancellation coordinator for AI downloads, transcription, and batch runs.
+pub struct AiLyricsRuntime {
+    pub cancel_flag: std.sync.Shared<std.sync.Atomic<bool>>
+    pub batch_cancel_flag: std.sync.Shared<std.sync.Atomic<bool>>
+    pub busy: std.sync.Shared<std.sync.Atomic<bool>>
+    pub active_pid: std.sync.Shared<std.sync.Atomic<u64>>
+}
+
+pub fn AiLyricsRuntime.new() -> AiLyricsRuntime {
+    AiLyricsRuntime {
+        cancel_flag: std.sync.Shared.new_atomic<bool>(false)
+        batch_cancel_flag: std.sync.Shared.new_atomic<bool>(false)
+        busy: std.sync.Shared.new_atomic<bool>(false)
+        active_pid: std.sync.Shared.new_atomic<u64>(0u64)
+    }
+}
+
+pub fn AiLyricsRuntime.share(rt: AiLyricsRuntime) -> AiLyricsRuntime {
+    AiLyricsRuntime {
+        cancel_flag: std.sync.Shared.share<std.sync.Atomic<bool>>(rt.cancel_flag)
+        batch_cancel_flag: std.sync.Shared.share<std.sync.Atomic<bool>>(rt.batch_cancel_flag)
+        busy: std.sync.Shared.share<std.sync.Atomic<bool>>(rt.busy)
+        active_pid: std.sync.Shared.share<std.sync.Atomic<u64>>(rt.active_pid)
+    }
+}
+
+pub fn AiLyricsRuntime.release(move rt: AiLyricsRuntime) {
+    let AiLyricsRuntime { cancel_flag, batch_cancel_flag, busy, active_pid } = move rt
+    std.sync.Shared.release_atomic<bool>(move cancel_flag)
+    std.sync.Shared.release_atomic<bool>(move batch_cancel_flag)
+    std.sync.Shared.release_atomic<bool>(move busy)
+    std.sync.Shared.release_atomic<u64>(move active_pid)
+}
+
+priv fn load_bool(a: std.sync.Shared<std.sync.Atomic<bool>>) -> bool {
+    std.sync.Shared.with<std.sync.Atomic<bool>, bool>(a, |x: std.sync.Atomic<bool>| -> bool {
+        x.load(std.sync.Ordering.Acquire)
+    })
+}
+
+priv fn store_bool(a: std.sync.Shared<std.sync.Atomic<bool>>, v: bool) {
+    std.sync.Shared.with<std.sync.Atomic<bool>, ()>(a, |x: std.sync.Atomic<bool>| {
+        x.store(v, std.sync.Ordering.Release)
+    })
+}
+
+priv fn try_acquire_busy(a: std.sync.Shared<std.sync.Atomic<bool>>) -> bool {
+    std.sync.Shared.with<std.sync.Atomic<bool>, bool>(a, |x: std.sync.Atomic<bool>| -> bool {
+        let prev: bool = x.swap(true, std.sync.Ordering.SeqCst)
+        !prev
+    })
+}
+
+priv fn set_active_pid(a: std.sync.Shared<std.sync.Atomic<u64>>, pid: u64) {
+    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(a, |x: std.sync.Atomic<u64>| {
+        x.store(pid, std.sync.Ordering.Release)
+    })
+}
+
+priv fn take_active_pid(a: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 {
+    std.sync.Shared.with<std.sync.Atomic<u64>, u64>(a, |x: std.sync.Atomic<u64>| -> u64 {
+        x.swap(0u64, std.sync.Ordering.SeqCst)
+    })
+}
+
+/// Cancels any active AI download or single-track transcription and terminates its child process.
+pub fn AiLyricsRuntime.cancel_active(rt: AiLyricsRuntime) needs { std.sys.Process } {
+    store_bool(rt.cancel_flag, true)
+    let pid: u64 = take_active_pid(rt.active_pid)
+    if pid > 0u64 {
+        kill_process_tree(pid)
+    }
+}
+
+/// Cancels any active batch lyrics operation as well as any active child transcription process.
+pub fn AiLyricsRuntime.cancel_batch(rt: AiLyricsRuntime) needs { std.sys.Process } {
+    store_bool(rt.batch_cancel_flag, true)
+    rt.cancel_active()
+}
+
+/// Returns the catalog of supported Whisper models with pinned SHA-256 digests.
+pub fn ai_model_specs() -> Vec<AiModelSpec> {
+    [
+        AiModelSpec {
+            id: "base-q5_1"
+            label: "Fast (base Q5_1)"
+            file_name: "ggml-base-q5_1.bin"
+            approx_bytes: 59700000u64
+            description: "Lightweight (~60 MB). Fast drafts on any CPU."
+            sha256: SHA256_BASE_Q5_1
+        },
+        AiModelSpec {
+            id: "small-q5_1"
+            label: "Balanced (small Q5_1)"
+            file_name: "ggml-small-q5_1.bin"
+            approx_bytes: 190000000u64
+            description: "Recommended (~190 MB). Strong accuracy and speed on CPU or GPU."
+            sha256: SHA256_SMALL_Q5_1
+        },
+        AiModelSpec {
+            id: "large-v3-turbo-q5_0"
+            label: "Best (large-v3-turbo Q5_0)"
+            file_name: "ggml-large-v3-turbo-q5_0.bin"
+            approx_bytes: 574000000u64
+            description: "Best singing & multilingual accuracy (~574 MB). Fast on NVIDIA CUDA."
+            sha256: SHA256_LARGE_V3_TURBO_Q5_0
+        },
+    ]
+}
+
+pub fn find_model_spec(model_id: str) -> Option<AiModelSpec> {
+    for spec in ai_model_specs() {
+        if spec.id == model_id {
+            return .Some(spec.clone())
+        }
+    }
+    .None
+}
+
+// --- Streaming SHA-256 Verification ---
+
+/// Streams a file in 64 KiB chunks through `std.crypto.Sha256` and returns its lowercase hex digest.
+pub fn sha256_hex_file(file_path: str) -> Result<str, str> needs { std.sys.Fs } {
+    let fd: std.os.Fd = match (try std.sys.Fs.open(file_path, .Read)) {
+        .Ok(f) => move f,
+        .Err(err) => return .Err("Failed to open file for SHA-256 check: ${err.kind}"),
+    }
+    defer {
+        let _ = try std.sys.Fs.close(move fd)
+    }
+
+    let hasher: std.crypto.Sha256 = std.crypto.Sha256.new()
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536u64)
+    loop {
+        buf.clear()
+        let got: u64 = match (try std.sys.Fs.read_some(fd, mut buf)) {
+            .Ok(n) => n,
+            .Err(err) => return .Err("Failed to read file for SHA-256 check: ${err.kind}"),
+        }
+        if got == 0u64 { break }
+        hasher.update(buf.view_of())
+    }
+    let digest: [u8; 32] = hasher.finish()
+    .Ok(bytes_to_hex_lower(digest))
+}
+
+/// Verifies a computed SHA-256 hex string against an optional pinned expected digest (case-insensitive).
+pub fn verify_sha256_hex(actual: str, expected: Option<str>) -> Result<(), str> {
+    if expected is .Some(exp) {
+        let clean_exp: str = exp.trim()
+        if !std.text.eq_ignore_ascii_case(actual.trim(), clean_exp) {
+            return .Err("Download SHA-256 verification failed (expected ${clean_exp}, got ${actual}).")
+        }
+    }
+    .Ok(())
+}
+
+/// Hashes `file_path` on disk and verifies it against `expected` SHA-256 hex digest.
+pub fn verify_file_sha256(file_path: str, expected: Option<str>) -> Result<str, str> needs { std.sys.Fs } {
+    let actual: str = match sha256_hex_file(file_path) {
+        .Ok(h) => move h,
+        .Err(e) => return .Err(move e),
+    }
+    match verify_sha256_hex(actual, expected) {
+        .Ok(()) => .Ok(move actual),
+        .Err(e) => .Err(move e),
+    }
+}
+
+// --- Formatting & Parsers ---
+
+/// Formats a non-negative seconds value to exactly two decimal places (e.g. `1.1` -> `"1.10"`).
+pub fn format_sec_2dp(v: f64) -> str {
+    let safe: f64 = if v < 0.0 { 0.0 } else { v }
+    let centis: u64 = (safe * 100.0 + 0.5).to_u64()
+    let whole: u64 = centis / 100u64
+    let frac: u64 = centis % 100u64
+    let d1: u8 = '0' + (frac / 10u64).to_u8()
+    let d2: u8 = '0' + (frac % 10u64).to_u8()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64)
+    out.push_u64(whole)
+    out.push_byte('.')
+    out.push_byte(d1)
+    out.push_byte(d2)
+    out.to_str() ?? "0.00"
+}
+
+priv fn format_mb_1dp(bytes: u64) -> str {
+    let tenths: u64 = (bytes * 10u64 + 524288u64) / 1048576u64
+    let whole: u64 = tenths / 10u64
+    let frac: u64 = tenths % 10u64
+    "${whole}.${frac}"
+}
+
+priv fn is_special_whisper_token(text: str) -> bool {
+    let t: str = text.trim()
+    if t.is_empty() { return true }
+    if t.starts_with("[") && t.ends_with("]") { return true }
+    let low: str = std.text.ascii_lower_str(t)
+    low == "(music)"
+        || low == "(applause)"
+        || low == "(silence)"
+        || low == "(singing)"
+        || low == "♪"
+        || low == "♪♪"
+}
+
+priv fn split_nonempty_ws(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n: u64 = text.len()
+    loop (i: u64 = 0u64) {
+        if i >= n { break }
+        if std.text.is_ascii_space(text.byte(i)) {
+            continue(i + 1u64)
+        }
+        let end: u64 = loop (j: u64 = i + 1u64) {
+            if j >= n || std.text.is_ascii_space(text.byte(j)) { break j }
+            continue(j + 1u64)
+        }
+        let tok: str = text[i..end].clone()
+        if !is_special_whisper_token(tok) {
+            out.push(move tok)
+        }
+        continue(end)
+    }
+    out
+}
+
+priv fn push_distributed_segment(mut rows: Vec<str>, text: str, seg_start: f64, seg_end: f64) {
+    let tokens: Vec<str> = split_nonempty_ws(text)
+    if tokens.is_empty() { return }
+    let safe_start: f64 = if seg_start < 0.0 { 0.0 } else { seg_start }
+    let safe_end: f64 = if seg_end < safe_start + 0.15 { safe_start + 0.15 } else { seg_end }
+    let total_weight: u64 = 0u64
+    for t in tokens {
+        let w: u64 = if t.len() == 0u64 { 1u64 } else { t.len() }
+        total_weight += w
+    }
+    let span: f64 = safe_end - safe_start
+    let cursor: f64 = safe_start
+    let n: u64 = tokens.len()
+    for idx in 0u64..n {
+        let tok: str = tokens[idx]
+        let w: f64 = (if tok.len() == 0u64 { 1u64 } else { tok.len() }).to_f64()
+        let step: f64 = (w / total_weight.to_f64()) * span
+        let ws: f64 = cursor
+        let we_raw: f64 = if idx + 1u64 == n { safe_end } else { ws + step }
+        let we: f64 = if we_raw < ws + 0.04 { ws + 0.04 } else { we_raw }
+        cursor = we
+        rows.push("[${format_sec_2dp(ws)}-${format_sec_2dp(we)}] ${tok}")
+    }
+}
+
+priv fn json_num_f64(val: std.json.Value) -> Option<f64> {
+    if val.as_f64() is .Some(f) { return .Some(f) }
+    if val.as_i64() is .Some(i) { return .Some(i.to_f64()) }
+    if val.as_u64() is .Some(u) { return .Some(u.to_f64()) }
+    .None
+}
+
+priv fn json_nested_offset_ms(obj: std.json.Value, key: str) -> Option<f64> {
+    if obj.get_view("offsets") is .Some(o) {
+        if o.get_view(key) is .Some(v) {
+            return json_num_f64(v.to_owned())
+        }
+    }
+    .None
+}
+
+priv fn flush_whisper_word(
+    mut word: str,
+    start: f64,
+    end: f64,
+    seg_from: f64,
+    seg_to: f64,
+    mut out: Vec<str>,
+) {
+    let clean: str = word.trim()
+    word = ""
+    if clean.is_empty() || is_special_whisper_token(clean) { return }
+    let max_end_bound: f64 = if seg_to > seg_from { seg_to } else { seg_from }
+    let s1: f64 = if start < seg_from { seg_from } else { start }
+    let s: f64 = if s1 > max_end_bound { max_end_bound } else { s1 }
+    let min_e: f64 = s + 0.04
+    let e1: f64 = if end < min_e { min_e } else { end }
+    let cap_e: f64 = if seg_to > min_e { seg_to } else { min_e }
+    let e: f64 = if e1 > cap_e { cap_e } else { e1 }
+    out.push("[${format_sec_2dp(s)}-${format_sec_2dp(e)}] ${clean}")
+}
+
+/// Parses `whisper-cli -ojf` JSON into VirtualDJ `#CUSTOM` `[start-end] word` lines.
+pub fn parse_whisper_cpp_json_to_vdj_words(json_str: str) -> Result<(str, u64), str> {
+    let Ok(val) = (try std.json.Value.parse(json_str)) else {
+        return .Err("Invalid whisper.cpp JSON")
+    }
+    let .Some(segments) = val.get_view("transcription") else {
+        return .Err("whisper.cpp JSON missing 'transcription' array.")
+    }
+    if !segments.is_array() {
+        return .Err("whisper.cpp JSON missing 'transcription' array.")
+    }
+
+    let rows: Vec<str> = []
+    for i in 0u64..segments.len() {
+        let .Some(seg_v) = segments.at_view(i) else { continue }
+        let seg: std.json.Value = seg_v.to_owned()
+        let seg_from: f64 = (json_nested_offset_ms(seg, "from") ?? 0.0) / 1000.0
+        let seg_to: f64 = (json_nested_offset_ms(seg, "to") ?? ((seg_from + 0.5) * 1000.0)) / 1000.0
+        let seg_text: str = match seg.get_view("text") {
+            .Some(tv) => match tv.as_str_view() {
+                .Some(sv) => sv.to_owned().trim(),
+                .None => "",
+            },
+            .None => "",
+        }
+        if seg_text.is_empty() || is_special_whisper_token(seg_text) {
+            continue
+        }
+
+        let seg_rows: Vec<str> = []
+        if seg.get_view("tokens") is .Some(tokens) && tokens.is_array() {
+            let cur_word: str = ""
+            let cur_start: f64 = seg_from
+            let cur_end: f64 = seg_from
+
+            for j in 0u64..tokens.len() {
+                let .Some(tok_v) = tokens.at_view(j) else { continue }
+                let tok: std.json.Value = tok_v.to_owned()
+                let raw_text: str = match tok.get_view("text") {
+                    .Some(tv) => match tv.as_str_view() {
+                        .Some(sv) => sv.to_owned(),
+                        .None => "",
+                    },
+                    .None => "",
+                }
+                if raw_text.is_empty()
+                    || raw_text.trim().starts_with("[_")
+                    || is_special_whisper_token(raw_text) {
+                    continue
+                }
+                let from_ms: f64 = json_nested_offset_ms(tok, "from") ?? (seg_from * 1000.0)
+                let to_ms: f64 = json_nested_offset_ms(tok, "to") ?? (from_ms + 50.0)
+                let t_start: f64 = from_ms / 1000.0
+                let t_end: f64 = to_ms / 1000.0
+
+                if raw_text.starts_with(" ") && !cur_word.is_empty() {
+                    flush_whisper_word(mut cur_word, cur_start, cur_end, seg_from, seg_to, mut seg_rows)
+                    cur_word = raw_text.trim_start()
+                    cur_start = t_start
+                    cur_end = t_end
+                } else if cur_word.is_empty() {
+                    cur_word = raw_text.trim_start()
+                    cur_start = t_start
+                    cur_end = t_end
+                } else {
+                    cur_word = "${cur_word}${raw_text}"
+                    if t_end > cur_end {
+                        cur_end = t_end
+                    }
+                }
+            }
+            if !cur_word.is_empty() {
+                flush_whisper_word(mut cur_word, cur_start, cur_end, seg_from, seg_to, mut seg_rows)
+            }
+        }
+
+        if seg_rows.is_empty() {
+            push_distributed_segment(mut rows, seg_text, seg_from, seg_to)
+        } else {
+            for r in move seg_rows {
+                rows.push(move r)
+            }
+        }
+    }
+
+    if rows.is_empty() {
+        return .Err("Whisper did not detect any lyric words in this audio.")
+    }
+    let count: u64 = rows.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(count * 24u64 + 16u64)
+    out.push_str("#CUSTOM\n")
+    for r in rows {
+        out.push_str(r)
+        out.push_byte('\n')
+    }
+    .Ok((out.to_str() ?? "", count))
+}
+
+/// Parses OpenAI/Groq `verbose_json` responses into VirtualDJ `#CUSTOM` `[start-end] word` lines.
+pub fn parse_openai_verbose_json_to_vdj_words(json_str: str) -> Result<(str, u64), str> {
+    let Ok(val) = (try std.json.Value.parse(json_str)) else {
+        return .Err("Invalid Whisper API JSON")
+    }
+    let rows: Vec<str> = []
+
+    if val.get_view("words") is .Some(words) && words.is_array() {
+        for i in 0u64..words.len() {
+            let .Some(wv) = words.at_view(i) else { continue }
+            let w: std.json.Value = wv.to_owned()
+            let text: str = match w.get_view("word") {
+                .Some(tv) => match tv.as_str_view() {
+                    .Some(sv) => sv.to_owned().trim(),
+                    .None => "",
+                },
+                .None => "",
+            }
+            if text.is_empty() || is_special_whisper_token(text) { continue }
+            let raw_start: f64 = match w.get_view("start") {
+                .Some(sv) => json_num_f64(sv.to_owned()) ?? 0.0,
+                .None => 0.0,
+            }
+            let start: f64 = if raw_start < 0.0 { 0.0 } else { raw_start }
+            let raw_end: f64 = match w.get_view("end") {
+                .Some(ev) => json_num_f64(ev.to_owned()) ?? (start + 0.08),
+                .None => start + 0.08,
+            }
+            let end: f64 = if raw_end < start + 0.04 { start + 0.04 } else { raw_end }
+            rows.push("[${format_sec_2dp(start)}-${format_sec_2dp(end)}] ${text}")
+        }
+    }
+
+    if rows.is_empty() {
+        if val.get_view("segments") is .Some(segments) && segments.is_array() {
+            for i in 0u64..segments.len() {
+                let .Some(sv) = segments.at_view(i) else { continue }
+                let seg: std.json.Value = sv.to_owned()
+                let text: str = match seg.get_view("text") {
+                    .Some(tv) => match tv.as_str_view() {
+                        .Some(s) => s.to_owned().trim(),
+                        .None => "",
+                    },
+                    .None => "",
+                }
+                let start: f64 = match seg.get_view("start") {
+                    .Some(v) => json_num_f64(v.to_owned()) ?? 0.0,
+                    .None => 0.0,
+                }
+                let end: f64 = match seg.get_view("end") {
+                    .Some(v) => json_num_f64(v.to_owned()) ?? (start + 1.0),
+                    .None => start + 1.0,
+                }
+                push_distributed_segment(mut rows, text, start, end)
+            }
+        }
+    }
+
+    if rows.is_empty() {
+        return .Err("Cloud Whisper did not return any lyric words.")
+    }
+    let count: u64 = rows.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(count * 24u64 + 16u64)
+    out.push_str("#CUSTOM\n")
+    for r in rows {
+        out.push_str(r)
+        out.push_byte('\n')
+    }
+    .Ok((out.to_str() ?? "", count))
+}
+
+priv struct TimedLrcLine {
+    pub sec: f64
+    pub text: str
+}
+
+priv fn parse_lrc_timestamp_line(raw_line: str) -> Option<TimedLrcLine> {
+    let trimmed: str = raw_line.trim()
+    if !trimmed.starts_with("[") { return .None }
+    let Ok(close) = (try trimmed.find("]")) else { return .None }
+    if close < 4u64 { return .None }
+    let inside: str = trimmed[1u64..close].clone()
+    let Ok(colon) = (try inside.find(":")) else { return .None }
+    let min_str: str = inside[0u64..colon].clone()
+    let sec_str: str = inside[(colon + 1u64)..].clone()
+    if min_str.is_empty() || min_str.len() > 3u64 || sec_str.len() < 2u64 {
+        return .None
+    }
+    for i in 0u64..min_str.len() {
+        if !std.text.is_ascii_digit(min_str.byte(i)) { return .None }
+    }
+    if !std.text.is_ascii_digit(sec_str.byte(0u64)) || !std.text.is_ascii_digit(sec_str.byte(1u64)) {
+        return .None
+    }
+    let mins_opt: Option<f64> = try std.num.parse_f64(min_str)
+    let .Some(mins) = mins_opt else { return .None }
+    let secs_opt: Option<f64> = try std.num.parse_f64(sec_str)
+    let .Some(secs) = secs_opt else { return .None }
+    let text: str = trimmed[(close + 1u64)..].trim()
+    .Some(TimedLrcLine { sec: mins * 60.0 + secs, text: move text })
+}
+
+/// Converts standard synced `.lrc` text into VirtualDJ `#CUSTOM` `[start-end] word` lines.
+pub fn lrc_to_vdj_words_text(lrc: str) -> Option<(str, u64)> {
+    let timed: Vec<TimedLrcLine> = []
+    let norm: str = lrc.replace("\r\n", "\n")
+    for line in norm.lines() {
+        if parse_lrc_timestamp_line(line) is .Some(tl) {
+            timed.push(move tl)
+        }
+    }
+    if timed.is_empty() { return .None }
+
+    timed.sort_by { a, b =>
+        if a.sec < b.sec { .Less } else if a.sec > b.sec { .Greater } else { .Equal }
+    }
+
+    let rows: Vec<str> = []
+    let n: u64 = timed.len()
+    for i in 0u64..n {
+        let start: f64 = timed[i].sec
+        let text: str = timed[i].text
+        if text.is_empty() { continue }
+        let end: f64 = if i + 1u64 < n {
+            let ns: f64 = timed[i + 1u64].sec
+            if timed[i + 1u64].text.is_empty() {
+                if ns > start + 0.15 { ns } else { start + 0.15 }
+            } else {
+                let candidate: f64 = ns - 0.05
+                let capped: f64 = if candidate > start + 6.0 { start + 6.0 } else { candidate }
+                if capped < start + 0.5 { start + 0.5 } else { capped }
+            }
+        } else {
+            start + 4.0
+        }
+        push_distributed_segment(mut rows, text, start, end)
+    }
+
+    if rows.is_empty() { return .None }
+    let count: u64 = rows.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(count * 24u64 + 16u64)
+    out.push_str("#CUSTOM\n")
+    for r in rows {
+        out.push_str(r)
+        out.push_byte('\n')
+    }
+    .Some((out.to_str() ?? "", count))
+}
+
+/// Parses `whisper-cli -pp` progress line (`progress =  42%`) into `0..=100`.
+pub fn parse_whisper_progress_percent(line: str) -> Option<u32> {
+    let low: str = std.text.ascii_lower_str(line)
+    let n: u64 = low.len()
+    loop (pos: u64 = 0u64) {
+        if pos >= n { break .None }
+        let Ok(idx) = (try std.text.find_from(low, "progress", pos)) else { break .None }
+        let eq_opt: Option<u64> = loop (k: u64 = idx + 8u64) {
+            if k >= n { break .None }
+            let b: u8 = low.byte(k)
+            if b == '=' { break .Some(k) }
+            if !std.text.is_ascii_space(b) { break .None }
+            continue(k + 1u64)
+        }
+        if eq_opt is .Some(eq) {
+            let start: u64 = loop (k: u64 = eq + 1u64) {
+                if k >= n || !std.text.is_ascii_space(low.byte(k)) { break k }
+                continue(k + 1u64)
+            }
+            let end: u64 = loop (k: u64 = start) {
+                if k >= n || !std.text.is_ascii_digit(low.byte(k)) { break k }
+                continue(k + 1u64)
+            }
+            if end > start && end < n && low.byte(end) == '%' {
+                let pct_opt: Option<u64> = try std.num.parse_u64(low[start..end])
+                if pct_opt is .Some(pct_u64) {
+                    break if pct_u64 > 100u64 { .Some(100u32) } else { .Some(pct_u64.to_u32()) }
+                }
+            }
+        }
+        continue(idx + 8u64)
+    }
+}
+
+// --- Environment Detection & Status ---
+
+pub fn whisper_root_dir(app_data_dir: str) -> str {
+    normalize_path_str(join_win_path(app_data_dir, "ai-whisper"))
+}
+
+priv fn search_exe_recursive(dir: str, target_lower: str, depth: u64, max_depth: u64) -> Option<str> needs { std.sys.Fs } {
+    if depth > max_depth { return .None }
+    let Ok(entries) = (try std.sys.Fs.list(dir)) else { return .None }
+    let subdirs: Vec<str> = []
+    for e in entries {
+        let full: str = normalize_path_str(join_win_path(dir, e.name))
+        if (try std.sys.Fs.stat(full)) is .Ok(st) {
+            if st.kind is .File {
+                if std.text.ascii_lower_str(e.name) == target_lower {
+                    return .Some(move full)
+                }
+            } else if st.kind is .Dir {
+                subdirs.push(move full)
+            }
+        }
+    }
+    for sub in subdirs {
+        if search_exe_recursive(sub, target_lower, depth + 1u64, max_depth) is .Some(found) {
+            return .Some(move found)
+        }
+    }
+    .None
+}
+
+pub fn find_whisper_cli_in_dir(dir: str) -> Option<str> needs { std.sys.Fs } {
+    if !is_dir(dir) { return .None }
+    search_exe_recursive(dir, "whisper-cli.exe", 0u64, 3u64)
+}
+
+pub fn find_whisper_on_path() -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("where.exe")
+    std.sys.arg(mut cmd, "whisper-cli")
+    if (try std.sys.Process.run_status(cmd)) is .Ok(out) {
+        if out.status is .Code { code: 0u8 } {
+            let txt: str = std.text.from_utf8_lossy(out.stdout)
+            for raw_line in txt.lines() {
+                let line: str = raw_line.trim()
+                if !line.is_empty() && is_file(line) {
+                    return .Some(normalize_path_str(line))
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Detects an NVIDIA GPU name via `nvidia-smi --query-gpu=name --format=csv,noheader`.
+pub fn detect_nvidia_gpu() -> Option<str> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("nvidia-smi")
+    std.sys.arg(mut cmd, "--query-gpu=name")
+    std.sys.arg(mut cmd, "--format=csv,noheader")
+    let Ok(out) = (try std.sys.Process.run_status(cmd)) else {
+        return .None
+    }
+    if !(out.status is .Code { code: 0u8 }) { return .None }
+    let txt: str = std.text.from_utf8_lossy(out.stdout)
+    for raw_line in txt.lines() {
+        let line: str = raw_line.trim()
+        if !line.is_empty() {
+            return .Some(move line)
+        }
+    }
+    .None
+}
+
+/// Inspects local AI lyrics prerequisites (FFmpeg, NVIDIA GPU, installed Whisper CPU/CUDA engines, and models).
+pub fn ai_lyrics_get_status(
+    app_data_dir: str,
+    ffmpeg_available: bool,
+) -> AiLyricsStatus needs { std.sys.Fs, std.sys.Process } {
+    let root: str = whisper_root_dir(app_data_dir)
+    let cpu_exe: Option<str> = find_whisper_cli_in_dir(join_win_path(root, "bin-cpu"))
+    let cuda_exe: Option<str> = find_whisper_cli_in_dir(join_win_path(root, "bin-cuda"))
+    let path_fallback: Option<str> = find_whisper_on_path()
+
+    let models_dir: str = join_win_path(root, "models")
+    let models: Vec<AiModelStatus> = []
+    for spec in ai_model_specs() {
+        let p: str = join_win_path(models_dir, spec.file_name)
+        let size_bytes: u64 = match (try std.sys.Fs.stat(p)) {
+            .Ok(st) if st.kind is .File => st.len,
+            _ => 0u64,
+        }
+        models.push(AiModelStatus {
+            id: spec.id.clone()
+            label: spec.label.clone()
+            file_name: spec.file_name.clone()
+            approx_bytes: spec.approx_bytes
+            description: spec.description.clone()
+            installed: size_bytes > 10000000u64
+            size_bytes
+        })
+    }
+
+    AiLyricsStatus {
+        ffmpeg_available
+        nvidia_gpu: detect_nvidia_gpu()
+        whisper_tag: WHISPER_TAG
+        engine_cpu_installed: cpu_exe.is_some()
+        engine_cuda_installed: cuda_exe.is_some()
+        engine_path_fallback: move path_fallback
+        install_dir: move root
+        platform_supports_auto_download: true
+        models: move models
+    }
+}
+
+// --- Downloads (Engine Zip & SHA-256 Verified Models) ---
+
+priv struct DownloadRequest {
+    pub kind: str
+    pub id: str
+    pub url: str
+    pub dest_part: str
+    pub approx_total: Option<u64>
+}
+
+priv fn download_url_to_file_with_progress(
+    rt: AiLyricsRuntime,
+    req: DownloadRequest,
+    emit_sse: |str, str| -> (),
+) -> Result<u64, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    remove_file_best_effort(req.dest_part)
+    let cmd: std.sys.Command = std.sys.command("curl.exe")
+    std.sys.arg(mut cmd, "-sS")
+    std.sys.arg(mut cmd, "-L")
+    std.sys.arg(mut cmd, "--fail")
+    std.sys.arg(mut cmd, "--proto")
+    std.sys.arg(mut cmd, "=https")
+    std.sys.arg(mut cmd, "--tlsv1.2")
+    std.sys.arg(mut cmd, "--ssl-no-revoke")
+    std.sys.arg(mut cmd, "--connect-timeout")
+    std.sys.arg(mut cmd, "15")
+    std.sys.arg(mut cmd, "--max-time")
+    std.sys.arg(mut cmd, "1800")
+    std.sys.arg(mut cmd, "-A")
+    std.sys.arg(mut cmd, AI_APP_USER_AGENT)
+    std.sys.arg(mut cmd, "-o")
+    std.sys.arg(mut cmd, req.dest_part)
+    std.sys.arg(mut cmd, req.url)
+
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Capture,
+        own_group: false,
+        reset_sigpipe: false,
+        detached: false,
+    }
+    let child: std.sys.IoChild = match (try std.sys.spawn_io(cmd, opts)) {
+        .Ok(c) => move c,
+        .Err(err) => return .Err("Failed to start download via curl.exe: ${err.kind}"),
+    }
+
+    let pid: u64 = child.pid().to_u64()
+    set_active_pid(rt.active_pid, pid)
+
+    let stderr_tail: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2048u64)
+    let chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024u64)
+    let last_emit_ns: u64 = 0u64
+
+    let exit_opt: Option<std.sys.Exit> = loop {
+        if load_bool(rt.cancel_flag) {
+            let _ = take_active_pid(rt.active_pid)
+            std.sys.IoChild.abort(move child)
+            remove_file_best_effort(req.dest_part)
+            return .Err("Download canceled.")
+        }
+        chunk.clear()
+        if (try child.read_stderr_within(mut chunk, 200000000u64)) is .Ok(n) {
+            if n > 0u64 && stderr_tail.len() < 2048u64 {
+                stderr_tail.push_str(std.text.from_utf8_lossy(chunk.view_of()))
+            }
+        }
+
+        let now_ns: u64 = std.sys.Clock.now()
+        if last_emit_ns == 0u64 || now_ns >= last_emit_ns + 350000000u64 {
+            last_emit_ns = now_ns
+            let cur_bytes: u64 = match (try std.sys.Fs.stat(req.dest_part)) {
+                .Ok(st) => st.len,
+                .Err(_) => 0u64,
+            }
+            let pct: u32 = match req.approx_total {
+                .Some(tot) if tot > 0u64 => {
+                    let p: u64 = (cur_bytes * 95u64) / tot
+                    if p > 95u64 { 95u32 } else { p.to_u32() }
+                }
+                _ => 15u32,
+            }
+            let total_suffix: str = match req.approx_total {
+                .Some(tot) if tot > 0u64 => " / ${format_mb_1dp(tot)} MB",
+                _ => "",
+            }
+            let ev: AiDownloadProgressEvent = AiDownloadProgressEvent {
+                kind: req.kind.clone()
+                id: req.id.clone()
+                stage: "downloading"
+                downloaded_bytes: cur_bytes
+                total_bytes: req.approx_total
+                percent: pct
+                message: "Downloading ${req.id}… ${format_mb_1dp(cur_bytes)} MB${total_suffix}"
+            }
+            emit_sse("ai-lyrics:download-progress", encode_ai_download_progress_json(ev))
+        }
+
+        if (try child.try_wait()) is .Ok(.Some(ex)) {
+            std.sys.IoChild.abort(move child)
+            break .Some(ex)
+        }
+    }
+
+    let _ = take_active_pid(rt.active_pid)
+
+    if load_bool(rt.cancel_flag) {
+        remove_file_best_effort(req.dest_part)
+        return .Err("Download canceled.")
+    }
+
+    let ok_exit: bool = match exit_opt {
+        .Some(.Code { code }) => code == 0u8,
+        _ => false,
+    }
+    if !ok_exit {
+        remove_file_best_effort(req.dest_part)
+        let err_s: str = std.text.from_utf8_lossy(stderr_tail.view_of()).trim()
+        return .Err(if err_s.is_empty() { "Download failed." } else { "Download failed: ${err_s}" })
+    }
+
+    let final_size: u64 = match (try std.sys.Fs.stat(req.dest_part)) {
+        .Ok(st) if st.kind is .File => st.len,
+        _ => 0u64,
+    }
+    .Ok(final_size)
+}
+
+priv fn extract_zip_archive(zip_path: str, dest_dir: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
+    ensure_dir_best_effort(dest_dir)
+    // Prefer Windows built-in bsdtar (supports .zip cleanly and fast)
+    let cmd: std.sys.Command = std.sys.command("tar.exe")
+    std.sys.arg(mut cmd, "-xf")
+    std.sys.arg(mut cmd, zip_path)
+    std.sys.arg(mut cmd, "-C")
+    std.sys.arg(mut cmd, dest_dir)
+    if (try std.sys.Process.run_status(cmd)) is .Ok(out) {
+        if out.status is .Code { code: 0u8 } {
+            return .Ok(())
+        }
+    }
+    // Fallback to PowerShell Expand-Archive
+    let ps: std.sys.Command = std.sys.command("powershell.exe")
+    std.sys.arg(mut ps, "-NoProfile")
+    std.sys.arg(mut ps, "-NonInteractive")
+    std.sys.arg(mut ps, "-Command")
+    std.sys.arg(mut ps, "Expand-Archive -LiteralPath '${zip_path.replace("'", "''")}' -DestinationPath '${dest_dir.replace("'", "''")}' -Force")
+    match (try std.sys.Process.run_status(ps)) {
+        .Ok(o) if o.status is .Code { code: 0u8 } => .Ok(()),
+        _ => .Err("Failed to extract whisper.cpp zip archive."),
+    }
+}
+
+/// Downloads and extracts the whisper.cpp `b5907` Windows CPU or CUDA engine.
+pub fn ai_lyrics_download_engine(
+    rt: AiLyricsRuntime,
+    app_data_dir: str,
+    ffmpeg_available: bool,
+    variant: str,
+    emit_sse: |str, str| -> (),
+) -> Result<AiLyricsStatus, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let clean: str = std.text.ascii_lower_str(variant.trim())
+    if clean != "cpu" && clean != "cuda" {
+        return .Err("Engine variant must be 'cpu' or 'cuda'.")
+    }
+    if !try_acquire_busy(rt.busy) {
+        return .Err("Another AI download or transcription task is already running.")
+    }
+    defer store_bool(rt.busy, false)
+    store_bool(rt.cancel_flag, false)
+
+    let url: str = if clean == "cuda" { WHISPER_WIN_CUDA_URL } else { WHISPER_WIN_CPU_URL }
+    let root: str = whisper_root_dir(app_data_dir)
+    if (try std.sys.Fs.make_dir_all(root)) is .Err(err) {
+        return .Err("Failed to create whisper directory: ${err.kind}")
+    }
+    let zip_part: str = join_win_path(root, "whisper-${clean}.zip.part")
+    defer remove_file_best_effort(zip_part)
+
+    let approx: Option<u64> = if clean == "cuda" { .Some(350000000u64) } else { .Some(18000000u64) }
+    match download_url_to_file_with_progress(rt, DownloadRequest {
+        kind: "engine"
+        id: clean.clone()
+        url: move url
+        dest_part: zip_part.clone()
+        approx_total: approx
+    }, emit_sse) {
+        .Ok(_) => {}
+        .Err(e) => return .Err(move e),
+    }
+
+    let upper_var: str = if clean == "cuda" { "CUDA" } else { "CPU" }
+    emit_sse("ai-lyrics:download-progress", encode_ai_download_progress_json(AiDownloadProgressEvent {
+        kind: "engine"
+        id: clean.clone()
+        stage: "extracting"
+        downloaded_bytes: 0u64
+        total_bytes: .None
+        percent: 96u32
+        message: "Extracting whisper.cpp (${upper_var})…"
+    }))
+
+    let target_dir: str = join_win_path(root, "bin-${clean}")
+    let tmp_dir: str = join_win_path(root, "bin-${clean}.tmp")
+    remove_tree_best_effort(tmp_dir)
+
+    if extract_zip_archive(zip_part, tmp_dir) is .Err(e) {
+        remove_tree_best_effort(tmp_dir)
+        return .Err(move e)
+    }
+
+    if find_whisper_cli_in_dir(tmp_dir).is_none() {
+        remove_tree_best_effort(tmp_dir)
+        return .Err("whisper-cli executable was not found inside the downloaded archive.")
+    }
+
+    remove_tree_best_effort(target_dir)
+    if (try std.sys.Fs.rename(tmp_dir, target_dir)) is .Err(err) {
+        remove_tree_best_effort(tmp_dir)
+        return .Err("Failed to finalize whisper.cpp install directory: ${err.kind}")
+    }
+
+    emit_sse("ai-lyrics:download-progress", encode_ai_download_progress_json(AiDownloadProgressEvent {
+        kind: "engine"
+        id: clean.clone()
+        stage: "ready"
+        downloaded_bytes: 0u64
+        total_bytes: .None
+        percent: 100u32
+        message: "whisper.cpp (${upper_var}) ready."
+    }))
+
+    .Ok(ai_lyrics_get_status(app_data_dir, ffmpeg_available))
+}
+
+/// Downloads a Whisper GGML model from Hugging Face and verifies its pinned SHA-256 digest before installing.
+pub fn ai_lyrics_download_model(
+    rt: AiLyricsRuntime,
+    app_data_dir: str,
+    ffmpeg_available: bool,
+    model_id: str,
+    emit_sse: |str, str| -> (),
+) -> Result<AiLyricsStatus, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let .Some(spec) = find_model_spec(model_id.trim()) else {
+        return .Err("Unknown Whisper model id '${model_id}'.")
+    }
+    if !try_acquire_busy(rt.busy) {
+        return .Err("Another AI download or transcription task is already running.")
+    }
+    defer store_bool(rt.busy, false)
+    store_bool(rt.cancel_flag, false)
+
+    let models_dir: str = join_win_path(whisper_root_dir(app_data_dir), "models")
+    if (try std.sys.Fs.make_dir_all(models_dir)) is .Err(err) {
+        return .Err("Failed to create models directory: ${err.kind}")
+    }
+    let final_path: str = join_win_path(models_dir, spec.file_name)
+    let part_path: str = join_win_path(models_dir, "${spec.file_name}.part")
+    defer remove_file_best_effort(part_path)
+
+    let url: str = "${HF_MODEL_BASE}/${spec.file_name}"
+    let size: u64 = match download_url_to_file_with_progress(
+        rt,
+        DownloadRequest {
+            kind: "model"
+            id: spec.id.clone()
+            url: move url
+            dest_part: part_path.clone()
+            approx_total: .Some(spec.approx_bytes)
+        },
+        emit_sse,
+    ) {
+        .Ok(sz) => sz,
+        .Err(e) => return .Err(move e),
+    }
+
+    if size < 10000000u64 {
+        return .Err("Downloaded model file looks incomplete (< 10 MB).")
+    }
+
+    emit_sse("ai-lyrics:download-progress", encode_ai_download_progress_json(AiDownloadProgressEvent {
+        kind: "model"
+        id: spec.id.clone()
+        stage: "extracting"
+        downloaded_bytes: size
+        total_bytes: .Some(size)
+        percent: 97u32
+        message: "Verifying SHA-256 digest for ${spec.label}…"
+    }))
+
+    match verify_file_sha256(part_path, .Some(spec.sha256)) {
+        .Ok(_) => {}
+        .Err(e) => return .Err(move e),
+    }
+
+    remove_file_best_effort(final_path)
+    if (try std.sys.Fs.rename(part_path, final_path)) is .Err(err) {
+        return .Err("Failed to install verified model file: ${err.kind}")
+    }
+
+    emit_sse("ai-lyrics:download-progress", encode_ai_download_progress_json(AiDownloadProgressEvent {
+        kind: "model"
+        id: spec.id.clone()
+        stage: "ready"
+        downloaded_bytes: size
+        total_bytes: .Some(size)
+        percent: 100u32
+        message: "Model ${spec.label} ready."
+    }))
+
+    .Ok(ai_lyrics_get_status(app_data_dir, ffmpeg_available))
+}
+
+// --- Audio Preparation & Transcription ---
+
+priv fn run_ffmpeg_extract_audio(
+    ffmpeg_bin: str,
+    input_path: str,
+    map_audio_idx: Option<u64>,
+    out_path: str,
+    fmt: str,
+) -> Result<(), str> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(ffmpeg_bin)
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, input_path)
+    if map_audio_idx is .Some(idx) {
+        std.sys.arg(mut cmd, "-map")
+        std.sys.arg(mut cmd, "0:a:${idx}")
+    }
+    std.sys.arg(mut cmd, "-vn")
+    std.sys.arg(mut cmd, "-ar")
+    std.sys.arg(mut cmd, "16000")
+    std.sys.arg(mut cmd, "-ac")
+    std.sys.arg(mut cmd, "1")
+    if fmt == "mp3" {
+        std.sys.arg(mut cmd, "-c:a")
+        std.sys.arg(mut cmd, "libmp3lame")
+        std.sys.arg(mut cmd, "-b:a")
+        std.sys.arg(mut cmd, "64k")
+    } else if fmt == "m4a" {
+        std.sys.arg(mut cmd, "-c:a")
+        std.sys.arg(mut cmd, "aac")
+        std.sys.arg(mut cmd, "-b:a")
+        std.sys.arg(mut cmd, "64k")
+    } else {
+        std.sys.arg(mut cmd, "-c:a")
+        std.sys.arg(mut cmd, "pcm_s16le")
+    }
+    std.sys.arg(mut cmd, out_path)
+
+    let out: std.sys.Output = match (try std.sys.Process.run_status(cmd)) {
+        .Ok(o) => move o,
+        .Err(err) => return .Err("Failed to run FFmpeg: ${err.kind}"),
+    }
+    if out.status is .Code { code: 0u8 } {
+        return .Ok(())
+    }
+    let stderr_s: str = std.text.from_utf8_lossy(out.stderr).trim()
+    let tail_start: u64 = if stderr_s.len() > 300u64 { stderr_s.len() - 300u64 } else { 0u64 }
+    .Err("FFmpeg failed: ${stderr_s[tail_start..]}")
+}
+
+priv fn prepare_audio_for_transcription(
+    app_data_dir: str,
+    ffmpeg_path: Option<str>,
+    ffprobe_path: Option<str>,
+    file_path: str,
+    explicit_stems_path: Option<str>,
+    prefer_vocal_stem: bool,
+    for_cloud: bool,
+) -> Result<PreparedAudio, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let .Some(ffmpeg_bin) = ffmpeg_path else {
+        return .Err("FFmpeg is required to extract vocal audio for AI transcription.")
+    }
+
+    let stems_opt: Option<str> = if prefer_vocal_stem {
+        let explicit_valid: Option<str> = match explicit_stems_path {
+            .Some(ep) => if is_file(ep) { .Some(ep.clone()) } else { .None },
+            .None => .None,
+        }
+        match explicit_valid {
+            .Some(ep) => .Some(move ep),
+            .None => find_vdj_stems_file(file_path),
+        }
+    } else {
+        .None
+    }
+
+    let (input_path, map_idx, used_vocal_stem): (str, Option<u64>, bool) = match stems_opt {
+        .Some(stems_file) => {
+            let streams: Vec<ProbedAudioStream> = probe_vdj_stems_streams(ffprobe_path, stems_file)
+            let vocal_idx: u64 = 0u64
+            for s in streams {
+                if s.title.contains("vocal") || s.title.contains("vox") {
+                    vocal_idx = s.audio_index
+                    break
+                }
+            }
+            (move stems_file, .Some(vocal_idx), true)
+        }
+        .None => (file_path.clone(), .None, false),
+    }
+
+    let tmp_dir: str = join_win_path(whisper_root_dir(app_data_dir), "tmp")
+    ensure_dir_best_effort(tmp_dir)
+    let stamp: u64 = wall_time_ms()
+
+    if for_cloud {
+        let mp3_out: str = join_win_path(tmp_dir, "remix_soup_ai_${stamp}.mp3")
+        if run_ffmpeg_extract_audio(ffmpeg_bin, input_path, map_idx, mp3_out, "mp3") is .Ok(()) {
+            if (try std.sys.Fs.stat(mp3_out)) is .Ok(st) {
+                if st.len > 512u64 {
+                    return .Ok(PreparedAudio { path: move mp3_out, used_vocal_stem })
+                }
+            }
+        }
+        remove_file_best_effort(mp3_out)
+        let m4a_out: str = join_win_path(tmp_dir, "remix_soup_ai_${stamp}.m4a")
+        match run_ffmpeg_extract_audio(ffmpeg_bin, input_path, map_idx, m4a_out, "m4a") {
+            .Ok(()) => return .Ok(PreparedAudio { path: move m4a_out, used_vocal_stem }),
+            .Err(e) => {
+                remove_file_best_effort(m4a_out)
+                return .Err(move e)
+            }
+        }
+    }
+
+    let wav_out: str = join_win_path(tmp_dir, "remix_soup_ai_${stamp}.wav")
+    match run_ffmpeg_extract_audio(ffmpeg_bin, input_path, map_idx, wav_out, "wav") {
+        .Ok(()) => .Ok(PreparedAudio { path: move wav_out, used_vocal_stem }),
+        .Err(e) => {
+            remove_file_best_effort(wav_out)
+            .Err(move e)
+        }
+    }
+}
+
+priv struct LocalWhisperParams {
+    pub app_data_dir: str
+    pub exe_path: str
+    pub model_path: str
+    pub wav_path: str
+    pub language: Option<str>
+    pub prompt_hint: Option<str>
+    pub no_gpu: bool
+}
+
+priv fn run_whisper_cli_local(
+    rt: AiLyricsRuntime,
+    params: LocalWhisperParams,
+    emit_sse: |str, str| -> (),
+) -> Result<(str, u64), str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let .Some(exe_dir) = parent_dir_of(params.exe_path) else {
+        return .Err("Invalid whisper-cli path.")
+    }
+    let tmp_dir: str = join_win_path(whisper_root_dir(params.app_data_dir), "tmp")
+    ensure_dir_best_effort(tmp_dir)
+    let stamp: u64 = wall_time_ms()
+    let out_prefix: str = join_win_path(tmp_dir, "remix_soup_whisper_${stamp}")
+    let json_out: str = "${out_prefix}.json"
+    defer remove_file_best_effort(json_out)
+
+    let cmd: std.sys.Command = std.sys.command(params.exe_path)
+    std.sys.in_dir(mut cmd, exe_dir)
+    std.sys.arg(mut cmd, "-m")
+    std.sys.arg(mut cmd, params.model_path)
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, params.wav_path)
+    // Intentionally never pass --vad with -ojf (whisper.cpp token drift bug)
+    std.sys.arg(mut cmd, "-ojf")
+    std.sys.arg(mut cmd, "-of")
+    std.sys.arg(mut cmd, out_prefix)
+    std.sys.arg(mut cmd, "-pp")
+
+    if params.language is .Some(lang) {
+        let clean_lang: str = lang.trim()
+        if !clean_lang.is_empty() && clean_lang != "auto" {
+            std.sys.arg(mut cmd, "-l")
+            std.sys.arg(mut cmd, clean_lang)
+        }
+    }
+    if params.prompt_hint is .Some(hint) {
+        let clean_hint: str = hint.trim()
+        if !clean_hint.is_empty() {
+            let truncated: str = if clean_hint.len() > 400u64 { clean_hint[0u64..400u64].clone() } else { clean_hint }
+            std.sys.arg(mut cmd, "--prompt")
+            std.sys.arg(mut cmd, truncated)
+        }
+    }
+    if params.no_gpu {
+        std.sys.arg(mut cmd, "-ng")
+    }
+
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Capture,
+        own_group: false,
+        reset_sigpipe: false,
+        detached: false,
+    }
+    let child: std.sys.IoChild = match (try std.sys.spawn_io(cmd, opts)) {
+        .Ok(c) => move c,
+        .Err(err) => return .Err("Failed to start whisper-cli (${params.exe_path}): ${err.kind}"),
+    }
+
+    set_active_pid(rt.active_pid, child.pid().to_u64())
+
+    let stderr_tail: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2048u64)
+    let chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2048u64)
+
+    let exit_opt: Option<std.sys.Exit> = loop {
+        if load_bool(rt.cancel_flag) {
+            let _ = take_active_pid(rt.active_pid)
+            std.sys.IoChild.abort(move child)
+            return .Err("Transcription canceled.")
+        }
+        chunk.clear()
+        if (try child.read_stderr_within(mut chunk, 100000000u64)) is .Ok(n) {
+            if n > 0u64 {
+                let s: str = std.text.from_utf8_lossy(chunk.view_of())
+                stderr_tail.push_str(s)
+                if stderr_tail.len() > 2048u64 {
+                    let all_s: str = std.text.from_utf8_lossy(stderr_tail.view_of())
+                    let keep_from: u64 = if all_s.len() > 1024u64 { all_s.len() - 1024u64 } else { 0u64 }
+                    stderr_tail.clear()
+                    stderr_tail.push_str(all_s[keep_from..])
+                }
+                for raw_l in s.replace("\r", "\n").lines() {
+                    if parse_whisper_progress_percent(raw_l) is .Some(pct) {
+                        let clamped: u32 = if pct > 99u32 { 99u32 } else { pct }
+                        emit_sse("ai-lyrics:progress", encode_ai_transcribe_progress_json(AiTranscribeProgressEvent {
+                            percent: clamped
+                            stage: "transcribing"
+                            message: "Transcribing vocals… ${pct}%"
+                        }))
+                    }
+                }
+            }
+        }
+        if (try child.try_wait()) is .Ok(.Some(ex)) {
+            std.sys.IoChild.abort(move child)
+            break .Some(ex)
+        }
+    }
+
+    let _ = take_active_pid(rt.active_pid)
+
+    if load_bool(rt.cancel_flag) {
+        return .Err("Transcription canceled.")
+    }
+
+    let ok_exit: bool = match exit_opt {
+        .Some(.Code { code }) => code == 0u8,
+        _ => false,
+    }
+    if !ok_exit {
+        let tail_s: str = std.text.from_utf8_lossy(stderr_tail.view_of()).trim()
+        let start: u64 = if tail_s.len() > 400u64 { tail_s.len() - 400u64 } else { 0u64 }
+        return .Err("whisper-cli failed: ${tail_s[start..]}")
+    }
+
+    let json_opt: Option<str> = try std.sys.Fs.read_text(json_out)
+    let .Some(json_str) = json_opt else {
+        return .Err("whisper-cli did not write JSON output.")
+    }
+    parse_whisper_cpp_json_to_vdj_words(json_str)
+}
+
+priv fn transcribe_with_cloud_curl(
+    app_data_dir: str,
+    audio_path: str,
+    args: TranscribeTrackArgs,
+) -> Result<(str, u64), str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let api_key: str = (args.cloud_api_key ?? "").trim()
+    if api_key.is_empty() {
+        return .Err("Enter your Cloud Whisper API key (Groq or OpenAI-compatible) in AI Settings.")
+    }
+    let endpoint: str = (args.cloud_endpoint ?? "https://api.groq.com/openai/v1/audio/transcriptions").trim()
+    if !std.text.ascii_lower_str(endpoint).starts_with("https://") {
+        return .Err("Cloud Whisper endpoint must use https://.")
+    }
+    let model: str = (args.cloud_model ?? "whisper-large-v3-turbo").trim()
+    let mime: str = if std.text.ascii_lower_str(audio_path).ends_with(".m4a") { "audio/mp4" } else { "audio/mpeg" }
+
+    // Pass Authorization header via a short-lived curl config file so the API key never appears in process args
+    let tmp_dir: str = join_win_path(whisper_root_dir(app_data_dir), "tmp")
+    ensure_dir_best_effort(tmp_dir)
+    let cfg_path: str = join_win_path(tmp_dir, "curl_cloud_${wall_time_ms()}.cfg")
+    let escaped_key: str = api_key.replace("\\", "\\\\").replace("\"", "\\\"")
+    if (try std.sys.Fs.write(cfg_path, std.bytes.of_str("header = \"Authorization: Bearer ${escaped_key}\"\n"))) is .Err(err) {
+        return .Err("Failed to prepare Cloud Whisper credentials file: ${err.kind}")
+    }
+    defer remove_file_best_effort(cfg_path)
+
+    let cmd: std.sys.Command = std.sys.command("curl.exe")
+    std.sys.arg(mut cmd, "-sS")
+    std.sys.arg(mut cmd, "--proto")
+    std.sys.arg(mut cmd, "=https")
+    std.sys.arg(mut cmd, "--tlsv1.2")
+    std.sys.arg(mut cmd, "--ssl-no-revoke")
+    std.sys.arg(mut cmd, "--max-time")
+    std.sys.arg(mut cmd, "180")
+    std.sys.arg(mut cmd, "-A")
+    std.sys.arg(mut cmd, AI_APP_USER_AGENT)
+    std.sys.arg(mut cmd, "-K")
+    std.sys.arg(mut cmd, cfg_path)
+    std.sys.arg(mut cmd, "-F")
+    std.sys.arg(mut cmd, "file=@${audio_path};type=${mime}")
+    std.sys.arg(mut cmd, "-F")
+    std.sys.arg(mut cmd, "model=${model}")
+    std.sys.arg(mut cmd, "-F")
+    std.sys.arg(mut cmd, "response_format=verbose_json")
+    std.sys.arg(mut cmd, "-F")
+    std.sys.arg(mut cmd, "timestamp_granularities[]=word")
+    std.sys.arg(mut cmd, "-F")
+    std.sys.arg(mut cmd, "timestamp_granularities[]=segment")
+
+    if args.language is .Some(lang) {
+        let clean_lang: str = lang.trim()
+        if !clean_lang.is_empty() && clean_lang != "auto" {
+            std.sys.arg(mut cmd, "-F")
+            std.sys.arg(mut cmd, "language=${clean_lang}")
+        }
+    }
+    if args.prompt_hint is .Some(hint) {
+        let clean_hint: str = hint.trim()
+        if !clean_hint.is_empty() {
+            let truncated: str = if clean_hint.len() > 400u64 { clean_hint[0u64..400u64].clone() } else { clean_hint }
+            std.sys.arg(mut cmd, "-F")
+            std.sys.arg(mut cmd, "prompt=${truncated}")
+        }
+    }
+    std.sys.arg(mut cmd, "-w")
+    std.sys.arg(mut cmd, "\n%{http_code}")
+    std.sys.arg(mut cmd, endpoint)
+
+    let out: std.sys.Output = match (try std.sys.Process.run_status(cmd)) {
+        .Ok(o) => move o,
+        .Err(err) => return .Err("Cloud Whisper request failed: ${err.kind}"),
+    }
+    if !(out.status is .Code { code: 0u8 }) {
+        let err_s: str = std.text.from_utf8_lossy(out.stderr).trim()
+        return .Err("Cloud Whisper request failed: ${err_s}")
+    }
+
+    let raw: str = std.text.from_utf8_lossy(out.stdout).trim_end()
+    let last_nl: Option<u64> = loop (k: u64 = raw.len()) {
+        if k == 0u64 { break .None }
+        if raw.byte(k - 1u64) == '\n' { break .Some(k - 1u64) }
+        continue(k - 1u64)
+    }
+    let (body, code_str): (str, str) = match last_nl {
+        .Some(pos) => {
+            let b: str = raw[0u64..pos].clone()
+            let c: str = raw[(pos + 1u64)..].trim()
+            (move b, move c)
+        }
+        .None => ("", raw.trim()),
+    }
+    let status_opt: Option<u64> = try std.num.parse_u64(code_str)
+    let status: u64 = status_opt ?? 0u64
+    if status < 200u64 || status >= 300u64 {
+        let tail_len: u64 = if body.len() > 300u64 { 300u64 } else { body.len() }
+        return .Err("Cloud Whisper returned HTTP ${status}: ${body[0u64..tail_len]}")
+    }
+
+    parse_openai_verbose_json_to_vdj_words(body)
+}
+
+priv fn transcribe_track_inner(
+    rt: AiLyricsRuntime,
+    app_data_dir: str,
+    ffmpeg_path: Option<str>,
+    ffprobe_path: Option<str>,
+    args: TranscribeTrackArgs,
+    emit_sse: |str, str| -> (),
+) -> Result<AiTranscribeResult, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let file_path: str = args.file_path.trim()
+    if file_path.is_empty() || !is_file(file_path) {
+        return .Err("Track file not found on disk.")
+    }
+    let provider: str = std.text.ascii_lower_str(args.provider.trim())
+    let prefer_vocal_stem: bool = args.prefer_vocal_stem ?? true
+    let is_cloud: bool = provider == "cloud"
+
+    emit_sse("ai-lyrics:progress", encode_ai_transcribe_progress_json(AiTranscribeProgressEvent {
+        percent: 5u32
+        stage: "preparing"
+        message: if prefer_vocal_stem { "Extracting vocal stem audio…" } else { "Preparing audio for transcription…" }
+    }))
+
+    let prepared: PreparedAudio = match prepare_audio_for_transcription(
+        app_data_dir,
+        ffmpeg_path,
+        ffprobe_path,
+        file_path,
+        args.explicit_stems_path,
+        prefer_vocal_stem,
+        is_cloud,
+    ) {
+        .Ok(p) => move p,
+        .Err(e) => return .Err(move e),
+    }
+    defer remove_file_best_effort(prepared.path)
+
+    if load_bool(rt.cancel_flag) {
+        return .Err("Transcription canceled.")
+    }
+
+    if is_cloud {
+        emit_sse("ai-lyrics:progress", encode_ai_transcribe_progress_json(AiTranscribeProgressEvent {
+            percent: 35u32
+            stage: "transcribing"
+            message: "Uploading vocal audio to Cloud Whisper…"
+        }))
+        let (vdj_words_text, word_count) = match transcribe_with_cloud_curl(app_data_dir, prepared.path, args) {
+            .Ok(pair) => move pair,
+            .Err(e) => return .Err(move e),
+        }
+        emit_sse("ai-lyrics:progress", encode_ai_transcribe_progress_json(AiTranscribeProgressEvent {
+            percent: 100u32
+            stage: "done"
+            message: "Transcribed ${word_count} words via Cloud Whisper."
+        }))
+        let stem_note: str = if prepared.used_vocal_stem {
+            "from VirtualDJ vocal stem"
+        } else {
+            "from full mix (no .vdjstems found)"
+        }
+        return .Ok(AiTranscribeResult {
+            vdj_words_text: move vdj_words_text
+            word_count
+            used_vocal_stem: prepared.used_vocal_stem
+            engine_used: "cloud"
+            message: "Transcribed ${word_count} words ${stem_note} via Cloud Whisper."
+        })
+    }
+
+    // Local whisper.cpp mode
+    let model_id: str = args.model_id ?? "small-q5_1"
+    let .Some(spec) = find_model_spec(model_id) else {
+        return .Err("Unknown model '${model_id}'.")
+    }
+    let root: str = whisper_root_dir(app_data_dir)
+    let model_path: str = join_win_path(join_win_path(root, "models"), spec.file_name)
+    if !is_file(model_path) {
+        return .Err("Whisper model '${spec.label}' is not downloaded yet. Click Download in AI Settings first.")
+    }
+
+    let cuda_exe: Option<str> = find_whisper_cli_in_dir(join_win_path(root, "bin-cuda"))
+    let cpu_exe: Option<str> = find_whisper_cli_in_dir(join_win_path(root, "bin-cpu"))
+    let path_exe: Option<str> = find_whisper_on_path()
+    let use_gpu: bool = args.use_gpu ?? true
+
+    let (primary_exe, primary_label, force_no_gpu): (str, str, bool) = if use_gpu && cuda_exe is .Some(ce) {
+        (ce.clone(), "local-cuda", false)
+    } else if cpu_exe is .Some(ce) {
+        (ce.clone(), "local-cpu", false)
+    } else if cuda_exe is .Some(ce) {
+        (ce.clone(), "local-cpu", true)
+    } else if path_exe is .Some(pe) {
+        (pe.clone(), "local-path", !use_gpu)
+    } else {
+        return .Err("whisper.cpp engine is not installed yet. Click Download CPU or CUDA Engine in AI Settings.")
+    }
+
+    let (vdj_words_text, word_count, engine_used, fallback_note): (str, u64, str, bool) = match run_whisper_cli_local(
+        rt,
+        LocalWhisperParams {
+            app_data_dir: app_data_dir.clone()
+            exe_path: primary_exe.clone()
+            model_path: model_path.clone()
+            wav_path: prepared.path.clone()
+            language: args.language.clone()
+            prompt_hint: args.prompt_hint.clone()
+            no_gpu: force_no_gpu
+        },
+        emit_sse,
+    ) {
+        .Ok((txt, cnt)) => (move txt, cnt, primary_label.clone(), false),
+        .Err(err) => {
+            if load_bool(rt.cancel_flag) {
+                return .Err("Transcription canceled.")
+            }
+            if primary_label == "local-cuda" {
+                let fb_exe: str = cpu_exe ?? primary_exe.clone()
+                emit_sse("ai-lyrics:progress", encode_ai_transcribe_progress_json(AiTranscribeProgressEvent {
+                    percent: 10u32
+                    stage: "transcribing"
+                    message: "CUDA failed — retrying on CPU…"
+                }))
+                match run_whisper_cli_local(
+                    rt,
+                    LocalWhisperParams {
+                        app_data_dir: app_data_dir.clone()
+                        exe_path: move fb_exe
+                        model_path: model_path.clone()
+                        wav_path: prepared.path.clone()
+                        language: args.language.clone()
+                        prompt_hint: args.prompt_hint.clone()
+                        no_gpu: true
+                    },
+                    emit_sse,
+                ) {
+                    .Ok((txt, cnt)) => (move txt, cnt, "local-cpu", true),
+                    .Err(e2) => return .Err(move e2),
+                }
+            } else {
+                return .Err(move err)
+            }
+        }
+    }
+
+    emit_sse("ai-lyrics:progress", encode_ai_transcribe_progress_json(AiTranscribeProgressEvent {
+        percent: 100u32
+        stage: "done"
+        message: "Transcribed ${word_count} words via ${engine_used}."
+    }))
+
+    let stem_note: str = if prepared.used_vocal_stem {
+        "from VirtualDJ vocal stem"
+    } else {
+        "from full mix (no .vdjstems found)"
+    }
+    let fb_str: str = if fallback_note { " (fell back to CPU)" } else { "" }
+
+    .Ok(AiTranscribeResult {
+        vdj_words_text: move vdj_words_text
+        word_count
+        used_vocal_stem: prepared.used_vocal_stem
+        engine_used: engine_used.clone()
+        message: "Transcribed ${word_count} words ${stem_note} via ${engine_used}${fb_str}."
+    })
+}
+
+/// Transcribes a single audio/video track using local `whisper-cli` or Cloud Whisper.
+pub fn ai_lyrics_transcribe_track(
+    rt: AiLyricsRuntime,
+    app_data_dir: str,
+    ffmpeg_path: Option<str>,
+    ffprobe_path: Option<str>,
+    args: TranscribeTrackArgs,
+    emit_sse: |str, str| -> (),
+) -> Result<AiTranscribeResult, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if !try_acquire_busy(rt.busy) {
+        return .Err("Another AI download or transcription task is already running.")
+    }
+    defer store_bool(rt.busy, false)
+    store_bool(rt.cancel_flag, false)
+    transcribe_track_inner(rt, app_data_dir, ffmpeg_path, ffprobe_path, args, emit_sse)
+}
+
+/// Populates lyrics across a batch of songs using online LRCLIB lookup and/or AI transcription,
+/// saving pending drafts and optionally syncing them to VirtualDJ `extra.db`.
+pub fn batch_populate_lyrics(
+    rt: AiLyricsRuntime,
+    vdj_cache: std.sync.Shared<std.sync.Mutex<VdjLibraryCache>>,
+    app_data_dir: str,
+    ffmpeg_path: Option<str>,
+    ffprobe_path: Option<str>,
+    args: BatchPopulateLyricsArgs,
+    emit_sse: |str, str| -> (),
+) -> BatchPopulateLyricsResult needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let total: u64 = args.songs.len()
+    if total == 0u64 {
+        return BatchPopulateLyricsResult {
+            canceled: false
+            processed: 0u64
+            succeeded: 0u64
+            skipped: 0u64
+            failed: 0u64
+            synced_to_vdj: 0u64
+            message: "No songs selected for batch lyrics."
+        }
+    }
+
+    store_bool(rt.batch_cancel_flag, false)
+    store_bool(rt.cancel_flag, false)
+    let mode: str = std.text.ascii_lower_str(args.mode.trim())
+    let do_online: bool = mode == "online-only" || mode == "online-then-ai"
+    let do_ai: bool = mode == "ai-only" || mode == "online-then-ai"
+
+    let processed: u64 = 0u64
+    let succeeded: u64 = 0u64
+    let skipped: u64 = 0u64
+    let failed: u64 = 0u64
+
+    let canceled: bool = for idx in 0u64..total {
+        if load_bool(rt.batch_cancel_flag) {
+            break true
+        }
+        let song: BatchSongInput = args.songs[idx]
+        let display_title: str = match (song.author, song.title) {
+            (.Some(a), .Some(t)) if !a.is_empty() && !t.is_empty() => "${a} — ${t}",
+            (_, .Some(t)) if !t.is_empty() => t.clone(),
+            _ => song.file_name.clone(),
+        }
+
+        emit_sse("lyrics-batch:progress", encode_batch_lyrics_progress_json(BatchLyricsProgressEvent {
+            index: idx + 1u64
+            total
+            file_path: song.file_path.clone()
+            display_title: display_title.clone()
+            stage: if do_online { "online" } else { "ai" }
+            succeeded
+            skipped
+            failed
+            last_note: "Processing ${display_title}…"
+        }))
+
+        let vdj_words_opt: Option<str> = .None
+        let prompt_hint: Option<str> = .None
+        let note: str = ""
+
+        if do_online {
+            if idx > 0u64 {
+                std.sys.Clock.sleep(std.time.millis(250i64))
+            }
+            match fetch_best_online_match(SearchOnlineLyricsArgs {
+                artist: song.author.clone()
+                title: song.title.clone()
+                file_name: .Some(song.file_name.clone())
+                duration: song.duration
+            }) {
+                .Ok(.Some(cand)) => {
+                    if cand.synced_lyrics is .Some(synced) {
+                        if lrc_to_vdj_words_text(synced) is .Some((converted, cnt)) {
+                            vdj_words_opt = .Some(move converted)
+                            note = "LRCLIB synced (${cnt} words)"
+                        }
+                    } else if cand.plain_lyrics is .Some(plain) {
+                        let cut: u64 = if plain.len() > 400u64 { 400u64 } else { plain.len() }
+                        prompt_hint = .Some(plain[0u64..cut].clone())
+                        note = "LRCLIB plain text found (using as AI hint)"
+                    }
+                }
+                .Ok(.None) => {
+                    note = "No online match"
+                }
+                .Err(err) => {
+                    note = "Online lookup error: ${err}"
+                }
+            }
+        }
+
+        if vdj_words_opt.is_none() && do_ai {
+            if load_bool(rt.batch_cancel_flag) {
+                break true
+            }
+            emit_sse("lyrics-batch:progress", encode_batch_lyrics_progress_json(BatchLyricsProgressEvent {
+                index: idx + 1u64
+                total
+                file_path: song.file_path.clone()
+                display_title: display_title.clone()
+                stage: "ai"
+                succeeded
+                skipped
+                failed
+                last_note: "Transcribing ${display_title}…"
+            }))
+
+            let ai_res: Result<AiTranscribeResult, str> = ai_lyrics_transcribe_track(
+                rt,
+                app_data_dir,
+                ffmpeg_path,
+                ffprobe_path,
+                TranscribeTrackArgs {
+                    file_path: song.file_path.clone()
+                    provider: args.provider.clone() ?? "local"
+                    model_id: args.model_id.clone()
+                    use_gpu: args.use_gpu
+                    language: args.language.clone()
+                    prefer_vocal_stem: args.prefer_vocal_stem
+                    explicit_stems_path: .None
+                    prompt_hint: move prompt_hint
+                    cloud_endpoint: args.cloud_endpoint.clone()
+                    cloud_model: args.cloud_model.clone()
+                    cloud_api_key: args.cloud_api_key.clone()
+                },
+                emit_sse,
+            )
+            match ai_res {
+                .Ok(ai) => {
+                    vdj_words_opt = .Some(ai.vdj_words_text)
+                    note = "AI (${ai.engine_used}, ${ai.word_count} words)"
+                }
+                .Err(err) => {
+                    if load_bool(rt.batch_cancel_flag) {
+                        break true
+                    }
+                    failed += 1u64
+                    processed += 1u64
+                    emit_sse("lyrics-batch:progress", encode_batch_lyrics_progress_json(BatchLyricsProgressEvent {
+                        index: idx + 1u64
+                        total
+                        file_path: song.file_path.clone()
+                        display_title: move display_title
+                        stage: "failed"
+                        succeeded
+                        skipped
+                        failed
+                        last_note: move err
+                    }))
+                    continue
+                }
+            }
+        }
+
+        processed += 1u64
+        if vdj_words_opt is .Some(words_text) {
+            let save_res: SyncLyricsToVdjResult = std.sync.Shared.with_mutex<VdjLibraryCache, SyncLyricsToVdjResult>(
+                vdj_cache,
+                |mut cache: VdjLibraryCache| -> SyncLyricsToVdjResult {
+                    sync_lyrics_to_vdj_extra_db(mut cache, app_data_dir, SyncLyricsArgs {
+                        file_path: .Some(song.file_path.clone())
+                        edit_file_path: .None
+                        audio_sig: song.audio_sig.clone()
+                        existing_db_path: .None
+                        vdj_words_text: move words_text
+                        draft_only: true
+                    })
+                },
+            )
+            if save_res.ok {
+                succeeded += 1u64
+            } else {
+                failed += 1u64
+                note = save_res.message
+            }
+        } else {
+            skipped += 1u64
+        }
+
+        emit_sse("lyrics-batch:progress", encode_batch_lyrics_progress_json(BatchLyricsProgressEvent {
+            index: idx + 1u64
+            total
+            file_path: song.file_path.clone()
+            display_title: move display_title
+            stage: "saved"
+            succeeded
+            skipped
+            failed
+            last_note: move note
+        }))
+    } else {
+        false
+    }
+
+    let synced_to_vdj: u64 = 0u64
+    let auto_sync: bool = args.auto_sync_after ?? true
+    let vdj_running: bool = is_virtual_dj_running()
+    if auto_sync && succeeded > 0u64 && !vdj_running {
+        let sr: BatchSyncDraftsResult = std.sync.Shared.with_mutex<VdjLibraryCache, BatchSyncDraftsResult>(
+            vdj_cache,
+            |mut cache: VdjLibraryCache| -> BatchSyncDraftsResult {
+                sync_all_pending_lyric_drafts(mut cache, app_data_dir)
+            },
+        )
+        synced_to_vdj = sr.synced_count
+    }
+
+    let status_word: str = if canceled { "Batch canceled" } else { "Batch finished" }
+    let sync_note: str = if synced_to_vdj > 0u64 {
+        " • synced ${synced_to_vdj} directly to extra.db"
+    } else if succeeded > 0u64 && vdj_running {
+        " • saved as drafts (close VirtualDJ and click Sync All Drafts)"
+    } else {
+        ""
+    }
+
+    BatchPopulateLyricsResult {
+        canceled
+        processed
+        succeeded
+        skipped
+        failed
+        synced_to_vdj
+        message: "${status_word}: ${succeeded} filled, ${skipped} skipped, ${failed} failed${sync_note}."
+    }
+}
+
+// --- JSON Encoders matching types.ts ---
+
+pub fn encode_ai_lyrics_status_json(st: AiLyricsStatus) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_bool("ffmpegAvailable", st.ffmpeg_available)
+    match st.nvidia_gpu {
+        .Some(gpu) => w.field_str("nvidiaGpu", gpu),
+        .None => w.field_null("nvidiaGpu"),
+    }
+    w.field_str("whisperTag", st.whisper_tag)
+    w.field_bool("engineCpuInstalled", st.engine_cpu_installed)
+    w.field_bool("engineCudaInstalled", st.engine_cuda_installed)
+    match st.engine_path_fallback {
+        .Some(fb) => w.field_str("enginePathFallback", fb),
+        .None => w.field_null("enginePathFallback"),
+    }
+    w.field_str("installDir", st.install_dir)
+    w.field_bool("platformSupportsAutoDownload", st.platform_supports_auto_download)
+    w.key("models")
+    w.begin_array()
+    for m in st.models {
+        w.begin_object()
+        w.field_str("id", m.id)
+        w.field_str("label", m.label)
+        w.field_str("fileName", m.file_name)
+        w.field_u64("approxBytes", m.approx_bytes)
+        w.field_str("description", m.description)
+        w.field_bool("installed", m.installed)
+        w.field_u64("sizeBytes", m.size_bytes)
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    w.finish()
+}
+
+pub fn encode_ai_download_progress_json(ev: AiDownloadProgressEvent) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("kind", ev.kind)
+    w.field_str("id", ev.id)
+    w.field_str("stage", ev.stage)
+    w.field_u64("downloadedBytes", ev.downloaded_bytes)
+    match ev.total_bytes {
+        .Some(tb) => w.field_u64("totalBytes", tb),
+        .None => w.field_null("totalBytes"),
+    }
+    w.field_u64("percent", ev.percent.to_u64())
+    w.field_str("message", ev.message)
+    w.end_object()
+    w.finish()
+}
+
+pub fn encode_ai_transcribe_progress_json(ev: AiTranscribeProgressEvent) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("percent", ev.percent.to_u64())
+    w.field_str("stage", ev.stage)
+    w.field_str("message", ev.message)
+    w.end_object()
+    w.finish()
+}
+
+pub fn encode_ai_transcribe_result_json(res: AiTranscribeResult) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("vdjWordsText", res.vdj_words_text)
+    w.field_u64("wordCount", res.word_count)
+    w.field_bool("usedVocalStem", res.used_vocal_stem)
+    w.field_str("engineUsed", res.engine_used)
+    w.field_str("message", res.message)
+    w.end_object()
+    w.finish()
+}
+
+pub fn encode_batch_lyrics_progress_json(ev: BatchLyricsProgressEvent) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("index", ev.index)
+    w.field_u64("total", ev.total)
+    w.field_str("filePath", ev.file_path)
+    w.field_str("displayTitle", ev.display_title)
+    w.field_str("stage", ev.stage)
+    w.field_u64("succeeded", ev.succeeded)
+    w.field_u64("skipped", ev.skipped)
+    w.field_u64("failed", ev.failed)
+    w.field_str("lastNote", ev.last_note)
+    w.end_object()
+    w.finish()
+}
+
+pub fn encode_batch_populate_result_json(res: BatchPopulateLyricsResult) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_bool("canceled", res.canceled)
+    w.field_u64("processed", res.processed)
+    w.field_u64("succeeded", res.succeeded)
+    w.field_u64("skipped", res.skipped)
+    w.field_u64("failed", res.failed)
+    w.field_u64("syncedToVdj", res.synced_to_vdj)
+    w.field_str("message", res.message)
+    w.end_object()
+    w.finish()
+}

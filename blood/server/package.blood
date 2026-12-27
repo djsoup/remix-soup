@@ -1,0 +1,10 @@
+Package {
+    name: "remix_server"
+    version: "1.0.0"
+    entry: "remix_server.main"
+    deps: [
+        Dep { name: "remix_core", source: .Path { path: "../core" }, caps: [.Fs, .Env, .Process, .Clock, .Stdio, .Random] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]
+}

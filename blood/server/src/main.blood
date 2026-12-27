@@ -1,0 +1,108 @@
+namespace remix_server
+
+priv fn resolve_default_dist_dir() -> str needs { std.sys.Fs, std.sys.Process } {
+    if remix_core.is_file("frontend/dist/index.html") {
+        return remix_core.normalize_path_str("frontend/dist")
+    }
+    if remix_core.is_file("dist/index.html") {
+        return remix_core.normalize_path_str("dist")
+    }
+    if (try std.sys.Process.self_path()) is .Ok(exe_path) {
+        if remix_core.parent_dir_of(exe_path) is .Some(exe_dir) {
+            let c1: str = remix_core.join_win_path(remix_core.join_win_path(exe_dir, "frontend"), "dist")
+            if remix_core.is_file(remix_core.join_win_path(c1, "index.html")) {
+                return remix_core.normalize_path_str(c1)
+            }
+            if remix_core.parent_dir_of(exe_dir) is .Some(parent_dir) {
+                let c2: str = remix_core.join_win_path(remix_core.join_win_path(parent_dir, "frontend"), "dist")
+                if remix_core.is_file(remix_core.join_win_path(c2, "index.html")) {
+                    return remix_core.normalize_path_str(c2)
+                }
+            }
+        }
+    }
+    "frontend/dist"
+}
+
+priv fn print_usage() needs { std.sys.Stdio } {
+    let help: str = """
+Remix Soup (Blood Edition) — v${remix_core.version()}
+
+Usage:
+  remix-soup-blood [OPTIONS]
+
+Options:
+  --port <n>      TCP port to bind on 127.0.0.1 (default: 0 = ephemeral)
+  --dist <dir>    Path to built frontend/dist directory
+  --no-launch     Do not launch Microsoft Edge app window
+  -h, --help      Show this help message
+"""
+    match (try std.sys.Stdio.write_out(help)) {
+        .Ok(()) => {}
+        .Err(_) => {}
+    }
+}
+
+pub fn main() {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args: Vec<str> = std.os.args()
+        let launch_edge: bool = true
+        let port: u16 = 0u16
+        let dist_dir_opt: Option<str> = .None
+
+        loop (i: u64 = 0u64) {
+            if i >= args.len() { break }
+            let arg: str = args[i]
+            if arg == "--help" || arg == "-h" {
+                print_usage()
+                return
+            } else if arg == "--no-launch" {
+                launch_edge = false
+                continue(i + 1u64)
+            } else if arg == "--port" {
+                if i + 1u64 >= args.len() {
+                    std.sys.Stdio.eprintln("Error: --port requires a numeric port argument.")
+                    std.sys.Process.exit(2u8)
+                    return
+                }
+                let p_opt: Option<u64> = try std.num.parse_u64(args[i + 1u64])
+                let .Some(p_val) = p_opt else {
+                    std.sys.Stdio.eprintln("Error: invalid --port value '${args[i + 1u64]}'.")
+                    std.sys.Process.exit(2u8)
+                    return
+                }
+                if p_val > 65535u64 {
+                    std.sys.Stdio.eprintln("Error: --port must be between 0 and 65535.")
+                    std.sys.Process.exit(2u8)
+                    return
+                }
+                port = p_val.to_u16()
+                continue(i + 2u64)
+            } else if arg == "--dist" {
+                if i + 1u64 >= args.len() {
+                    std.sys.Stdio.eprintln("Error: --dist requires a directory path.")
+                    std.sys.Process.exit(2u8)
+                    return
+                }
+                dist_dir_opt = .Some(args[i + 1u64].clone())
+                continue(i + 2u64)
+            } else {
+                std.sys.Stdio.eprintln("Warning: ignoring unknown argument '${arg}'.")
+                continue(i + 1u64)
+            }
+        }
+
+        let dist_dir: str = match dist_dir_opt {
+            .Some(d) => move d,
+            .None => resolve_default_dist_dir(),
+        }
+
+        match (try run_server(port, dist_dir, launch_edge)) {
+            .Ok(()) => {}
+            .Err(err) => {
+                std.sys.Stdio.eprintln("Fatal server error: ${err.kind}")
+                std.sys.Process.exit(1u8)
+            }
+        }
+    }
+}

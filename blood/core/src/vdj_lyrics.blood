@@ -1,0 +1,1279 @@
+namespace remix_core
+
+@derive(Eq, Show)
+pub struct VdjRawLyricsResult {
+    pub source: str = ""
+    pub raw_text: str = ""
+    pub audio_sig: Option<str> = .None
+    pub db_path: Option<str> = .None
+    pub pending_sync: Option<bool> = .None
+}
+
+@derive(Eq, Show)
+pub struct SyncLyricsToVdjResult {
+    pub ok: bool = false
+    pub reason: Option<str> = .None
+    pub message: str = ""
+    pub extra_db_path: Option<str> = .None
+    pub backup_path: Option<str> = .None
+    pub audio_sig: Option<str> = .None
+    pub word_count: Option<u64> = .None
+    pub removed_sidecar_lrc_count: Option<u64> = .None
+}
+
+@derive(Eq, Show)
+pub struct BatchSyncDraftsResult {
+    pub ok: bool = false
+    pub reason: Option<str> = .None
+    pub synced_count: u64 = 0u64
+    pub skipped_no_sig_count: u64 = 0u64
+    pub failed_count: u64 = 0u64
+    pub message: str = ""
+    pub backup_paths: Vec<str> = []
+}
+
+@derive(Eq, Show)
+pub struct LookupLyricsArgs {
+    pub file_path: Option<str> = .None
+    pub audio_sig: Option<str> = .None
+    pub edit_file_path: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub struct SyncLyricsArgs {
+    pub file_path: Option<str> = .None
+    pub edit_file_path: Option<str> = .None
+    pub audio_sig: Option<str> = .None
+    pub existing_db_path: Option<str> = .None
+    pub vdj_words_text: str = ""
+    pub draft_only: bool = false
+}
+
+pub struct LyricsStatusIndex {
+    pub extra_db_lids: Map<str, bool> = Map.new()
+    pub draft_stems: Set<str> = Set.new()
+}
+
+pub fn LyricsStatusIndex.new() -> LyricsStatusIndex {
+    LyricsStatusIndex {}
+}
+
+@derive(Eq, Show)
+pub struct LyricDraftTarget {
+    pub audio_sig: str = ""
+    pub file_path: str = ""
+    pub edit_file_path: str = ""
+}
+
+priv struct DraftMeta {
+    pub audio_sig: Option<str> = .None
+    pub file_path: Option<str> = .None
+    pub edit_file_path: Option<str> = .None
+    pub title: Option<str> = .None
+    pub artist: Option<str> = .None
+    pub saved_at_ms: u64 = 0u64
+}
+
+priv struct PendingDraftItem {
+    pub txt_path: str
+    pub meta_path: str
+    pub file_path: str
+    pub edit_file_path: str
+    pub lid: Vec<u8>
+    pub payload: str
+}
+
+// --- Encoding & Hashing Helpers ---
+
+priv fn hex_digit_lower(n: u8) -> u8 {
+    if n < 10u8 { '0' + n } else { 'a' + (n - 10u8) }
+}
+
+/// Encodes raw bytes as lowercase hex string.
+pub fn bytes_to_hex_lower(bytes: [u8]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(bytes.len() * 2u64)
+    for b in bytes {
+        out.push_byte(hex_digit_lower((b >> 4u8) & 0x0fu8))
+        out.push_byte(hex_digit_lower(b & 0x0fu8))
+    }
+    out.to_str() ?? ""
+}
+
+priv fn b64_val(b: u8) -> i32 {
+    if b >= 'A' && b <= 'Z' {
+        (b - 'A').to_i32()
+    } else if b >= 'a' && b <= 'z' {
+        (b - 'a').to_i32() + 26i32
+    } else if b >= '0' && b <= '9' {
+        (b - '0').to_i32() + 52i32
+    } else if b == '+' || b == '-' {
+        62i32
+    } else if b == '/' || b == '_' {
+        63i32
+    } else {
+        -1i32
+    }
+}
+
+/// Decodes VirtualDJ's URL-safe (or standard) Base64 `AudioSig` into the 18-byte `lid` BLOB key in `extra.db`.
+pub fn decode_vdj_audio_sig_to_lid(audio_sig: str) -> Option<Vec<u8>> {
+    let trimmed: str = audio_sig.trim()
+    if trimmed.len() < 16u64 {
+        return .None
+    }
+
+    // Strip trailing '=' padding
+    let clean_len: u64 = loop (e: u64 = trimmed.len()) {
+        if e == 0u64 || trimmed.byte(e - 1u64) != '=' { break e }
+        continue(e - 1u64)
+    }
+    if clean_len < 16u64 {
+        return .None
+    }
+    let rem: u64 = clean_len % 4u64
+    if rem == 1u64 {
+        return .None
+    }
+
+    let out: Vec<u8> = Vec.with_capacity((clean_len * 3u64) / 4u64 + 1u64)
+    let full_groups: u64 = clean_len / 4u64
+    for g in 0u64..full_groups {
+        let base: u64 = g * 4u64
+        let v0: i32 = b64_val(trimmed.byte(base))
+        let v1: i32 = b64_val(trimmed.byte(base + 1u64))
+        let v2: i32 = b64_val(trimmed.byte(base + 2u64))
+        let v3: i32 = b64_val(trimmed.byte(base + 3u64))
+        if v0 < 0i32 || v1 < 0i32 || v2 < 0i32 || v3 < 0i32 {
+            return .None
+        }
+        let triple: u32 = (v0.to_u32() << 18u32) | (v1.to_u32() << 12u32) | (v2.to_u32() << 6u32) | v3.to_u32()
+        out.push(((triple >> 16u32) & 0xffu32).to_u8())
+        out.push(((triple >> 8u32) & 0xffu32).to_u8())
+        out.push((triple & 0xffu32).to_u8())
+    }
+
+    let tail: u64 = full_groups * 4u64
+    if rem == 2u64 {
+        let v0: i32 = b64_val(trimmed.byte(tail))
+        let v1: i32 = b64_val(trimmed.byte(tail + 1u64))
+        if v0 < 0i32 || v1 < 0i32 { return .None }
+        let triple: u32 = (v0.to_u32() << 18u32) | (v1.to_u32() << 12u32)
+        out.push(((triple >> 16u32) & 0xffu32).to_u8())
+    } else if rem == 3u64 {
+        let v0: i32 = b64_val(trimmed.byte(tail))
+        let v1: i32 = b64_val(trimmed.byte(tail + 1u64))
+        let v2: i32 = b64_val(trimmed.byte(tail + 2u64))
+        if v0 < 0i32 || v1 < 0i32 || v2 < 0i32 { return .None }
+        let triple: u32 = (v0.to_u32() << 18u32) | (v1.to_u32() << 12u32) | (v2.to_u32() << 6u32)
+        out.push(((triple >> 16u32) & 0xffu32).to_u8())
+        out.push(((triple >> 8u32) & 0xffu32).to_u8())
+    }
+
+    if out.len() >= 12u64 {
+        .Some(move out)
+    } else {
+        .None
+    }
+}
+
+/// Computes the deterministic 20-hex-character SHA-1 stem for a pending lyric draft key.
+pub fn draft_stem_for_key(key_seed: str) -> str {
+    let lower: str = std.text.ascii_lower_str(key_seed)
+    let raw: [u8] = lower
+    let digest: [u8; 20] = std.crypto.sha1(raw)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(20u64)
+    for i in 0u64..10u64 {
+        let b: u8 = digest[i]
+        out.push_byte(hex_digit_lower((b >> 4u8) & 0x0fu8))
+        out.push_byte(hex_digit_lower(b & 0x0fu8))
+    }
+    out.to_str() ?? "00000000000000000000"
+}
+
+pub fn lyric_drafts_dir(app_data_dir: str) -> str {
+    normalize_path_str(join_win_path(app_data_dir, "lyric-drafts"))
+}
+
+pub fn draft_file_path_for_key(app_data_dir: str, key_seed: str) -> str needs { std.sys.Fs } {
+    let dir: str = lyric_drafts_dir(app_data_dir)
+    match (try std.sys.Fs.make_dir_all(dir)) {
+        .Ok(()) => {}
+        .Err(_) => {}
+    }
+    join_win_path(dir, "${draft_stem_for_key(key_seed)}.vdjlyrics.txt")
+}
+
+pub fn draft_meta_path_for_key(app_data_dir: str, key_seed: str) -> str needs { std.sys.Fs } {
+    let dir: str = lyric_drafts_dir(app_data_dir)
+    match (try std.sys.Fs.make_dir_all(dir)) {
+        .Ok(()) => {}
+        .Err(_) => {}
+    }
+    join_win_path(dir, "${draft_stem_for_key(key_seed)}.meta.json")
+}
+
+priv fn replace_ext_with_lrc_opt(raw: str) -> Option<str> {
+    let clean: str = raw.trim()
+    if clean.is_empty() { return .None }
+    if path_extension_lower(clean).is_empty() { return .None }
+    let next: str = replace_extension(clean, "lrc")
+    if next == clean { .None } else { .Some(move next) }
+}
+
+priv fn resolve_draft_key(target: LyricDraftTarget) -> Option<str> {
+    if !target.audio_sig.trim().is_empty() {
+        return .Some("sig:${target.audio_sig.trim()}")
+    }
+    if !target.edit_file_path.trim().is_empty() {
+        return .Some("edit:${normalize_path_str(target.edit_file_path)}")
+    }
+    if !target.file_path.trim().is_empty() {
+        return .Some("src:${normalize_path_str(target.file_path)}")
+    }
+    .None
+}
+
+priv fn count_lyric_word_lines(vdj_words_text: str) -> u64 {
+    let count: u64 = 0u64
+    for raw_line in vdj_words_text.replace("\r\n", "\n").lines() {
+        if raw_line.trim().starts_with("[") {
+            count += 1u64
+        }
+    }
+    count
+}
+
+priv fn contains_remix_soup_marker(text: str) -> bool {
+    std.text.ascii_lower_str(text).contains("[by:remix soup]")
+}
+
+// --- extra.db Discovery & bsqlite Access ---
+
+/// Discovers `extra.db` files adjacent to the given `database.xml` paths, prioritizing `prefer_drive`.
+pub fn discover_vdj_extra_db_paths_from(
+    db_paths: [str],
+    prefer_drive: Option<str>,
+) -> Vec<str> needs { std.sys.Fs } {
+    let seen: Set<str> = Set.new()
+    let list: Vec<str> = []
+    for db_xml in db_paths {
+        if parent_dir_of(db_xml) is .Some(parent) {
+            let extra: str = normalize_path_str(join_win_path(parent, "extra.db"))
+            if is_file(extra) {
+                let key: str = std.text.ascii_lower_str(extra)
+                if seen.insert(move key) {
+                    list.push(move extra)
+                }
+            }
+        }
+    }
+    if prefer_drive is .Some(drive) {
+        let drive_lower: str = std.text.ascii_lower_str(drive)
+        list.sort_by { a, b =>
+            let am: bool = std.text.ascii_lower_str(a).starts_with(drive_lower)
+            let bm: bool = std.text.ascii_lower_str(b).starts_with(drive_lower)
+            if am && !bm { .Less } else if !am && bm { .Greater } else { .Equal }
+        }
+    }
+    list
+}
+
+/// Read-only query for a single track's lyrics XML by 18-byte `lid` BLOB using `bsqlite`.
+pub fn query_lyrics_from_extra_db(extra_db_path: str, lid: [u8]) -> Option<str> needs { std.sys.Fs } {
+    let db: bsqlite.Database = match (try bsqlite.Database.open(extra_db_path)) {
+        .Ok(d) => move d,
+        .Err(_) => return .None,
+    }
+    defer bsqlite.Database.close(move db)
+
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.blob(lid)]
+    let rows = match (try db.query_params("SELECT xml FROM lyrics WHERE lid = ?1 LIMIT 1", params)) {
+        .Ok(r) => move r,
+        .Err(_) => return .None,
+    }
+    if rows.is_empty() { return .None }
+    match rows.cell(0u64, 0u64) {
+        .Some(cell) => match cell.as_str() {
+            .Some(xml) if !xml.trim().is_empty() => .Some(move xml),
+            _ => .None,
+        },
+        .None => .None,
+    }
+}
+
+/// Scans all discovered `extra.db` files read-only and pending drafts in `app_data_dir`
+/// to build a fast lookup index for song lyrics status classification.
+pub fn build_lyrics_status_index(
+    extra_db_paths: [str],
+    app_data_dir: str,
+) -> LyricsStatusIndex needs { std.sys.Fs } {
+    let index: LyricsStatusIndex = LyricsStatusIndex.new()
+
+    for extra_db_path in extra_db_paths {
+        let Ok(db) = (try bsqlite.Database.open(extra_db_path)) else { continue }
+        defer bsqlite.Database.close(move db)
+
+        let Ok(rows) = (try db.query("SELECT lid, substr(xml, 1, 16) FROM lyrics")) else { continue }
+        let row_count: u64 = rows.len()
+        for r in 0u64..row_count {
+            let lid_hex_opt: Option<str> = match rows.cell(r, 0u64) {
+                .Some(v) => match v.as_blob() {
+                    .Some(b) => .Some(bytes_to_hex_lower(b)),
+                    .None => .None,
+                },
+                .None => .None,
+            }
+            let head_opt: Option<str> = match rows.cell(r, 1u64) {
+                .Some(v) => v.as_str(),
+                .None => .None,
+            }
+            if lid_hex_opt is .Some(lid_hex) && head_opt is .Some(head) {
+                let trimmed: str = head.trim()
+                if trimmed.is_empty() { continue }
+                let is_custom: bool = trimmed.starts_with("#CUSTOM")
+                let prev_custom: bool = index.extra_db_lids.lookup(lid_hex) ?? false
+                index.extra_db_lids.insert(move lid_hex, prev_custom || is_custom)
+            }
+        }
+    }
+
+    let draft_dir: str = lyric_drafts_dir(app_data_dir)
+    if (try std.sys.Fs.list(draft_dir)) is .Ok(entries) {
+        for entry in entries {
+            if entry.name.ends_with(".vdjlyrics.txt") && entry.name.len() > 14u64 {
+                let stem: str = entry.name[0u64..(entry.name.len() - 14u64)].clone()
+                let _ = index.draft_stems.insert(move stem)
+            }
+        }
+    }
+
+    index
+}
+
+/// Classifies a song's lyrics status (`"draft" | "custom" | "vdj" | "missing" | "no-sig"`).
+pub fn classify_song_lyrics_status(
+    index: LyricsStatusIndex,
+    audio_sig: Option<str>,
+    file_path: str,
+) -> str {
+    if audio_sig is .Some(raw_sig) {
+        let sig: str = raw_sig.trim()
+        if !sig.is_empty() && index.draft_stems.contains(draft_stem_for_key("sig:${sig}")) {
+            return "draft"
+        }
+    }
+    if !file_path.trim().is_empty() {
+        let norm: str = normalize_path_str(file_path)
+        if index.draft_stems.contains(draft_stem_for_key("src:${norm}")) {
+            return "draft"
+        }
+    }
+    if audio_sig is .Some(raw_sig) {
+        let sig: str = raw_sig.trim()
+        if !sig.is_empty() {
+            if decode_vdj_audio_sig_to_lid(sig) is .Some(lid) {
+                let lid_hex: str = bytes_to_hex_lower(lid)
+                return match index.extra_db_lids.lookup(lid_hex) {
+                    .Some(is_custom) => if is_custom { "custom" } else { "vdj" },
+                    .None => "missing",
+                }
+            }
+        }
+    }
+    "no-sig"
+}
+
+/// Counts pending lyric draft `.vdjlyrics.txt` files in `<app_data_dir>\lyric-drafts\`.
+pub fn count_pending_lyric_drafts(app_data_dir: str) -> u64 needs { std.sys.Fs } {
+    let draft_dir: str = lyric_drafts_dir(app_data_dir)
+    let Ok(entries) = (try std.sys.Fs.list(draft_dir)) else { return 0u64 }
+    let count: u64 = 0u64
+    for entry in entries {
+        if entry.name.ends_with(".vdjlyrics.txt") {
+            count += 1u64
+        }
+    }
+    count
+}
+
+// --- Process Detection (VirtualDJ Running Guard) ---
+
+/// Pure parser for Windows `tasklist /FO CSV /NH` output checking for any VirtualDJ executable.
+pub fn parse_tasklist_vdj_running(stdout_text: str) -> bool {
+    for raw_line in stdout_text.replace("\r\n", "\n").lines() {
+        let lower: str = std.text.ascii_lower_str(raw_line.trim())
+        if lower.starts_with("\"virtualdj.exe\"")
+            || lower.starts_with("\"virtualdj8.exe\"")
+            || lower.starts_with("\"virtualdj_pro.exe\"")
+            || lower.starts_with("\"virtualdj_home.exe\"") {
+            return true
+        }
+    }
+    false
+}
+
+/// Detects whether VirtualDJ is currently running on Windows via `tasklist /FO CSV /NH`.
+pub fn is_virtual_dj_running() -> bool needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("tasklist")
+    std.sys.arg(mut cmd, "/FO")
+    std.sys.arg(mut cmd, "CSV")
+    std.sys.arg(mut cmd, "/NH")
+    let out = match (try std.sys.Process.run_status(cmd)) {
+        .Ok(o) => move o,
+        .Err(_) => return false,
+    }
+    if !(out.status is .Code(0u8)) { return false }
+    let text: str = std.text.from_utf8_slice(out.stdout) ?? ""
+    parse_tasklist_vdj_running(text)
+}
+
+// --- Pending Draft Persistence ---
+
+priv fn encode_draft_meta_json(meta: DraftMeta) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    if meta.audio_sig is .Some(v) { w.field_str("audioSig", v) }
+    if meta.file_path is .Some(v) { w.field_str("filePath", v) }
+    if meta.edit_file_path is .Some(v) { w.field_str("editFilePath", v) }
+    if meta.title is .Some(v) { w.field_str("title", v) }
+    if meta.artist is .Some(v) { w.field_str("artist", v) }
+    w.field_u64("savedAtMs", meta.saved_at_ms)
+    w.end_object()
+    w.finish()
+}
+
+priv fn parse_draft_meta_json(raw: str) -> Option<DraftMeta> {
+    let Ok(val) = (try std.json.Value.parse(raw)) else { return .None }
+    if !val.is_object() { return .None }
+    let audio_sig: Option<str> = if val.get_view("audioSig") is .Some(v) {
+        if v.as_str_view() is .Some(s) { .Some(s.to_owned()) } else { .None }
+    } else { .None }
+    let file_path: Option<str> = if val.get_view("filePath") is .Some(v) {
+        if v.as_str_view() is .Some(s) { .Some(s.to_owned()) } else { .None }
+    } else { .None }
+    let edit_file_path: Option<str> = if val.get_view("editFilePath") is .Some(v) {
+        if v.as_str_view() is .Some(s) { .Some(s.to_owned()) } else { .None }
+    } else { .None }
+    let title: Option<str> = if val.get_view("title") is .Some(v) {
+        if v.as_str_view() is .Some(s) { .Some(s.to_owned()) } else { .None }
+    } else { .None }
+    let artist: Option<str> = if val.get_view("artist") is .Some(v) {
+        if v.as_str_view() is .Some(s) { .Some(s.to_owned()) } else { .None }
+    } else { .None }
+    let saved_at_ms: u64 = if val.get_view("savedAtMs") is .Some(v) {
+        v.as_u64() ?? 0u64
+    } else { 0u64 }
+    .Some(DraftMeta {
+        audio_sig: move audio_sig
+        file_path: move file_path
+        edit_file_path: move edit_file_path
+        title: move title
+        artist: move artist
+        saved_at_ms
+    })
+}
+
+/// Saves a pending lyric draft (`.vdjlyrics.txt` + `.meta.json`) atomically under `<app_data_dir>\lyric-drafts\`.
+pub fn save_pending_lyric_draft(
+    app_data_dir: str,
+    target: LyricDraftTarget,
+    vdj_words_text: str,
+) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    if vdj_words_text.trim().is_empty() {
+        return .Err("No lyric words to save as draft.")
+    }
+    let payload: str = if vdj_words_text.trim().starts_with("#CUSTOM") {
+        vdj_words_text.clone()
+    } else {
+        "#CUSTOM\n${vdj_words_text.trim()}\n"
+    }
+    let .Some(key) = resolve_draft_key(target) else {
+        return .Err("Could not determine a unique key for this lyric draft.")
+    }
+    let txt_path: str = draft_file_path_for_key(app_data_dir, key)
+    match (try write_text_file_atomic(txt_path, payload)) {
+        .Ok(()) => {}
+        .Err(err) => return .Err("Failed to write lyric draft: ${err.kind}"),
+    }
+    let meta: DraftMeta = DraftMeta {
+        audio_sig: if !target.audio_sig.trim().is_empty() { .Some(target.audio_sig.trim()) } else { .None }
+        file_path: if !target.file_path.trim().is_empty() { .Some(normalize_path_str(target.file_path)) } else { .None }
+        edit_file_path: if !target.edit_file_path.trim().is_empty() { .Some(normalize_path_str(target.edit_file_path)) } else { .None }
+        title: .None
+        artist: .None
+        saved_at_ms: wall_time_ms()
+    }
+    let meta_json: str = encode_draft_meta_json(meta)
+    let meta_path: str = draft_meta_path_for_key(app_data_dir, key)
+    match (try write_text_file_atomic(meta_path, meta_json)) {
+        .Ok(()) => .Ok(()),
+        .Err(err) => .Err("Failed to write draft metadata: ${err.kind}"),
+    }
+}
+
+priv fn clear_pending_lyric_drafts(
+    app_data_dir: str,
+    target: LyricDraftTarget,
+) needs { std.sys.Fs } {
+    let keys: Vec<str> = []
+    if !target.audio_sig.trim().is_empty() {
+        keys.push("sig:${target.audio_sig.trim()}")
+    }
+    if !target.edit_file_path.trim().is_empty() {
+        keys.push("edit:${normalize_path_str(target.edit_file_path)}")
+    }
+    if !target.file_path.trim().is_empty() {
+        keys.push("src:${normalize_path_str(target.file_path)}")
+    }
+    for key in keys {
+        let tp: str = draft_file_path_for_key(app_data_dir, key)
+        if is_file(tp) {
+            match (try std.sys.Fs.remove(tp)) { .Ok(()) => {}, .Err(_) => {} }
+        }
+        let mp: str = draft_meta_path_for_key(app_data_dir, key)
+        if is_file(mp) {
+            match (try std.sys.Fs.remove(mp)) { .Ok(()) => {}, .Err(_) => {} }
+        }
+    }
+}
+
+priv fn remove_remix_soup_sidecar_lrc_files(paths_to_check: [str]) -> u64 needs { std.sys.Fs } {
+    let removed: u64 = 0u64
+    let seen: Set<str> = Set.new()
+    for raw in paths_to_check {
+        let .Some(lrc_path) = replace_ext_with_lrc_opt(raw) else { continue }
+        let key: str = std.text.ascii_lower_str(lrc_path)
+        if !seen.insert(move key) || !is_file(lrc_path) { continue }
+        let text_opt: Option<str> = try std.sys.Fs.read_text(lrc_path)
+        if text_opt is .Some(text) {
+            let head_end: u64 = if text.len() > 300u64 { text.floor_char_boundary(300u64) } else { text.len() }
+            if contains_remix_soup_marker(text[0u64..head_end].clone()) {
+                if (try std.sys.Fs.remove(lrc_path)) is .Ok(()) {
+                    removed += 1u64
+                }
+            }
+        }
+    }
+    removed
+}
+
+/// Creates a timestamped `.db.bak` backup of `extra_db_path` under `<app_data_dir>\extra-db-backups\`,
+/// retaining the 10 most recent backups per drive.
+pub fn create_extra_db_backup(
+    extra_db_path: str,
+    app_data_dir: str,
+) -> Result<str, str> needs { std.sys.Fs, std.sys.Clock } {
+    let backup_dir: str = normalize_path_str(join_win_path(app_data_dir, "extra-db-backups"))
+    match (try std.sys.Fs.make_dir_all(backup_dir)) {
+        .Ok(()) => {}
+        .Err(err) => return .Err("Failed to create backup directory: ${err.kind}"),
+    }
+    let prefix: str = "${drive_tag_for_path(extra_db_path)}_extra_"
+    let stamp: str = local_backup_timestamp()
+    let backup_path: str = join_win_path(backup_dir, "${prefix}${stamp}.db.bak")
+    match (try std.sys.Fs.copy_file(extra_db_path, backup_path)) {
+        .Ok(_) => {}
+        .Err(err) => return .Err("Failed to copy extra.db backup: ${err.kind}"),
+    }
+    prune_backups(backup_dir, prefix, ".db.bak", 10u64)
+    .Ok(move backup_path)
+}
+
+priv fn resolve_audio_sig(
+    mut cache: VdjLibraryCache,
+    file_path: str,
+    initial_sig: str,
+) -> str needs { std.sys.Fs, std.sys.Process } {
+    if !initial_sig.trim().is_empty() {
+        return initial_sig.trim()
+    }
+    if file_path.trim().is_empty() {
+        return ""
+    }
+    if lookup_vdj_track_meta(mut cache, file_path) is .Some(meta) {
+        if meta.audio_sig is .Some(sig) && !sig.is_empty() {
+            return move sig
+        }
+    }
+    ""
+}
+
+// --- Lookup Lyrics ---
+
+/// Looks up lyrics with exact Remix Soup priority:
+/// 1. Pending AppData draft (if newer than `extra.db` by > 1000ms or no `extra.db` entry)
+/// 2. Sidecar `.lrc` (if newer than `extra.db` by > 1500ms or no `extra.db` entry)
+/// 3. VirtualDJ `extra.db` (read-only via `bsqlite`)
+pub fn lookup_vdj_lyrics(
+    mut cache: VdjLibraryCache,
+    app_data_dir: str,
+    args: LookupLyricsArgs,
+) -> Option<VdjRawLyricsResult> needs { std.sys.Fs, std.sys.Process } {
+    let file_path: str = (args.file_path ?? "").trim()
+    let edit_file_path: str = (args.edit_file_path ?? "").trim()
+    let audio_sig: str = resolve_audio_sig(mut cache, file_path, args.audio_sig ?? "")
+
+    // 1. Check private AppData pending draft
+    let has_draft: bool = false
+    let draft_raw: str = ""
+    let draft_path: str = ""
+    let draft_mt: u64 = 0u64
+
+    let draft_keys: Vec<str> = []
+    if !audio_sig.is_empty() { draft_keys.push("sig:${audio_sig}") }
+    if !edit_file_path.is_empty() { draft_keys.push("edit:${normalize_path_str(edit_file_path)}") }
+    if !file_path.is_empty() { draft_keys.push("src:${normalize_path_str(file_path)}") }
+
+    for key in draft_keys {
+        let dp: str = draft_file_path_for_key(app_data_dir, key)
+        if is_file(dp) {
+            let raw_opt: Option<str> = try std.sys.Fs.read_text(dp)
+            if raw_opt is .Some(raw) && !raw.trim().is_empty() {
+                has_draft = true
+                draft_raw = move raw
+                draft_mt = file_mtime_ms(dp)
+                draft_path = move dp
+                break
+            }
+        }
+    }
+
+    // 2. Check VirtualDJ extra.db read-only
+    let has_extra: bool = false
+    let extra_raw: str = ""
+    let extra_path_found: str = ""
+    let extra_mt: u64 = 0u64
+
+    if !audio_sig.is_empty() {
+        if decode_vdj_audio_sig_to_lid(audio_sig) is .Some(lid) {
+            let db_paths: Vec<str> = resolve_vdj_database_paths(mut cache, false)
+            let prefer_drive: Option<str> = extract_drive_prefix(file_path)
+            let extra_dbs: Vec<str> = discover_vdj_extra_db_paths_from(db_paths, prefer_drive)
+            for ep in extra_dbs {
+                if query_lyrics_from_extra_db(ep, lid) is .Some(xml) {
+                    has_extra = true
+                    extra_raw = move xml
+                    extra_mt = file_mtime_ms(ep)
+                    extra_path_found = ep.clone()
+                    break
+                }
+            }
+        }
+    }
+
+    // 3. Check sidecar .lrc file
+    let has_lrc: bool = false
+    let lrc_raw: str = ""
+    let lrc_path_found: str = ""
+    let lrc_mt: u64 = 0u64
+
+    let lrc_seen: Set<str> = Set.new()
+    let lrc_candidates: Vec<str> = [edit_file_path.clone(), file_path.clone()]
+    for raw in lrc_candidates {
+        if replace_ext_with_lrc_opt(raw) is .Some(lp) {
+            let key: str = std.text.ascii_lower_str(lp)
+            if lrc_seen.insert(move key) && is_file(lp) {
+                let text_opt: Option<str> = try std.sys.Fs.read_text(lp)
+                if text_opt is .Some(text) && !text.trim().is_empty() {
+                    has_lrc = true
+                    lrc_raw = move text
+                    lrc_mt = file_mtime_ms(lp)
+                    lrc_path_found = move lp
+                    break
+                }
+            }
+        }
+    }
+
+    // Priority: AppData pending draft > .lrc (strictly newer than extra.db) > extra.db
+    if has_draft && (!has_extra || draft_mt > extra_mt + 1000u64) {
+        return .Some(VdjRawLyricsResult {
+            source: "edited"
+            raw_text: move draft_raw
+            audio_sig: if !audio_sig.is_empty() { .Some(move audio_sig) } else { .None }
+            db_path: if has_extra { .Some(move extra_path_found) } else { .Some(move draft_path) }
+            pending_sync: .Some(true)
+        })
+    }
+
+    if has_lrc && (!has_extra || lrc_mt > extra_mt + 1500u64) {
+        let pending: bool = contains_remix_soup_marker(lrc_raw)
+        return .Some(VdjRawLyricsResult {
+            source: "lrc-file"
+            raw_text: move lrc_raw
+            audio_sig: if !audio_sig.is_empty() { .Some(move audio_sig) } else { .None }
+            db_path: .Some(move lrc_path_found)
+            pending_sync: .Some(pending)
+        })
+    }
+
+    if has_extra {
+        return .Some(VdjRawLyricsResult {
+            source: "vdj-extra-db"
+            raw_text: move extra_raw
+            audio_sig: .Some(move audio_sig)
+            db_path: .Some(move extra_path_found)
+            pending_sync: .None
+        })
+    }
+
+    .None
+}
+
+// --- Sync Single Track Lyrics ---
+
+priv fn draft_save_error_result(
+    err: str,
+    audio_sig: str,
+    extra_db_path: Option<str>,
+) -> SyncLyricsToVdjResult {
+    SyncLyricsToVdjResult {
+        ok: false
+        reason: .Some("error")
+        message: "Could not save pending lyric draft: ${err}"
+        extra_db_path: extra_db_path.clone()
+        audio_sig: if !audio_sig.is_empty() { .Some(audio_sig.clone()) } else { .None }
+    }
+}
+
+priv fn has_active_sqlite_sidecar(db_path: str) -> Option<str> needs { std.sys.Fs } {
+    let suffixes: Vec<str> = ["-journal", "-wal"]
+    for suffix in suffixes {
+        let side: str = "${db_path}${suffix}"
+        if (try std.sys.Fs.stat(side)) is .Ok(st) {
+            if st.len > 0u64 {
+                return .Some(suffix.clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn write_single_lyric_tx(
+    target_db_path: str,
+    lid: [u8],
+    payload: str,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db: bsqlite.Database = bsqlite.Database.open_rw(target_db_path)?
+    defer bsqlite.Database.close(move db)
+
+    db.set_busy_timeout(std.time.seconds(3i64))
+    db.transaction_immediate(|mut tx: bsqlite.Database| {
+        let params: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.blob(lid),
+            bsqlite.OwnedVal.text(payload),
+        ]
+        let _ = tx.exec_params("INSERT OR REPLACE INTO lyrics (lid, xml) VALUES (?1, ?2)", params)?
+    })?
+}
+
+priv fn write_single_lyric_to_extra_db(
+    target_db_path: str,
+    lid: [u8],
+    payload: str,
+) -> Result<(), str> needs { std.sys.Fs } {
+    match (try write_single_lyric_tx(target_db_path, lid, payload)) {
+        .Ok(()) => .Ok(()),
+        .Err(e) => .Err(bsqlite.error_text(e)),
+    }
+}
+
+/// Core implementation of `sync_lyrics_to_extra_db` with explicit `vdj_running` flag for deterministic testing.
+pub fn sync_lyrics_to_vdj_extra_db_with_options(
+    mut cache: VdjLibraryCache,
+    app_data_dir: str,
+    args: SyncLyricsArgs,
+    vdj_running: bool,
+) -> SyncLyricsToVdjResult needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let vdj_words_text: str = args.vdj_words_text.trim()
+    if vdj_words_text.is_empty() {
+        return SyncLyricsToVdjResult {
+            ok: false
+            reason: .Some("empty")
+            message: "No lyric words to sync to VirtualDJ."
+        }
+    }
+
+    let file_path: str = (args.file_path ?? "").trim()
+    let edit_file_path: str = (args.edit_file_path ?? "").trim()
+    let audio_sig: str = resolve_audio_sig(mut cache, file_path, args.audio_sig ?? "")
+    let draft_target: LyricDraftTarget = LyricDraftTarget {
+        audio_sig: audio_sig.clone()
+        file_path: file_path.clone()
+        edit_file_path: edit_file_path.clone()
+    }
+
+    if args.draft_only {
+        match save_pending_lyric_draft(app_data_dir, draft_target, vdj_words_text) {
+            .Ok(()) => {}
+            .Err(err) => return draft_save_error_result(err, audio_sig, .None),
+        }
+        let wc: u64 = count_lyric_word_lines(vdj_words_text)
+        return SyncLyricsToVdjResult {
+            ok: true
+            reason: .Some("draft-saved")
+            message: "Saved ${wc} lyric words as pending draft"
+            audio_sig: if !audio_sig.is_empty() { .Some(move audio_sig) } else { .None }
+            word_count: .Some(wc)
+        }
+    }
+
+    if vdj_running {
+        match save_pending_lyric_draft(app_data_dir, draft_target, vdj_words_text) {
+            .Ok(()) => {}
+            .Err(err) => return draft_save_error_result(err, audio_sig, .None),
+        }
+        return SyncLyricsToVdjResult {
+            ok: false
+            reason: .Some("vdj-running")
+            message: "Saved draft in Remix Soup — close VirtualDJ first so extra.db is not locked, then click Sync to VDJ."
+            audio_sig: if !audio_sig.is_empty() { .Some(move audio_sig) } else { .None }
+        }
+    }
+
+    let lid_opt: Option<Vec<u8>> = if !audio_sig.is_empty() {
+        decode_vdj_audio_sig_to_lid(audio_sig)
+    } else {
+        .None
+    }
+    let .Some(lid) = lid_opt else {
+        match save_pending_lyric_draft(app_data_dir, draft_target, vdj_words_text) {
+            .Ok(()) => {}
+            .Err(err) => return draft_save_error_result(err, audio_sig, .None),
+        }
+        return SyncLyricsToVdjResult {
+            ok: false
+            reason: .Some("no-audiosig")
+            message: "This track has no VirtualDJ AudioSig fingerprint yet. Analyze it in VirtualDJ once, then sync lyrics."
+        }
+    }
+
+    let db_paths: Vec<str> = resolve_vdj_database_paths(mut cache, false)
+    let prefer_drive: Option<str> = extract_drive_prefix(file_path)
+    let extra_dbs: Vec<str> = discover_vdj_extra_db_paths_from(db_paths, prefer_drive)
+
+    let target_db_opt: Option<str> = .None
+    if args.existing_db_path is .Some(existing) && !existing.trim().is_empty() {
+        let norm_existing: str = normalize_path_str(existing)
+        for cand in extra_dbs {
+            if std.text.eq_ignore_ascii_case(cand, norm_existing) && is_file(norm_existing) {
+                target_db_opt = .Some(move norm_existing)
+                break
+            }
+        }
+    }
+    if target_db_opt.is_none() {
+        for cand in extra_dbs {
+            if query_lyrics_from_extra_db(cand, lid).is_some() {
+                target_db_opt = .Some(cand.clone())
+                break
+            }
+        }
+    }
+    if target_db_opt.is_none() && !extra_dbs.is_empty() {
+        target_db_opt = .Some(extra_dbs[0u64].clone())
+    }
+
+    let .Some(target_db_path) = target_db_opt else {
+        match save_pending_lyric_draft(app_data_dir, draft_target, vdj_words_text) {
+            .Ok(()) => {}
+            .Err(err) => return draft_save_error_result(err, audio_sig, .None),
+        }
+        return SyncLyricsToVdjResult {
+            ok: false
+            reason: .Some("no-db")
+            message: "Could not locate a VirtualDJ extra.db database on your drives."
+            audio_sig: .Some(move audio_sig)
+        }
+    }
+    if !is_file(target_db_path) {
+        match save_pending_lyric_draft(app_data_dir, draft_target, vdj_words_text) {
+            .Ok(()) => {}
+            .Err(err) => return draft_save_error_result(err, audio_sig, .None),
+        }
+        return SyncLyricsToVdjResult {
+            ok: false
+            reason: .Some("no-db")
+            message: "Could not locate a VirtualDJ extra.db database on your drives."
+            audio_sig: .Some(move audio_sig)
+        }
+    }
+
+    if has_active_sqlite_sidecar(target_db_path) is .Some(suffix) {
+        match save_pending_lyric_draft(app_data_dir, draft_target, vdj_words_text) {
+            .Ok(()) => {}
+            .Err(err) => return draft_save_error_result(err, audio_sig, .Some(target_db_path)),
+        }
+        return SyncLyricsToVdjResult {
+            ok: false
+            reason: .Some("db-busy")
+            message: "VirtualDJ extra.db has an active ${suffix} file. Open & close VirtualDJ cleanly before syncing."
+            extra_db_path: .Some(move target_db_path)
+            audio_sig: .Some(move audio_sig)
+        }
+    }
+
+    let backup_path: str = match create_extra_db_backup(target_db_path, app_data_dir) {
+        .Ok(bp) => move bp,
+        .Err(err) => return SyncLyricsToVdjResult {
+            ok: false
+            reason: .Some("error")
+            message: "Could not create extra.db safety backup: ${err}"
+            extra_db_path: .Some(move target_db_path)
+            audio_sig: .Some(move audio_sig)
+        },
+    }
+
+    let payload: str = if vdj_words_text.starts_with("#CUSTOM") {
+        "${vdj_words_text}\n"
+    } else {
+        "#CUSTOM\n${vdj_words_text}\n"
+    }
+
+    match write_single_lyric_to_extra_db(target_db_path, lid, payload) {
+        .Ok(()) => {}
+        .Err(err) => return SyncLyricsToVdjResult {
+            ok: false
+            reason: .Some("error")
+            message: "Failed to write extra.db (backup preserved): ${err}"
+            extra_db_path: .Some(move target_db_path)
+            backup_path: .Some(move backup_path)
+            audio_sig: .Some(move audio_sig)
+        },
+    }
+
+    clear_pending_lyric_drafts(app_data_dir, draft_target)
+    let clean_paths: Vec<str> = []
+    if !edit_file_path.is_empty() { clean_paths.push(edit_file_path) }
+    if !file_path.is_empty() { clean_paths.push(file_path) }
+    let removed: u64 = remove_remix_soup_sidecar_lrc_files(clean_paths)
+    let _ = clear_karaoke_flag_in_vdj_databases(db_paths, app_data_dir, clean_paths)
+
+    let wc: u64 = count_lyric_word_lines(vdj_words_text)
+    SyncLyricsToVdjResult {
+        ok: true
+        reason: .None
+        message: "Synced ${wc} lyric words to VirtualDJ extra.db"
+        extra_db_path: .Some(move target_db_path)
+        backup_path: .Some(move backup_path)
+        audio_sig: .Some(move audio_sig)
+        word_count: .Some(wc)
+        removed_sidecar_lrc_count: .Some(removed)
+    }
+}
+
+/// Live entry point matching `sync_lyrics_to_vdj_extra_db` in `vdj_lyrics.rs`.
+pub fn sync_lyrics_to_vdj_extra_db(
+    mut cache: VdjLibraryCache,
+    app_data_dir: str,
+    args: SyncLyricsArgs,
+) -> SyncLyricsToVdjResult needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let running: bool = is_virtual_dj_running()
+    sync_lyrics_to_vdj_extra_db_with_options(mut cache, app_data_dir, args, running)
+}
+
+// --- Batch Sync Pending Drafts ---
+
+priv fn write_batch_lyrics_tx(
+    db_path: str,
+    items: [PendingDraftItem],
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db: bsqlite.Database = bsqlite.Database.open_rw(db_path)?
+    defer bsqlite.Database.close(move db)
+
+    db.set_busy_timeout(std.time.seconds(5i64))
+    db.transaction_immediate(|mut tx: bsqlite.Database| {
+        for item in items {
+            let params: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.blob(item.lid),
+                bsqlite.OwnedVal.text(item.payload),
+            ]
+            let _ = tx.exec_params("INSERT OR REPLACE INTO lyrics (lid, xml) VALUES (?1, ?2)", params)?
+        }
+    })?
+}
+
+priv fn write_batch_lyrics_to_extra_db(
+    db_path: str,
+    items: [PendingDraftItem],
+) -> Result<(), str> needs { std.sys.Fs } {
+    match (try write_batch_lyrics_tx(db_path, items)) {
+        .Ok(()) => .Ok(()),
+        .Err(e) => .Err(bsqlite.error_text(e)),
+    }
+}
+
+/// Core batch sync of all pending lyric drafts in `<app_data_dir>\lyric-drafts\` with explicit `vdj_running` flag.
+pub fn sync_all_pending_lyric_drafts_with_options(
+    mut cache: VdjLibraryCache,
+    app_data_dir: str,
+    vdj_running: bool,
+) -> BatchSyncDraftsResult needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if vdj_running {
+        return BatchSyncDraftsResult {
+            ok: false
+            reason: .Some("vdj-running")
+            message: "VirtualDJ is running — close VirtualDJ first so extra.db is not locked, then click Sync All Drafts."
+        }
+    }
+
+    let db_paths: Vec<str> = resolve_vdj_database_paths(mut cache, false)
+    let extra_dbs: Vec<str> = discover_vdj_extra_db_paths_from(db_paths, .None)
+    if extra_dbs.is_empty() {
+        return BatchSyncDraftsResult {
+            ok: false
+            reason: .Some("no-db")
+            message: "Could not locate any VirtualDJ extra.db database on your drives."
+        }
+    }
+
+    let draft_dir: str = lyric_drafts_dir(app_data_dir)
+    let Ok(entries) = (try std.sys.Fs.list(draft_dir)) else {
+        return BatchSyncDraftsResult {
+            ok: true
+            message: "No pending lyric drafts to sync."
+        }
+    }
+
+    let grouped_keys: Vec<str> = []
+    let grouped_items: Map<str, Vec<PendingDraftItem>> = Map.new()
+    let skipped_no_sig: u64 = 0u64
+    let failed: u64 = 0u64
+
+    for entry in entries {
+        if !entry.name.ends_with(".vdjlyrics.txt") || entry.name.len() <= 14u64 {
+            continue
+        }
+        let stem: str = entry.name[0u64..(entry.name.len() - 14u64)].clone()
+        let txt_path: str = join_win_path(draft_dir, entry.name)
+        let meta_path: str = join_win_path(draft_dir, "${stem}.meta.json")
+
+        let raw_opt: Option<str> = try std.sys.Fs.read_text(txt_path)
+        let .Some(raw_text) = raw_opt else {
+            failed += 1u64
+            continue
+        }
+        let trimmed: str = raw_text.trim()
+        if trimmed.is_empty() {
+            match (try std.sys.Fs.remove(txt_path)) { .Ok(()) => {}, .Err(_) => {} }
+            match (try std.sys.Fs.remove(meta_path)) { .Ok(()) => {}, .Err(_) => {} }
+            continue
+        }
+
+        let meta_raw_opt: Option<str> = try std.sys.Fs.read_text(meta_path)
+        let meta_opt: Option<DraftMeta> = match meta_raw_opt {
+            .Some(s) => parse_draft_meta_json(s),
+            .None => .None,
+        }
+        let .Some(meta) = meta_opt else {
+            skipped_no_sig += 1u64
+            continue
+        }
+
+        let file_path: str = meta.file_path ?? ""
+        let edit_file_path: str = meta.edit_file_path ?? ""
+        let audio_sig: str = resolve_audio_sig(mut cache, file_path, meta.audio_sig ?? "")
+        let lid_opt: Option<Vec<u8>> = if !audio_sig.is_empty() {
+            decode_vdj_audio_sig_to_lid(audio_sig)
+        } else {
+            .None
+        }
+        let .Some(lid) = lid_opt else {
+            skipped_no_sig += 1u64
+            continue
+        }
+
+        let target_db_opt: Option<str> = .None
+        for cand in extra_dbs {
+            if query_lyrics_from_extra_db(cand, lid).is_some() {
+                target_db_opt = .Some(cand.clone())
+                break
+            }
+        }
+        if target_db_opt.is_none() {
+            if extract_drive_prefix(file_path) is .Some(drive) {
+                let d_low: str = std.text.ascii_lower_str(drive)
+                for cand in extra_dbs {
+                    if std.text.ascii_lower_str(cand).starts_with(d_low) {
+                        target_db_opt = .Some(cand.clone())
+                        break
+                    }
+                }
+            }
+        }
+        let target_db: str = match target_db_opt {
+            .Some(p) => move p,
+            .None => extra_dbs[0u64].clone(),
+        }
+
+        let payload: str = if trimmed.starts_with("#CUSTOM") {
+            "${trimmed}\n"
+        } else {
+            "#CUSTOM\n${trimmed}\n"
+        }
+
+        let item: PendingDraftItem = PendingDraftItem {
+            txt_path: move txt_path
+            meta_path: move meta_path
+            file_path: move file_path
+            edit_file_path: move edit_file_path
+            lid: move lid
+            payload: move payload
+        }
+
+        if grouped_items.contains(target_db) {
+            let bucket: Vec<PendingDraftItem> = match grouped_items.remove(target_db) {
+                .Some(b) => move b,
+                .None => [],
+            }
+            bucket.push(move item)
+            grouped_items.insert(move target_db, move bucket)
+        } else {
+            grouped_keys.push(target_db.clone())
+            let bucket: Vec<PendingDraftItem> = [move item]
+            grouped_items.insert(move target_db, move bucket)
+        }
+    }
+
+    if grouped_keys.is_empty() {
+        let msg: str = if skipped_no_sig > 0u64 {
+            "No syncable drafts ready (${skipped_no_sig} skipped — missing VirtualDJ AudioSig or draft metadata)."
+        } else {
+            "No pending lyric drafts to sync."
+        }
+        return BatchSyncDraftsResult {
+            ok: failed == 0u64
+            reason: if skipped_no_sig > 0u64 { .Some("no-audiosig") } else { .None }
+            synced_count: 0u64
+            skipped_no_sig_count: skipped_no_sig
+            failed_count: failed
+            message: move msg
+            backup_paths: []
+        }
+    }
+
+    let synced_count: u64 = 0u64
+    let backup_paths: Vec<str> = []
+    let busy_error: Option<str> = .None
+
+    for db_path in grouped_keys {
+        let .Some(items) = grouped_items.remove(db_path) else { continue }
+        let item_count: u64 = items.len()
+
+        if has_active_sqlite_sidecar(db_path) is .Some(suffix) {
+            busy_error = .Some("VirtualDJ extra.db has an active ${suffix} file (${db_path}). Open & close VirtualDJ cleanly first.")
+            failed += item_count
+            continue
+        }
+
+        match create_extra_db_backup(db_path, app_data_dir) {
+            .Ok(bp) => backup_paths.push(move bp),
+            .Err(err) => {
+                busy_error = .Some("Could not create extra.db backup: ${err}")
+                failed += item_count
+                continue
+            }
+        }
+
+        match write_batch_lyrics_to_extra_db(db_path, items) {
+            .Ok(()) => {}
+            .Err(err) => {
+                busy_error = .Some("Failed writing extra.db (backup preserved): ${err}")
+                failed += item_count
+                continue
+            }
+        }
+
+        let paths_to_clean: Vec<str> = []
+        for item in move items {
+            match (try std.sys.Fs.remove(item.txt_path)) { .Ok(()) => {}, .Err(_) => {} }
+            match (try std.sys.Fs.remove(item.meta_path)) { .Ok(()) => {}, .Err(_) => {} }
+            if !item.edit_file_path.is_empty() { paths_to_clean.push(item.edit_file_path) }
+            if !item.file_path.is_empty() { paths_to_clean.push(item.file_path) }
+            synced_count += 1u64
+        }
+
+        let _ = remove_remix_soup_sidecar_lrc_files(paths_to_clean)
+        let _ = clear_karaoke_flag_in_vdj_databases(db_paths, app_data_dir, paths_to_clean)
+    }
+
+    let message: str = if synced_count > 0u64 {
+        let parts: Vec<str> = ["Synced ${synced_count} song draft(s) to VirtualDJ extra.db"]
+        if skipped_no_sig > 0u64 {
+            parts.push("${skipped_no_sig} skipped (no AudioSig)")
+        }
+        if failed > 0u64 {
+            parts.push("${failed} failed")
+        }
+        std.text.join(parts, " • ")
+    } else {
+        busy_error ?? "Could not sync pending drafts."
+    }
+
+    BatchSyncDraftsResult {
+        ok: synced_count > 0u64 || failed == 0u64
+        reason: if synced_count == 0u64 && failed > 0u64 { .Some("db-busy") } else { .None }
+        synced_count
+        skipped_no_sig_count: skipped_no_sig
+        failed_count: failed
+        message: move message
+        backup_paths: move backup_paths
+    }
+}
+
+/// Live entry point matching `sync_all_pending_lyric_drafts` in `vdj_lyrics.rs`.
+pub fn sync_all_pending_lyric_drafts(
+    mut cache: VdjLibraryCache,
+    app_data_dir: str,
+) -> BatchSyncDraftsResult needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let running: bool = is_virtual_dj_running()
+    sync_all_pending_lyric_drafts_with_options(mut cache, app_data_dir, running)
+}
+
+// --- JSON Encoders (camelCase matching frontend/src/shared/types.ts & vite-env.d.ts) ---
+
+pub fn encode_vdj_raw_lyrics_result_json(res: VdjRawLyricsResult) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("source", res.source)
+    w.field_str("rawText", res.raw_text)
+    if res.audio_sig is .Some(v) { w.field_str("audioSig", v) }
+    if res.db_path is .Some(v) { w.field_str("dbPath", v) }
+    if res.pending_sync is .Some(v) { w.field_bool("pendingSync", v) }
+    w.end_object()
+    w.finish()
+}
+
+pub fn encode_sync_lyrics_result_json(res: SyncLyricsToVdjResult) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_bool("ok", res.ok)
+    if res.reason is .Some(v) { w.field_str("reason", v) }
+    w.field_str("message", res.message)
+    if res.extra_db_path is .Some(v) { w.field_str("extraDbPath", v) }
+    if res.backup_path is .Some(v) { w.field_str("backupPath", v) }
+    if res.audio_sig is .Some(v) { w.field_str("audioSig", v) }
+    if res.word_count is .Some(v) { w.field_u64("wordCount", v) }
+    if res.removed_sidecar_lrc_count is .Some(v) { w.field_u64("removedSidecarLrcCount", v) }
+    w.end_object()
+    w.finish()
+}
+
+pub fn encode_batch_sync_drafts_result_json(res: BatchSyncDraftsResult) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_bool("ok", res.ok)
+    if res.reason is .Some(v) { w.field_str("reason", v) }
+    w.field_u64("syncedCount", res.synced_count)
+    w.field_u64("skippedNoSigCount", res.skipped_no_sig_count)
+    w.field_u64("failedCount", res.failed_count)
+    w.field_str("message", res.message)
+    w.key("backupPaths")
+    w.begin_array()
+    for bp in res.backup_paths {
+        w.str(bp)
+    }
+    w.end_array()
+    w.end_object()
+    w.finish()
+}

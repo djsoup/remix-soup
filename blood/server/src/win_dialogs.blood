@@ -1,0 +1,188 @@
+namespace remix_server
+
+/// Escapes a string for safe inclusion inside a PowerShell single-quoted literal `'...'`.
+pub fn ps_single_quote(raw: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len() + 4u64)
+    out.push_byte('\'')
+    let n: u64 = raw.len()
+    for i in 0u64..n {
+        let b: u8 = raw.byte(i)
+        if b == '\'' {
+            out.push_byte('\'')
+            out.push_byte('\'')
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte('\'')
+    out.to_str() ?? "''"
+}
+
+priv fn run_powershell_sta(script: str) -> Option<str> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("powershell.exe")
+    std.sys.arg(mut cmd, "-NoProfile")
+    std.sys.arg(mut cmd, "-NonInteractive")
+    std.sys.arg(mut cmd, "-STA")
+    std.sys.arg(mut cmd, "-Command")
+    std.sys.arg(mut cmd, script)
+    match (try std.sys.Process.run_status(cmd)) {
+        .Ok(out) => {
+            if out.status is .Code(0u8) {
+                let text: str = std.text.from_utf8_slice(out.stdout) ?? ""
+                .Some(move text)
+            } else {
+                .None
+            }
+        }
+        .Err(_) => .None,
+    }
+}
+
+/// Opens a native Windows OpenFileDialog for `.vdjedit` files via PowerShell STA.
+pub fn win_open_vdj_edit_dialog() -> Option<str> needs { std.sys.Process } {
+    let script: str = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $$d=New-Object System.Windows.Forms.OpenFileDialog; $$d.Title='Open VirtualDJ Edit File'; $$d.Filter='VirtualDJ Edit Files (*.vdjedit)|*.vdjedit|All Files (*.*)|*.*'; if ($$d.ShowDialog() -eq 'OK') { [Console]::Write($$d.FileName) }"
+    if run_powershell_sta(script) is .Some(raw) {
+        let trimmed: str = raw.trim()
+        if trimmed.is_empty() { .None } else { .Some(move trimmed) }
+    } else {
+        .None
+    }
+}
+
+/// Opens a native Windows OpenFileDialog for `.vdjstems` files via PowerShell STA.
+pub fn win_pick_vdj_stems_dialog() -> Option<str> needs { std.sys.Process } {
+    let script: str = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $$d=New-Object System.Windows.Forms.OpenFileDialog; $$d.Title='Select VirtualDJ .vdjstems File'; $$d.Filter='VirtualDJ Stems Files (*.vdjstems)|*.vdjstems|All Files (*.*)|*.*'; if ($$d.ShowDialog() -eq 'OK') { [Console]::Write($$d.FileName) }"
+    if run_powershell_sta(script) is .Some(raw) {
+        let trimmed: str = raw.trim()
+        if trimmed.is_empty() { .None } else { .Some(move trimmed) }
+    } else {
+        .None
+    }
+}
+
+/// Opens a native Windows SaveFileDialog for `.vdjedit` or `.lrc` files.
+pub fn win_save_file_dialog(title: str, filter: str, default_path: Option<str>) -> Option<str> needs { std.sys.Process } {
+    let q_title: str = ps_single_quote(title)
+    let q_filter: str = ps_single_quote(filter)
+    let init_clause: str = match default_path {
+        .Some(dp) if !dp.trim().is_empty() => {
+            let trimmed: str = dp.trim()
+            let dir_part: str = match remix_core.parent_dir_of(trimmed) {
+                .Some(p) if !p.is_empty() => "$$d.InitialDirectory=${ps_single_quote(p)}; ",
+                _ => "",
+            }
+            let name_only: str = remix_core.file_name_of(trimmed)
+            let name_part: str = if !name_only.is_empty() {
+                "$$d.FileName=${ps_single_quote(name_only)}; "
+            } else {
+                ""
+            }
+            "${dir_part}${name_part}"
+        }
+        _ => "",
+    }
+    let script: str = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $$d=New-Object System.Windows.Forms.SaveFileDialog; $$d.Title=${q_title}; $$d.Filter=${q_filter}; ${init_clause}if ($$d.ShowDialog() -eq 'OK') { [Console]::Write($$d.FileName) }"
+    if run_powershell_sta(script) is .Some(raw) {
+        let trimmed: str = raw.trim()
+        if trimmed.is_empty() { .None } else { .Some(move trimmed) }
+    } else {
+        .None
+    }
+}
+
+/// Opens a native Windows OpenFileDialog for picking one or more audio/video media files.
+pub fn win_pick_media_dialog(title: str, kind: str, multi: bool) -> Vec<str> needs { std.sys.Process } {
+    let filter: str = if kind == "video" {
+        "Video Files (*.mp4;*.mov;*.m4v;*.webm;*.mkv;*.avi)|*.mp4;*.mov;*.m4v;*.webm;*.mkv;*.avi|All Files (*.*)|*.*"
+    } else if kind == "audio" {
+        "Audio & Video Tracks (*.mp3;*.mp4;*.wav;*.flac;*.m4a;*.aac;*.ogg;*.mov;*.mkv)|*.mp3;*.mp4;*.wav;*.flac;*.m4a;*.aac;*.ogg;*.mov;*.mkv|All Files (*.*)|*.*"
+    } else {
+        "Media Files (*.mp4;*.mp3;*.mov;*.m4v;*.wav;*.flac;*.m4a;*.webm;*.mkv;*.avi)|*.mp4;*.mp3;*.mov;*.m4v;*.wav;*.flac;*.m4a;*.webm;*.mkv;*.avi|All Files (*.*)|*.*"
+    }
+    let q_title: str = ps_single_quote(title)
+    let q_filter: str = ps_single_quote(filter)
+    let multi_str: str = if multi { "$$true" } else { "$$false" }
+    let script: str = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $$d=New-Object System.Windows.Forms.OpenFileDialog; $$d.Title=${q_title}; $$d.Filter=${q_filter}; $$d.Multiselect=${multi_str}; if ($$d.ShowDialog() -eq 'OK') { foreach ($$f in $$d.FileNames) { [Console]::WriteLine($$f) } }"
+
+    let out: Vec<str> = []
+    if run_powershell_sta(script) is .Some(raw) {
+        for raw_line in raw.replace("\r\n", "\n").lines() {
+            let line: str = raw_line.trim()
+            if !line.is_empty() {
+                out.push(move line)
+            }
+        }
+    }
+    out
+}
+
+/// Sends a file to the Windows Recycle Bin using `Microsoft.VisualBasic.FileIO.FileSystem`.
+/// Returns `true` if successfully moved to Recycle Bin.
+pub fn win_send_to_recycle_bin(file_path: str) -> bool needs { std.sys.Process } {
+    let q_path: str = ps_single_quote(file_path)
+    let script: str = "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile(${q_path}, 'OnlyErrorDialogs', 'SendToRecycleBin')"
+    run_powershell_sta(script).is_some()
+}
+
+/// Validates and opens an external `http://` or `https://` URL in the user's default browser.
+pub fn win_open_external_url(url: str) -> bool needs { std.sys.Process } {
+    let trimmed: str = url.trim()
+    let lower: str = std.text.ascii_lower_str(trimmed)
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return false
+    }
+    let q_url: str = ps_single_quote(trimmed)
+    let script: str = "Start-Process -FilePath ${q_url}"
+    run_powershell_sta(script).is_some()
+}
+
+/// Locates Microsoft Edge (`msedge.exe`) on Windows.
+pub fn find_msedge_exe() -> Option<str> needs { std.sys.Fs } {
+    let c1: str = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
+    if remix_core.is_file(c1) {
+        return .Some(c1)
+    }
+    let c2: str = "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"
+    if remix_core.is_file(c2) {
+        return .Some(c2)
+    }
+    .None
+}
+
+/// Launches Microsoft Edge in frameless `--app` desktop window mode pointing at the local server.
+pub fn launch_edge_app_window(url: str, profile_dir: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let .Some(edge_exe) = find_msedge_exe() else {
+        return false
+    }
+    match (try std.sys.Fs.make_dir_all(profile_dir)) {
+        .Ok(()) => {}
+        .Err(_) => {}
+    }
+    let cmd: std.sys.Command = std.sys.command(edge_exe)
+    std.sys.arg(mut cmd, "--app=${url}")
+    std.sys.arg(mut cmd, "--user-data-dir=${profile_dir}")
+    std.sys.arg(mut cmd, "--window-size=1520,940")
+    std.sys.arg(mut cmd, "--no-first-run")
+    std.sys.arg(mut cmd, "--no-default-browser-check")
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: false,
+        detached: true,
+    }
+    match (try std.sys.spawn_io(cmd, opts)) {
+        .Ok(child) => {
+            match std.sys.IoChild.detach(move child) {
+                .Ok(_) => true,
+                .Err(err) => {
+                    let std.sys.IoDetachError { child: leftover, error: _ } = move err
+                    std.sys.IoChild.abort(move leftover)
+                    false
+                }
+            }
+        }
+        .Err(_) => false,
+    }
+}

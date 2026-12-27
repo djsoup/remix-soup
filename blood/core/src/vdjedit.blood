@@ -1,0 +1,1373 @@
+namespace remix_core
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum AudioEditKind {
+    Cut
+    MuteVocal
+    Reverse
+    Loop
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum PoiKind {
+    Cue
+    Beatgrid
+    Remix
+    Automix
+    Action
+    Other
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum IssueSeverity {
+    Error
+    Warning
+}
+
+@derive(Eq, Show, std.Json)
+pub struct TrackMeta {
+    pub file_path: str = ""
+    pub file_size: u64 = 0u64
+    pub author: str = ""
+    pub title: str = ""
+    pub genre: str = ""
+    pub key: str = ""
+    pub beat_duration: f64 = 0.0
+    pub bpm: f64 = 0.0
+    pub phase: f64 = 0.0
+    pub has_phase: bool = false
+    pub song_length: f64 = 0.0
+    pub has_song_length: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+pub struct VideoClip {
+    pub start: f64 = 0.0
+    pub end: f64 = 0.0
+    pub length: f64 = 0.0
+    pub source_path: str = ""
+    pub source_size: u64 = 0u64
+    pub source_pos: f64 = 0.0
+    pub has_source_len: bool = false
+    pub source_len: f64 = 0.0
+    pub mode: str = "normal"
+    pub layer: u64 = 0u64
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct AudioEdit {
+    pub kind: AudioEditKind
+    pub start: f64 = 0.0
+    pub end: f64 = 0.0
+    pub length: f64 = 0.0
+    pub loop_count: u64 = 0u64
+}
+
+@derive(Eq, Show, std.Json)
+pub struct PoiMarker {
+    pub kind: PoiKind
+    pub raw_type: str = "cue"
+    pub pos: f64 = 0.0
+    pub name: str = ""
+    pub point: str = ""
+    pub action: str = ""
+    pub color: str = ""
+    pub has_num: bool = false
+    pub num: i64 = 0i64
+}
+
+@derive(Eq, Show)
+pub struct VdjDocument {
+    pub source: str = ""
+    pub source_size: u64 = 0u64
+    pub has_dbi: bool = false
+    pub meta: TrackMeta = TrackMeta {}
+    pub audio_edits: Vec<AudioEdit> = []
+    pub video_clips: Vec<VideoClip> = []
+    pub pois: Vec<PoiMarker> = []
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ValidationIssue {
+    pub severity: IssueSeverity
+    pub code: str
+    pub message: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct LaneCounts {
+    pub audio_edits: u64 = 0u64
+    pub cuts: u64 = 0u64
+    pub mute_vocals: u64 = 0u64
+    pub reverses: u64 = 0u64
+    pub loops: u64 = 0u64
+    pub video_clips: u64 = 0u64
+    pub pois: u64 = 0u64
+    pub cues: u64 = 0u64
+    pub remix_pois: u64 = 0u64
+    pub automix_pois: u64 = 0u64
+    pub action_pois: u64 = 0u64
+}
+
+@derive(Eq, Show, std.Json)
+pub struct InspectionReport {
+    pub path: str
+    pub valid: bool
+    pub error_count: u64
+    pub warning_count: u64
+    pub source: str
+    pub source_size: u64
+    pub has_dbi: bool
+    pub meta: TrackMeta
+    pub source_duration: f64
+    pub edited_duration_cuts_only: f64
+    pub edited_duration: f64
+    pub counts: LaneCounts
+    pub issues: Vec<ValidationIssue>
+}
+
+@derive(Eq, Show)
+pub enum ParseError {
+    MissingEditRoot
+    MalformedXml { detail: str }
+}
+
+@derive(Eq, Show)
+pub enum InspectError {
+    Io { path: str, message: str }
+    Utf8 { path: str }
+    Parse { detail: str }
+}
+
+/// Escapes special XML attribute characters matching VirtualDJ's `.vdjedit` convention.
+pub fn escape_xml_attr(value: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(value.len())
+    let n: u64 = value.len()
+    for i in 0u64..n {
+        let b: u8 = value.byte(i)
+        if b == '&' {
+            out.push_str("&amp;")
+        } else if b == '"' {
+            out.push_str("&quot;")
+        } else if b == '\'' {
+            out.push_str("&apos;")
+        } else if b == '<' {
+            out.push_str("&lt;")
+        } else if b == '>' {
+            out.push_str("&gt;")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Unescapes standard XML attribute entities in a single left-to-right pass.
+pub fn unescape_xml_attr(value: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(value.len())
+    let n: u64 = value.len()
+    loop (i: u64 = 0u64) {
+        if i >= n { break }
+        let b: u8 = value.byte(i)
+        if b == '&' {
+            if matches_at(value, i, "&amp;") {
+                out.push_byte('&')
+                continue(i + 5u64)
+            } else if matches_at(value, i, "&quot;") {
+                out.push_byte('"')
+                continue(i + 6u64)
+            } else if matches_at(value, i, "&apos;") {
+                out.push_byte('\'')
+                continue(i + 6u64)
+            } else if matches_at(value, i, "&lt;") {
+                out.push_byte('<')
+                continue(i + 4u64)
+            } else if matches_at(value, i, "&gt;") {
+                out.push_byte('>')
+                continue(i + 4u64)
+            }
+        }
+        out.push_byte(b)
+        continue(i + 1u64)
+    }
+    out.to_str() ?? ""
+}
+
+priv fn matches_at(s: str, at: u64, lit: str) -> bool {
+    let l: u64 = lit.len()
+    if at + l > s.len() { return false }
+    for j in 0u64..l {
+        if s.byte(at + j) != lit.byte(j) { return false }
+    }
+    true
+}
+
+priv fn matches_at_ignore_case(s: str, at: u64, lit_lower: str) -> bool {
+    let l: u64 = lit_lower.len()
+    if at + l > s.len() { return false }
+    for j in 0u64..l {
+        if std.text.ascii_lower(s.byte(at + j)) != lit_lower.byte(j) { return false }
+    }
+    true
+}
+
+/// Formats a floating point number in VirtualDJ's `.vdjedit` convention:
+/// up to 6 decimal places, keeping `.0` for whole numbers (e.g., `0` -> `"0.0"`).
+pub fn format_vdj_number(value: f64) -> str {
+    if !std.f64.is_finite(value) { return "0.0" }
+    let neg: bool = value < 0.0
+    let abs_v: f64 = std.f64.abs(value)
+    let scaled: f64 = std.f64.round(abs_v * 1000000.0)
+    if scaled < 0.5 { return "0.0" }
+    if scaled >= 1000000000000000.0 {
+        return "${value}"
+    }
+    let total_micros: u64 = scaled.to_u64()
+    let whole: u64 = total_micros / 1000000u64
+    let frac: u64 = total_micros % 1000000u64
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24u64)
+    if neg { out.push_byte('-') }
+    out.push_u64(whole)
+    out.push_byte('.')
+    if frac == 0u64 {
+        out.push_byte('0')
+    } else {
+        let d0: u8 = ((frac / 100000u64) % 10u64).to_u8() + '0'
+        let d1: u8 = ((frac / 10000u64) % 10u64).to_u8() + '0'
+        let d2: u8 = ((frac / 1000u64) % 10u64).to_u8() + '0'
+        let d3: u8 = ((frac / 100u64) % 10u64).to_u8() + '0'
+        let d4: u8 = ((frac / 10u64) % 10u64).to_u8() + '0'
+        let d5: u8 = (frac % 10u64).to_u8() + '0'
+        let digits: [u8; 6] = [d0, d1, d2, d3, d4, d5]
+        let last: u64 = loop (k: u64 = 5u64) {
+            if k == 0u64 || digits[k] != '0' { break k }
+            continue(k - 1u64)
+        }
+        for k in 0u64..=last {
+            out.push_byte(digits[k])
+        }
+    }
+    out.to_str() ?? "0.0"
+}
+
+priv fn is_name_start(b: u8) -> bool {
+    std.text.is_ascii_alpha(b) || b == '_'
+}
+
+priv fn is_name_char(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '_' || b == ':' || b == '.' || b == '-'
+}
+
+priv fn skip_ws(s: str, from: u64) -> u64 {
+    let n: u64 = s.len()
+    loop (i: u64 = from) {
+        if i >= n || !std.text.is_ascii_space(s.byte(i)) { break i }
+        continue(i + 1u64)
+    }
+}
+
+/// Parses XML attributes `Key="Value"` from an attribute substring into a Map.
+priv fn parse_attributes(attr_str: str) -> Map<str, str> {
+    let attrs: Map<str, str> = Map.new()
+    let n: u64 = attr_str.len()
+    loop (i: u64 = 0u64) {
+        if i >= n { break }
+        let b: u8 = attr_str.byte(i)
+        if !is_name_start(b) {
+            continue(i + 1u64)
+        }
+        let name_start: u64 = i
+        let name_end: u64 = loop (j: u64 = i + 1u64) {
+            if j >= n || !is_name_char(attr_str.byte(j)) { break j }
+            continue(j + 1u64)
+        }
+        let after_name: u64 = skip_ws(attr_str, name_end)
+        if after_name >= n || attr_str.byte(after_name) != '=' {
+            continue(name_end)
+        }
+        let after_eq: u64 = skip_ws(attr_str, after_name + 1u64)
+        if after_eq >= n { break }
+        let quote: u8 = attr_str.byte(after_eq)
+        if quote != '"' && quote != '\'' {
+            continue(after_eq + 1u64)
+        }
+        let val_start: u64 = after_eq + 1u64
+        let val_end: u64 = loop (j: u64 = val_start) {
+            if j >= n || attr_str.byte(j) == quote { break j }
+            continue(j + 1u64)
+        }
+        if val_end >= n { break }
+        let key: str = attr_str[name_start..name_end].clone()
+        let raw_val: view str = attr_str[val_start..val_end]
+        attrs.insert(move key, unescape_xml_attr(raw_val))
+        continue(val_end + 1u64)
+    }
+    attrs
+}
+
+priv fn find_tag_end(xml: str, lt_pos: u64) -> Option<u64> {
+    let n: u64 = xml.len()
+    loop (i: u64 = lt_pos + 1u64, in_quote: u8 = 0u8) {
+        if i >= n { break .None }
+        let b: u8 = xml.byte(i)
+        if in_quote != 0u8 {
+            if b == in_quote {
+                continue(i + 1u64, 0u8)
+            } else {
+                continue(i + 1u64, in_quote)
+            }
+        } else if b == '"' || b == '\'' {
+            continue(i + 1u64, b)
+        } else if b == '>' {
+            break .Some(i)
+        } else {
+            continue(i + 1u64, 0u8)
+        }
+    }
+}
+
+priv struct TagSpan {
+    pub open_start: u64
+    pub open_end: u64
+    pub attr_str: str
+    pub self_closing: bool
+    pub inner: str
+    pub full_end: u64
+}
+
+priv fn find_tag_element(xml: str, tag_lower: str, from: u64) -> Option<TagSpan> {
+    let n: u64 = xml.len()
+    let tlen: u64 = tag_lower.len()
+    loop (i: u64 = from) {
+        if i >= n { break .None }
+        if xml.byte(i) != '<' {
+            continue(i + 1u64)
+        }
+        if matches_at(xml, i, "<!--") {
+            let end_comment: u64 = std.text.find_from(xml, "-->", i + 4u64) ?? n
+            if end_comment >= n { break .None }
+            continue(end_comment + 3u64)
+        }
+        if matches_at(xml, i, "<?") {
+            let end_pi: u64 = std.text.find_from(xml, "?>", i + 2u64) ?? n
+            if end_pi >= n { break .None }
+            continue(end_pi + 2u64)
+        }
+        if i + 1u64 + tlen <= n && matches_at_ignore_case(xml, i + 1u64, tag_lower) {
+            let after: u64 = i + 1u64 + tlen
+            let boundary: bool = after >= n
+                || std.text.is_ascii_space(xml.byte(after))
+                || xml.byte(after) == '>'
+                || xml.byte(after) == '/'
+            if boundary {
+                if find_tag_end(xml, i) is .Some(gt) {
+                    let is_self: bool = gt > after && xml.byte(gt - 1u64) == '/'
+                    let attr_end: u64 = if is_self { gt - 1u64 } else { gt }
+                    let attr_str: str = if attr_end > after { xml[after..attr_end].clone() } else { "" }
+                    if is_self {
+                        break .Some(TagSpan {
+                            open_start: i
+                            open_end: gt + 1u64
+                            attr_str: move attr_str
+                            self_closing: true
+                            inner: ""
+                            full_end: gt + 1u64
+                        })
+                    }
+                    if find_close_tag(xml, tag_lower, gt + 1u64) is .Some(close_pos) {
+                        let inner: str = xml[(gt + 1u64)..close_pos.0].clone()
+                        break .Some(TagSpan {
+                            open_start: i
+                            open_end: gt + 1u64
+                            attr_str: move attr_str
+                            self_closing: false
+                            inner: move inner
+                            full_end: close_pos.1
+                        })
+                    }
+                    break .Some(TagSpan {
+                        open_start: i
+                        open_end: gt + 1u64
+                        attr_str: move attr_str
+                        self_closing: false
+                        inner: ""
+                        full_end: gt + 1u64
+                    })
+                }
+            }
+        }
+        continue(i + 1u64)
+    }
+}
+
+priv fn find_close_tag(xml: str, tag_lower: str, from: u64) -> Option<(u64, u64)> {
+    let n: u64 = xml.len()
+    let tlen: u64 = tag_lower.len()
+    loop (i: u64 = from) {
+        if i + 2u64 + tlen >= n { break .None }
+        if xml.byte(i) == '<' && xml.byte(i + 1u64) == '/' && matches_at_ignore_case(xml, i + 2u64, tag_lower) {
+            let after: u64 = skip_ws(xml, i + 2u64 + tlen)
+            if after < n && xml.byte(after) == '>' {
+                break .Some((i, after + 1u64))
+            }
+        }
+        continue(i + 1u64)
+    }
+}
+
+priv fn attr_str_or(attrs: Map<str, str>, key: str, fallback: str) -> str {
+    if attrs.get_view(key) is .Some(v) { v.to_owned() } else { fallback.clone() }
+}
+
+priv fn attr_f64_opt(attrs: Map<str, str>, key: str) -> Option<f64> {
+    if attrs.get_view(key) is .Some(v) {
+        let trimmed: str = v.to_owned().trim()
+        if trimmed.is_empty() { return .None }
+        let parsed: f64 = std.num.parse_f64(trimmed) catch {
+            std.Malformed { .. } => return .None
+        }
+        if std.f64.is_finite(parsed) { .Some(parsed) } else { .None }
+    } else {
+        .None
+    }
+}
+
+priv fn attr_u64_or(attrs: Map<str, str>, key: str, fallback: u64) -> u64 {
+    if attrs.get_view(key) is .Some(v) {
+        let trimmed: str = v.to_owned().trim()
+        std.num.parse_u64(trimmed) ?? fallback
+    } else {
+        fallback
+    }
+}
+
+priv fn attr_i64_opt(attrs: Map<str, str>, key: str) -> Option<i64> {
+    if attrs.get_view(key) is .Some(v) {
+        let trimmed: str = v.to_owned().trim()
+        if trimmed.is_empty() { return .None }
+        let parsed: i64 = std.num.parse_i64(trimmed) catch {
+            std.Malformed { .. } => return .None
+            std.Overflow { .. } => return .None
+        }
+        .Some(parsed)
+    } else {
+        .None
+    }
+}
+
+priv fn classify_poi_kind(raw_type: str) -> PoiKind {
+    let lower: str = std.text.ascii_lower_str(raw_type)
+    if lower == "cue" {
+        .Cue
+    } else if lower == "beatgrid" {
+        .Beatgrid
+    } else if lower == "remix" {
+        .Remix
+    } else if lower == "automix" {
+        .Automix
+    } else if lower == "action" {
+        .Action
+    } else {
+        .Other
+    }
+}
+
+priv fn parse_dbi_section(dbi_span: TagSpan) -> (TrackMeta, Vec<PoiMarker>) {
+    let meta: TrackMeta = TrackMeta {}
+    let pois: Vec<PoiMarker> = []
+
+    let dbi_attrs = parse_attributes(dbi_span.attr_str)
+    meta.file_path = attr_str_or(dbi_attrs, "FilePath", "")
+    meta.file_size = attr_u64_or(dbi_attrs, "FileSize", 0u64)
+
+    let inner: view str = dbi_span.inner
+
+    if find_tag_element(inner, "tags", 0u64) is .Some(tags_span) {
+        let a = parse_attributes(tags_span.attr_str)
+        meta.author = attr_str_or(a, "Author", "")
+        meta.title = attr_str_or(a, "Title", "")
+        meta.genre = attr_str_or(a, "Genre", "")
+        meta.key = attr_str_or(a, "Key", "")
+        if attr_f64_opt(a, "Bpm") is .Some(bd) && bd > 0.0 {
+            meta.beat_duration = bd
+            meta.bpm = 60.0 / bd
+        }
+    }
+
+    if find_tag_element(inner, "infos", 0u64) is .Some(infos_span) {
+        let a = parse_attributes(infos_span.attr_str)
+        if attr_f64_opt(a, "SongLength") is .Some(sl) {
+            meta.song_length = sl
+            meta.has_song_length = true
+        }
+    }
+
+    if find_tag_element(inner, "scan", 0u64) is .Some(scan_span) {
+        let a = parse_attributes(scan_span.attr_str)
+        if attr_f64_opt(a, "Bpm") is .Some(bd) && bd > 0.0 {
+            meta.beat_duration = bd
+            meta.bpm = 60.0 / bd
+        }
+        if attr_f64_opt(a, "Phase") is .Some(ph) {
+            meta.phase = ph
+            meta.has_phase = true
+        }
+        if meta.key.is_empty() {
+            meta.key = attr_str_or(a, "Key", "")
+        }
+    }
+
+    let beatgrid_pos: Option<f64> = .None
+    loop (cursor: u64 = 0u64) {
+        let found = find_tag_element(inner, "poi", cursor)
+        let .Some(poi_span) = found else { break }
+        let a = parse_attributes(poi_span.attr_str)
+        if attr_f64_opt(a, "Pos") is .Some(pos) {
+            let raw_type: str = attr_str_or(a, "Type", "cue")
+            let kind: PoiKind = classify_poi_kind(raw_type)
+            if kind is .Beatgrid && beatgrid_pos.is_none() {
+                beatgrid_pos = .Some(pos)
+            }
+            let num_opt = attr_i64_opt(a, "Num")
+            let has_num: bool = num_opt.is_some()
+            let num_val: i64 = num_opt ?? 0i64
+            pois.push(PoiMarker {
+                kind
+                raw_type: move raw_type
+                pos
+                name: attr_str_or(a, "Name", "")
+                point: attr_str_or(a, "Point", "")
+                action: attr_str_or(a, "Action", "")
+                color: attr_str_or(a, "Color", "")
+                has_num
+                num: num_val
+            })
+        }
+        let next_pos: u64 = if poi_span.full_end > cursor { poi_span.full_end } else { cursor + 1u64 }
+        continue(next_pos)
+    }
+
+    if !meta.has_phase {
+        if beatgrid_pos is .Some(bp) {
+            meta.phase = bp
+            meta.has_phase = true
+        }
+    }
+
+    (meta, pois)
+}
+
+priv fn parse_audio_section(audio_inner: str) -> Vec<AudioEdit> {
+    let edits: Vec<AudioEdit> = []
+    let n: u64 = audio_inner.len()
+    loop (i: u64 = 0u64) {
+        if i >= n { break }
+        if audio_inner.byte(i) != '<' {
+            continue(i + 1u64)
+        }
+        if matches_at(audio_inner, i, "<!--") {
+            let end_c: u64 = std.text.find_from(audio_inner, "-->", i + 4u64) ?? n
+            if end_c >= n { break }
+            continue(end_c + 3u64)
+        }
+        if i + 1u64 >= n || !is_name_start(audio_inner.byte(i + 1u64)) {
+            continue(i + 1u64)
+        }
+        let name_start: u64 = i + 1u64
+        let name_end: u64 = loop (j: u64 = name_start + 1u64) {
+            if j >= n || !is_name_char(audio_inner.byte(j)) { break j }
+            continue(j + 1u64)
+        }
+        let .Some(gt) = find_tag_end(audio_inner, i) else { break }
+        let raw_tag: str = audio_inner[name_start..name_end].clone()
+        let tag_lower: str = std.text.ascii_lower_str(raw_tag)
+        let is_self: bool = gt > name_end && audio_inner.byte(gt - 1u64) == '/'
+        let attr_end: u64 = if is_self { gt - 1u64 } else { gt }
+        let attr_str: view str = if attr_end > name_end { audio_inner[name_end..attr_end] } else { "" }
+
+        let kind_opt: Option<AudioEditKind> = if tag_lower == "cut" {
+            .Some(.Cut)
+        } else if tag_lower == "mutevocal" {
+            .Some(.MuteVocal)
+        } else if tag_lower == "reverse" {
+            .Some(.Reverse)
+        } else if tag_lower == "loop" {
+            .Some(.Loop)
+        } else {
+            .None
+        }
+
+        if kind_opt is .Some(kind) {
+            let a = parse_attributes(attr_str)
+            let start: f64 = attr_f64_opt(a, "pos") ?? 0.0
+            let length: f64 = attr_f64_opt(a, "length") ?? 0.0
+            let loop_count: u64 = if kind is .Loop { attr_u64_or(a, "loop", 2u64) } else { 0u64 }
+            edits.push(AudioEdit {
+                kind
+                start
+                end: start + length
+                length
+                loop_count
+            })
+        }
+        continue(gt + 1u64)
+    }
+
+    edits.sort_by { a, b => cmp_f64(a.start, b.start) }
+    edits
+}
+
+priv fn parse_video_section(video_inner: str) -> Vec<VideoClip> {
+    let clips: Vec<VideoClip> = []
+    loop (cursor: u64 = 0u64) {
+        let found = find_tag_element(video_inner, "video", cursor)
+        let .Some(vspan) = found else { break }
+        let a = parse_attributes(vspan.attr_str)
+        let start: f64 = attr_f64_opt(a, "pos") ?? 0.0
+        let length: f64 = attr_f64_opt(a, "length") ?? 0.0
+        let mode_raw: str = attr_str_or(a, "mode", "normal")
+        let mode: str = if std.text.eq_ignore_ascii_case(mode_raw, "stretch") {
+            "stretch"
+        } else {
+            "normal"
+        }
+        let sl_opt = attr_f64_opt(a, "sourcelen")
+        let has_sl: bool = sl_opt.is_some()
+        let sl_val: f64 = sl_opt ?? 0.0
+        let layer: u64 = attr_u64_or(a, "layer", 0u64)
+        clips.push(VideoClip {
+            start
+            end: start + length
+            length
+            source_path: attr_str_or(a, "source", "")
+            source_size: attr_u64_or(a, "sourcesize", 0u64)
+            source_pos: attr_f64_opt(a, "sourcepos") ?? 0.0
+            has_source_len: has_sl
+            source_len: sl_val
+            mode: move mode
+            layer
+        })
+        let next_pos: u64 = if vspan.full_end > cursor { vspan.full_end } else { cursor + 1u64 }
+        continue(next_pos)
+    }
+
+    clips.sort_by { a, b => cmp_f64(a.start, b.start) }
+    clips
+}
+
+priv fn cmp_f64(a: f64, b: f64) -> Ordering {
+    if a < b {
+        .Less
+    } else if a > b {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+/// Parses a complete VirtualDJ `.vdjedit` XML document.
+pub fn parse_vdjedit_xml(xml: str) -> VdjDocument fails { ParseError } {
+    let .Some(edit_span) = find_tag_element(xml, "edit", 0u64) else {
+        fail ParseError.MissingEditRoot
+    }
+
+    let root_attrs = parse_attributes(edit_span.attr_str)
+    let source: str = attr_str_or(root_attrs, "source", "")
+    let source_size: u64 = attr_u64_or(root_attrs, "sourcesize", 0u64)
+
+    let has_dbi: bool = false
+    let meta: TrackMeta = TrackMeta {}
+    let pois: Vec<PoiMarker> = []
+    let body_without_dbi: str = xml.clone()
+
+    if find_tag_element(xml, "dbi", 0u64) is .Some(dbi_span) {
+        has_dbi = true
+        let dbi_open: u64 = dbi_span.open_start
+        let dbi_end: u64 = dbi_span.full_end
+        let parsed_dbi = parse_dbi_section(dbi_span)
+        meta = parsed_dbi.0
+        pois = parsed_dbi.1
+
+        let stripped: std.bytes.Bytes = std.bytes.Bytes.with_capacity(xml.len())
+        if dbi_open > 0u64 {
+            stripped.push_str(xml[0u64..dbi_open])
+        }
+        if dbi_end < xml.len() {
+            stripped.push_str(xml[dbi_end..])
+        }
+        body_without_dbi = stripped.to_str() ?? ""
+    }
+
+    let audio_edits: Vec<AudioEdit> = []
+    if find_tag_element(body_without_dbi, "audio", 0u64) is .Some(audio_span) {
+        audio_edits = parse_audio_section(audio_span.inner)
+    }
+
+    let video_clips: Vec<VideoClip> = []
+    if find_tag_element(body_without_dbi, "video", 0u64) is .Some(video_span) {
+        video_clips = parse_video_section(video_span.inner)
+    }
+
+    VdjDocument {
+        source: move source
+        source_size
+        has_dbi
+        meta: move meta
+        audio_edits: move audio_edits
+        video_clips: move video_clips
+        pois: move pois
+    }
+}
+
+/// Formats a `VdjDocument` back into a clean VirtualDJ `.vdjedit` XML string.
+pub fn format_vdjedit_xml(doc: VdjDocument) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    out.push_str("<edit source=\"")
+    out.push_str(escape_xml_attr(doc.source))
+    out.push_str("\" sourcesize=\"")
+    out.push_u64(doc.source_size)
+    out.push_str("\">\n")
+
+    if !doc.audio_edits.is_empty() {
+        out.push_str("\t<audio>\n")
+        for e in doc.audio_edits {
+            let tag: str = audio_kind_label(e.kind)
+            out.push_str("\t\t<")
+            out.push_str(tag)
+            out.push_str(" pos=\"")
+            out.push_str(format_vdj_number(e.start))
+            out.push_str("\" length=\"")
+            out.push_str(format_vdj_number(e.length))
+            out.push_byte('"')
+            if e.kind is .Loop {
+                let reps: u64 = if e.loop_count >= 1u64 { e.loop_count } else { 2u64 }
+                out.push_str(" loop=\"")
+                out.push_u64(reps)
+                out.push_byte('"')
+            }
+            out.push_str(" />\n")
+        }
+        out.push_str("\t</audio>\n")
+    }
+
+    if !doc.video_clips.is_empty() {
+        out.push_str("\t<video>\n")
+        for clip in doc.video_clips {
+            out.push_str("\t\t<video pos=\"")
+            out.push_str(format_vdj_number(clip.start))
+            out.push_str("\" length=\"")
+            out.push_str(format_vdj_number(clip.length))
+            out.push_str("\" source=\"")
+            out.push_str(escape_xml_attr(clip.source_path))
+            out.push_str("\" sourcesize=\"")
+            out.push_u64(clip.source_size)
+            out.push_str("\" sourcepos=\"")
+            out.push_str(format_vdj_number(clip.source_pos))
+            out.push_byte('"')
+            if clip.has_source_len {
+                out.push_str(" sourcelen=\"")
+                out.push_str(format_vdj_number(clip.source_len))
+                out.push_byte('"')
+            }
+            if clip.mode == "stretch" {
+                out.push_str(" mode=\"stretch\"")
+            }
+            if clip.layer > 0u64 {
+                out.push_str(" layer=\"")
+                out.push_u64(clip.layer)
+                out.push_byte('"')
+            }
+            out.push_str(" />\n")
+        }
+        out.push_str("\t</video>\n")
+    }
+
+    if doc.has_dbi || !doc.pois.is_empty() || !doc.meta.title.is_empty() || !doc.meta.author.is_empty() {
+        out.push_str("\t<dbi")
+        if !doc.meta.file_path.is_empty() {
+            out.push_str(" FilePath=\"")
+            out.push_str(escape_xml_attr(doc.meta.file_path))
+            out.push_byte('"')
+        }
+        if doc.meta.file_size > 0u64 {
+            out.push_str(" FileSize=\"")
+            out.push_u64(doc.meta.file_size)
+            out.push_byte('"')
+        }
+        out.push_str(">\n")
+
+        if !doc.meta.author.is_empty() || !doc.meta.title.is_empty() || !doc.meta.genre.is_empty()
+            || !doc.meta.key.is_empty() || doc.meta.beat_duration > 0.0 {
+            out.push_str("\t\t<Tags")
+            if !doc.meta.author.is_empty() {
+                out.push_str(" Author=\"")
+                out.push_str(escape_xml_attr(doc.meta.author))
+                out.push_byte('"')
+            }
+            if !doc.meta.title.is_empty() {
+                out.push_str(" Title=\"")
+                out.push_str(escape_xml_attr(doc.meta.title))
+                out.push_byte('"')
+            }
+            if !doc.meta.genre.is_empty() {
+                out.push_str(" Genre=\"")
+                out.push_str(escape_xml_attr(doc.meta.genre))
+                out.push_byte('"')
+            }
+            if doc.meta.beat_duration > 0.0 {
+                out.push_str(" Bpm=\"")
+                out.push_str(format_vdj_number(doc.meta.beat_duration))
+                out.push_byte('"')
+            }
+            if !doc.meta.key.is_empty() {
+                out.push_str(" Key=\"")
+                out.push_str(escape_xml_attr(doc.meta.key))
+                out.push_byte('"')
+            }
+            out.push_str(" />\n")
+        }
+
+        if doc.meta.has_song_length {
+            out.push_str("\t\t<Infos SongLength=\"")
+            out.push_str(format_vdj_number(doc.meta.song_length))
+            out.push_str("\" />\n")
+        }
+
+        if doc.meta.beat_duration > 0.0 || doc.meta.has_phase {
+            out.push_str("\t\t<Scan Version=\"801\"")
+            if doc.meta.beat_duration > 0.0 {
+                out.push_str(" Bpm=\"")
+                out.push_str(format_vdj_number(doc.meta.beat_duration))
+                out.push_byte('"')
+            }
+            if doc.meta.has_phase {
+                out.push_str(" Phase=\"")
+                out.push_str(format_vdj_number(doc.meta.phase))
+                out.push_byte('"')
+            }
+            out.push_str(" />\n")
+        }
+
+        for poi in doc.pois {
+            out.push_str("\t\t<Poi")
+            if !poi.name.is_empty() {
+                out.push_str(" Name=\"")
+                out.push_str(escape_xml_attr(poi.name))
+                out.push_byte('"')
+            }
+            out.push_str(" Pos=\"")
+            out.push_str(format_vdj_number(poi.pos))
+            out.push_byte('"')
+            if poi.has_num {
+                out.push_str(" Num=\"")
+                out.push_i64(poi.num)
+                out.push_byte('"')
+            }
+            if !poi.color.is_empty() {
+                out.push_str(" Color=\"")
+                out.push_str(escape_xml_attr(poi.color))
+                out.push_byte('"')
+            }
+            out.push_str(" Type=\"")
+            out.push_str(escape_xml_attr(poi.raw_type))
+            out.push_byte('"')
+            if !poi.point.is_empty() {
+                out.push_str(" Point=\"")
+                out.push_str(escape_xml_attr(poi.point))
+                out.push_byte('"')
+            }
+            if !poi.action.is_empty() {
+                out.push_str(" Action=\"")
+                out.push_str(escape_xml_attr(poi.action))
+                out.push_byte('"')
+            }
+            out.push_str(" />\n")
+        }
+
+        out.push_str("\t</dbi>\n")
+    }
+
+    out.push_str("</edit>\n")
+    out.to_str() ?? ""
+}
+
+/// Replaces an attribute value inside a tag attribute string (case-insensitive attribute name),
+/// or appends it if missing.
+priv fn upsert_tag_attr(attr_str: str, attr_name: str, escaped_val: str) -> str {
+    let lower_name: str = std.text.ascii_lower_str(attr_name)
+    let n: u64 = attr_str.len()
+    loop (i: u64 = 0u64) {
+        if i >= n { break }
+        if !is_name_start(attr_str.byte(i)) {
+            continue(i + 1u64)
+        }
+        let name_start: u64 = i
+        let name_end: u64 = loop (j: u64 = i + 1u64) {
+            if j >= n || !is_name_char(attr_str.byte(j)) { break j }
+            continue(j + 1u64)
+        }
+        let after_name: u64 = skip_ws(attr_str, name_end)
+        if after_name >= n || attr_str.byte(after_name) != '=' {
+            continue(name_end)
+        }
+        let after_eq: u64 = skip_ws(attr_str, after_name + 1u64)
+        if after_eq >= n { break }
+        let quote: u8 = attr_str.byte(after_eq)
+        if quote != '"' && quote != '\'' {
+            continue(after_eq + 1u64)
+        }
+        let val_start: u64 = after_eq + 1u64
+        let val_end: u64 = loop (j: u64 = val_start) {
+            if j >= n || attr_str.byte(j) == quote { break j }
+            continue(j + 1u64)
+        }
+        if val_end >= n { break }
+        let found_name: str = std.text.ascii_lower_str(attr_str[name_start..name_end].clone())
+        if found_name == lower_name {
+            let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + escaped_val.len() + 16u64)
+            out.push_str(attr_str[0u64..name_start])
+            out.push_str(attr_name)
+            out.push_str("=\"")
+            out.push_str(escaped_val)
+            out.push_byte('"')
+            if val_end + 1u64 < n {
+                out.push_str(attr_str[(val_end + 1u64)..])
+            }
+            return out.to_str() ?? attr_str
+        }
+        continue(val_end + 1u64)
+    }
+    "${attr_str} ${attr_name}=\"${escaped_val}\""
+}
+
+/// Updates embedded `<dbi FilePath="..." FileSize="...">` inside a `.vdjedit` XML document
+/// (converging `FileSize` to match the exact output byte length, matching `lib.rs` rename logic).
+pub fn sync_dbi_file_path_and_size(xml: str, new_path: str) -> str {
+    let .Some(dbi) = find_tag_element(xml, "dbi", 0u64) else {
+        return xml.clone()
+    }
+    let escaped_path: str = escape_xml_attr(new_path)
+    let open_prefix: str = xml[0u64..dbi.open_start].clone()
+    let open_suffix: str = xml[dbi.open_end..].clone()
+    let close_slash: str = if dbi.self_closing { "/" } else { "" }
+
+    let attrs_with_path: str = upsert_tag_attr(dbi.attr_str, "FilePath", escaped_path)
+    let cur: str = "${open_prefix}<dbi${attrs_with_path}${close_slash}>${open_suffix}"
+    for _ in 0u64..5u64 {
+        let byte_len: u64 = cur.len()
+        let next_attrs: str = upsert_tag_attr(attrs_with_path, "FileSize", "${byte_len}")
+        let next_xml: str = "${open_prefix}<dbi${next_attrs}${close_slash}>${open_suffix}"
+        if next_xml.len() == byte_len {
+            return next_xml
+        }
+        cur = move next_xml
+    }
+    cur
+}
+
+@derive(Copy, Eq, Show)
+priv enum VfxState {
+    On
+    Off
+}
+
+@derive(Eq, Show)
+priv struct VfxActionEvent {
+    pub vdj_name: str
+    pub state: VfxState
+}
+
+priv fn parse_vfx_action(action: str, poi_name: str) -> Option<VfxActionEvent> {
+    let trimmed: str = action.trim()
+    let lower: str = std.text.ascii_lower_str(trimmed)
+
+    if lower.starts_with("video_fx_select") {
+        let after_cmd: u64 = skip_ws(lower, 15u64)
+        if extract_quoted_arg(trimmed, after_cmd) is .Some(q) {
+            let fx_name: str = q.0.trim()
+            let rest_idx: u64 = skip_ws(lower, q.1)
+            if rest_idx < lower.len() && lower.byte(rest_idx) == '&' {
+                let after_amp: u64 = skip_ws(lower, rest_idx + 1u64)
+                if matches_at_ignore_case(lower, after_amp, "video_fx") {
+                    let after_vfx: u64 = skip_ws(lower, after_amp + 8u64)
+                    if parse_on_off_word(lower, after_vfx) is .Some(st) {
+                        return .Some(VfxActionEvent {
+                            vdj_name: std.text.ascii_lower_str(fx_name)
+                            state: st
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    if lower.starts_with("effect_active") {
+        let after_cmd: u64 = skip_ws(lower, 13u64)
+        if extract_quoted_arg(trimmed, after_cmd) is .Some(q) {
+            let fx_name: str = q.0.trim()
+            let after_name: u64 = skip_ws(lower, q.1)
+            if parse_on_off_word(lower, after_name) is .Some(st) {
+                return .Some(VfxActionEvent {
+                    vdj_name: std.text.ascii_lower_str(fx_name)
+                    state: st
+                })
+            }
+        }
+    }
+
+    let name_lower: str = std.text.ascii_lower_str(poi_name.trim())
+    if name_lower.ends_with(" on (vdjfx)") {
+        let cut_at: u64 = name_lower.len() - 11u64
+        let label: str = name_lower[0u64..cut_at].trim()
+        if !label.is_empty() {
+            return .Some(VfxActionEvent { vdj_name: "custom:$label", state: .On })
+        }
+    } else if name_lower.ends_with(" off (vdjfx)") {
+        let cut_at: u64 = name_lower.len() - 12u64
+        let label: str = name_lower[0u64..cut_at].trim()
+        if !label.is_empty() {
+            return .Some(VfxActionEvent { vdj_name: "custom:$label", state: .Off })
+        }
+    }
+
+    .None
+}
+
+priv fn extract_quoted_arg(s: str, at: u64) -> Option<(str, u64)> {
+    let n: u64 = s.len()
+    if at >= n { return .None }
+    let q: u8 = s.byte(at)
+    if q != '\'' && q != '"' { return .None }
+    let end_q: u64 = loop (i: u64 = at + 1u64) {
+        if i >= n || s.byte(i) == q { break i }
+        continue(i + 1u64)
+    }
+    if end_q >= n { return .None }
+    let val: str = s[(at + 1u64)..end_q].clone()
+    .Some((move val, end_q + 1u64))
+}
+
+priv fn parse_on_off_word(lower: str, at: u64) -> Option<VfxState> {
+    let n: u64 = lower.len()
+    if matches_at(lower, at, "on") {
+        let after: u64 = at + 2u64
+        if after >= n || !std.text.is_ascii_alnum(lower.byte(after)) {
+            return .Some(.On)
+        }
+    }
+    if matches_at(lower, at, "off") {
+        let after: u64 = at + 3u64
+        if after >= n || !std.text.is_ascii_alnum(lower.byte(after)) {
+            return .Some(.Off)
+        }
+    }
+    .None
+}
+
+@derive(Copy)
+priv struct Interval {
+    pub start: f64
+    pub end: f64
+}
+
+/// Computes effective duration after applying `<cut>` blocks, merging overlapping cuts.
+pub fn edited_duration_after_cuts(song_len: f64, edits: [AudioEdit]) -> f64 {
+    if !std.f64.is_finite(song_len) || song_len <= 0.0 {
+        return 0.0
+    }
+
+    let intervals: Vec<Interval> = []
+    for e in edits {
+        if e.kind is .Cut && std.f64.is_finite(e.start) && std.f64.is_finite(e.end) && e.end > e.start {
+            let s: f64 = std.f64.clamp(e.start, 0.0, song_len)
+            let t: f64 = std.f64.clamp(e.end, 0.0, song_len)
+            if t > s {
+                intervals.push(Interval { start: s, end: t })
+            }
+        }
+    }
+
+    if intervals.is_empty() {
+        return song_len
+    }
+
+    intervals.sort_by { a, b => cmp_f64(a.start, b.start) }
+
+    let cut_total: f64 = 0.0
+    let cur_start: f64 = intervals[0u64].start
+    let cur_end: f64 = intervals[0u64].end
+    for i in 1u64..intervals.len() {
+        let next_s: f64 = intervals[i].start
+        let next_e: f64 = intervals[i].end
+        if next_s <= cur_end {
+            if next_e > cur_end {
+                cur_end = next_e
+            }
+        } else {
+            cut_total += cur_end - cur_start
+            cur_start = next_s
+            cur_end = next_e
+        }
+    }
+    cut_total += cur_end - cur_start
+
+    let rem: f64 = song_len - cut_total
+    std.f64.clamp(rem, 0.0, song_len)
+}
+
+/// Computes full effective duration applying both merged `<cut>` removals and `<loop>` extensions.
+pub fn edited_duration_full(song_len: f64, edits: [AudioEdit]) -> f64 {
+    let base: f64 = edited_duration_after_cuts(song_len, edits)
+    if base <= 0.0 && song_len <= 0.0 {
+        return 0.0
+    }
+    let loop_extra: f64 = 0.0
+    for e in edits {
+        if e.kind is .Loop && std.f64.is_finite(e.length) && e.length > 0.0 {
+            let reps: u64 = if e.loop_count >= 1u64 { e.loop_count } else { 1u64 }
+            if reps > 1u64 {
+                loop_extra += e.length * (reps - 1u64).to_f64()
+            }
+        }
+    }
+    let total: f64 = base + loop_extra
+    if total < 0.0 { 0.0 } else { total }
+}
+
+/// Runs all semantic validation rules on a parsed `VdjDocument`.
+pub fn validate_document(doc: VdjDocument) -> Vec<ValidationIssue> {
+    let issues: Vec<ValidationIssue> = []
+    let song_len: f64 = if doc.meta.has_song_length && doc.meta.song_length > 0.0 {
+        doc.meta.song_length
+    } else {
+        0.0
+    }
+
+    if doc.source.is_empty() {
+        issues.push(ValidationIssue {
+            severity: .Warning
+            code: "MISSING_SOURCE"
+            message: "Root <edit> element is missing a source audio path."
+        })
+    }
+
+    for i in 0u64..doc.video_clips.len() {
+        let clip = doc.video_clips[i]
+        if clip.start < 0.0 {
+            issues.push(ValidationIssue {
+                severity: .Error
+                code: "VIDEO_NEGATIVE_START"
+                message: "Video clip #${i + 1u64} has negative start (${format_vdj_number(clip.start)}s)."
+            })
+        }
+        if clip.end <= clip.start {
+            issues.push(ValidationIssue {
+                severity: .Error
+                code: "VIDEO_INVALID_RANGE"
+                message: "Video clip #${i + 1u64} has non-positive duration (start=${format_vdj_number(clip.start)}s, end=${format_vdj_number(clip.end)}s)."
+            })
+        }
+        if clip.source_path.is_empty() {
+            issues.push(ValidationIssue {
+                severity: .Warning
+                code: "VIDEO_MISSING_SOURCE"
+                message: "Video clip #${i + 1u64} at ${format_vdj_number(clip.start)}s has an empty source path."
+            })
+        }
+        if song_len > 0.0 && clip.end > song_len + 0.05 {
+            issues.push(ValidationIssue {
+                severity: .Warning
+                code: "VIDEO_BEYOND_SONG_LENGTH"
+                message: "Video clip #${i + 1u64} ends at ${format_vdj_number(clip.end)}s, beyond SongLength ${format_vdj_number(song_len)}s."
+            })
+        }
+    }
+
+    let cuts: Vec<Interval> = []
+    for i in 0u64..doc.audio_edits.len() {
+        let edit = doc.audio_edits[i]
+        let label: str = audio_kind_label(edit.kind)
+        if edit.start < 0.0 {
+            issues.push(ValidationIssue {
+                severity: .Error
+                code: "AUDIO_NEGATIVE_START"
+                message: "Audio <$label> #${i + 1u64} has negative start (${format_vdj_number(edit.start)}s)."
+            })
+        }
+        if edit.end <= edit.start {
+            issues.push(ValidationIssue {
+                severity: .Error
+                code: "AUDIO_INVALID_RANGE"
+                message: "Audio <$label> #${i + 1u64} has non-positive duration (start=${format_vdj_number(edit.start)}s, end=${format_vdj_number(edit.end)}s)."
+            })
+        }
+        if edit.kind is .Loop && edit.loop_count < 2u64 {
+            issues.push(ValidationIssue {
+                severity: .Warning
+                code: "LOOP_REPEAT_TOO_SMALL"
+                message: "Audio <loop> #${i + 1u64} at ${format_vdj_number(edit.start)}s has loop=${edit.loop_count} (< 2)."
+            })
+        }
+        if song_len > 0.0 && edit.end > song_len + 0.05 {
+            issues.push(ValidationIssue {
+                severity: .Warning
+                code: "AUDIO_BEYOND_SONG_LENGTH"
+                message: "Audio <$label> #${i + 1u64} ends at ${format_vdj_number(edit.end)}s, beyond SongLength ${format_vdj_number(song_len)}s."
+            })
+        }
+        if edit.kind is .Cut && edit.end > edit.start {
+            cuts.push(Interval { start: edit.start, end: edit.end })
+        }
+    }
+
+    if cuts.len() > 1u64 {
+        cuts.sort_by { a, b => cmp_f64(a.start, b.start) }
+        for i in 1u64..cuts.len() {
+            if cuts[i].start < cuts[i - 1u64].end - 0.0005 {
+                issues.push(ValidationIssue {
+                    severity: .Warning
+                    code: "OVERLAPPING_CUTS"
+                    message: "Overlapping <cut> blocks detected around ${format_vdj_number(cuts[i].start)}s."
+                })
+            }
+        }
+    }
+
+    let action_pois: Vec<PoiMarker> = []
+    for i in 0u64..doc.pois.len() {
+        let poi = doc.pois[i]
+        if poi.pos < 0.0 {
+            issues.push(ValidationIssue {
+                severity: .Error
+                code: "POI_NEGATIVE_POS"
+                message: "POI #${i + 1u64} (${poi.raw_type}) has negative Pos (${format_vdj_number(poi.pos)}s)."
+            })
+        }
+        if song_len > 0.0 && poi.pos > song_len + 0.05 {
+            issues.push(ValidationIssue {
+                severity: .Warning
+                code: "POI_BEYOND_SONG_LENGTH"
+                message: "POI '${poi.name}' (${poi.raw_type}) at ${format_vdj_number(poi.pos)}s is beyond SongLength ${format_vdj_number(song_len)}s."
+            })
+        }
+        if poi.kind is .Action && !poi.action.is_empty() {
+            action_pois.push(poi.clone())
+        }
+    }
+
+    action_pois.sort_by { a, b => cmp_f64(a.pos, b.pos) }
+    let open_vfx: Map<str, f64> = Map.new()
+    for poi in action_pois {
+        if parse_vfx_action(poi.action, poi.name) is .Some(ev) {
+            if ev.state is .On {
+                open_vfx.insert(move ev.vdj_name, poi.pos)
+            } else {
+                if open_vfx.contains(ev.vdj_name) {
+                    let _ = open_vfx.remove(ev.vdj_name)
+                } else {
+                    issues.push(ValidationIssue {
+                        severity: .Warning
+                        code: "VFX_UNMATCHED_OFF"
+                        message: "Video FX '${ev.vdj_name}' Off action at ${format_vdj_number(poi.pos)}s has no matching On action."
+                    })
+                }
+            }
+        }
+    }
+
+    open_vfx.for_each { fx_name, start_pos =>
+        issues.push(ValidationIssue {
+            severity: .Warning
+            code: "VFX_UNCLOSED_ON"
+            message: "Video FX '$fx_name' turned On at ${format_vdj_number(start_pos)}s without a matching Off action."
+        })
+    }
+
+    issues
+}
+
+priv fn audio_kind_label(kind: AudioEditKind) -> str {
+    match kind {
+        .Cut => "cut"
+        .MuteVocal => "mutevocal"
+        .Reverse => "reverse"
+        .Loop => "loop"
+    }
+}
+
+priv fn build_counts(doc: VdjDocument) -> LaneCounts {
+    let c: LaneCounts = LaneCounts {}
+    c.audio_edits = doc.audio_edits.len()
+    for e in doc.audio_edits {
+        match e.kind {
+            .Cut => c.cuts += 1u64
+            .MuteVocal => c.mute_vocals += 1u64
+            .Reverse => c.reverses += 1u64
+            .Loop => c.loops += 1u64
+        }
+    }
+    c.video_clips = doc.video_clips.len()
+    c.pois = doc.pois.len()
+    for p in doc.pois {
+        match p.kind {
+            .Cue => c.cues += 1u64
+            .Remix => c.remix_pois += 1u64
+            .Automix => c.automix_pois += 1u64
+            .Action => c.action_pois += 1u64
+            .Beatgrid | .Other => {}
+        }
+    }
+    c
+}
+
+/// Builds an `InspectionReport` from in-memory `.vdjedit` XML text.
+pub fn inspect_xml(path: str, xml: str) -> InspectionReport fails { ParseError } {
+    let doc: VdjDocument = parse_vdjedit_xml(xml)?
+    let issues: Vec<ValidationIssue> = validate_document(doc)
+    let err_count: u64 = 0u64
+    let warn_count: u64 = 0u64
+    for issue in issues {
+        match issue.severity {
+            .Error => err_count += 1u64
+            .Warning => warn_count += 1u64
+        }
+    }
+    let counts: LaneCounts = build_counts(doc)
+    let src_dur: f64 = if doc.meta.has_song_length && doc.meta.song_length > 0.0 {
+        doc.meta.song_length
+    } else {
+        0.0
+    }
+    let edited_cuts: f64 = edited_duration_after_cuts(src_dur, doc.audio_edits)
+    let edited_all: f64 = edited_duration_full(src_dur, doc.audio_edits)
+
+    InspectionReport {
+        path: path.clone()
+        valid: err_count == 0u64
+        error_count: err_count
+        warning_count: warn_count
+        source: doc.source.clone()
+        source_size: doc.source_size
+        has_dbi: doc.has_dbi
+        meta: doc.meta.clone()
+        source_duration: src_dur
+        edited_duration_cuts_only: edited_cuts
+        edited_duration: edited_all
+        counts
+        issues: move issues
+    }
+}
+
+/// Reads a `.vdjedit` file through `std.sys.Fs` and validates it.
+pub fn inspect_file(path: str) -> InspectionReport needs { std.sys.Fs } fails { InspectError } {
+    let xml: str = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => fail InspectError.Io { path: path.clone(), message: "$kind" }
+        std.Malformed { .. } => fail InspectError.Utf8 { path: path.clone() }
+    }
+    inspect_xml(path, xml) catch {
+        ParseError.MissingEditRoot => fail InspectError.Parse { detail: "Invalid .vdjedit file: missing <edit> root element." }
+        ParseError.MalformedXml { detail } => fail InspectError.Parse { detail: detail.clone() }
+    }
+}
