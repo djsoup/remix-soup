@@ -10,6 +10,7 @@ use regex::Regex;
 use reqwest::header::USER_AGENT;
 use reqwest::multipart::{Form, Part};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 use url::Url;
 
@@ -35,6 +36,7 @@ struct ModelSpec {
     file_name: &'static str,
     approx_bytes: u64,
     description: &'static str,
+    sha256: Option<&'static str>,
 }
 
 const MODEL_SPECS: &[ModelSpec] = &[
@@ -44,6 +46,8 @@ const MODEL_SPECS: &[ModelSpec] = &[
         file_name: "ggml-base-q5_1.bin",
         approx_bytes: 59_700_000,
         description: "Lightweight (~60 MB). Fast drafts on any CPU.",
+        // TODO: pin verified SHA-256 hex digest from upstream release
+        sha256: None,
     },
     ModelSpec {
         id: "small-q5_1",
@@ -51,6 +55,8 @@ const MODEL_SPECS: &[ModelSpec] = &[
         file_name: "ggml-small-q5_1.bin",
         approx_bytes: 190_000_000,
         description: "Recommended (~190 MB). Strong accuracy and speed on CPU or GPU.",
+        // TODO: pin verified SHA-256 hex digest from upstream release
+        sha256: None,
     },
     ModelSpec {
         id: "large-v3-turbo-q5_0",
@@ -58,6 +64,8 @@ const MODEL_SPECS: &[ModelSpec] = &[
         file_name: "ggml-large-v3-turbo-q5_0.bin",
         approx_bytes: 574_000_000,
         description: "Best singing & multilingual accuracy (~574 MB). Fast on NVIDIA CUDA.",
+        // TODO: pin verified SHA-256 hex digest from upstream release
+        sha256: None,
     },
 ];
 
@@ -331,7 +339,7 @@ impl AiLyricsManager {
         let zip_part = root.join(format!("whisper-{variant}.zip.part"));
         let _zip_guard = TempFileGuard(zip_part.clone());
 
-        self.stream_download_to_file(app, "engine", variant, url, &zip_part)
+        self.stream_download_to_file(app, "engine", variant, url, &zip_part, None)
             .await?;
 
         if self.cancel_flag.load(Ordering::SeqCst) {
@@ -429,7 +437,7 @@ impl AiLyricsManager {
             let _part_guard = TempFileGuard(part_path.clone());
             let url = format!("{HF_MODEL_BASE}/{}", spec.file_name);
 
-            self.stream_download_to_file(app, "model", spec.id, &url, &part_path)
+            self.stream_download_to_file(app, "model", spec.id, &url, &part_path, spec.sha256)
                 .await?;
 
             if self.cancel_flag.load(Ordering::SeqCst) {
@@ -472,8 +480,10 @@ impl AiLyricsManager {
         id: &str,
         url: &str,
         dest: &Path,
+        expected_sha256: Option<&str>,
     ) -> Result<(), String> {
         let client = reqwest::Client::builder()
+            .https_only(true)
             .timeout(Duration::from_secs(1800))
             .build()
             .map_err(|e| e.to_string())?;
@@ -491,6 +501,7 @@ impl AiLyricsManager {
 
         let total = resp.content_length();
         let mut out = File::create(dest).map_err(|e| e.to_string())?;
+        let mut hasher = Sha256::new();
         let mut downloaded: u64 = 0;
         let mut last_emit_bytes: u64 = 0;
 
@@ -499,6 +510,7 @@ impl AiLyricsManager {
                 return Err("Download canceled.".to_string());
             }
             out.write_all(&chunk).map_err(|e| e.to_string())?;
+            hasher.update(&chunk);
             downloaded += chunk.len() as u64;
             if downloaded - last_emit_bytes >= 512 * 1024 || total == Some(downloaded) {
                 last_emit_bytes = downloaded;
@@ -528,6 +540,15 @@ impl AiLyricsManager {
             }
         }
         out.flush().map_err(|e| e.to_string())?;
+        if let Some(expected_total) = total {
+            if downloaded != expected_total {
+                return Err(format!(
+                    "Incomplete download: received {downloaded} of {expected_total} bytes."
+                ));
+            }
+        }
+        let actual_hex = hex::encode(hasher.finalize());
+        verify_sha256_hex(&actual_hex, expected_sha256)?;
         Ok(())
     }
 
@@ -912,6 +933,7 @@ impl AiLyricsManager {
         }
 
         let client = reqwest::Client::builder()
+            .https_only(true)
             .timeout(Duration::from_secs(180))
             .build()
             .map_err(|e| e.to_string())?;
@@ -1572,9 +1594,29 @@ pub fn lrc_to_vdj_words_text(lrc: &str) -> Option<(String, usize)> {
     Some((format!("#CUSTOM\n{}\n", rows.join("\n")), count))
 }
 
+fn verify_sha256_hex(actual: &str, expected: Option<&str>) -> Result<(), String> {
+    if let Some(exp) = expected {
+        if !actual.eq_ignore_ascii_case(exp.trim()) {
+            return Err(format!(
+                "Download SHA-256 verification failed (expected {exp}, got {actual})."
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verifies_sha256_hex_digest() {
+        let digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        assert!(verify_sha256_hex(digest, None).is_ok());
+        assert!(verify_sha256_hex(digest, Some(digest)).is_ok());
+        assert!(verify_sha256_hex(digest, Some(&digest.to_uppercase())).is_ok());
+        assert!(verify_sha256_hex(digest, Some("0000")).is_err());
+    }
 
     #[test]
     fn parses_whisper_cpp_full_json_tokens() {
