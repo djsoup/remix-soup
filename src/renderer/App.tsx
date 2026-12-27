@@ -1,4 +1,5 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { createInitialDocHistory, docHistoryReducer } from '../shared/history';
 import type {
   AudioEditClip,
   AudioEditKind,
@@ -126,7 +127,6 @@ const LyricsAcquireModal = lazy(() =>
 );
 
 const VIDEO_EXTS = ['.mp4', '.mov', '.m4v', '.webm', '.mkv', '.avi'];
-const MAX_HISTORY = 80;
 
 function isVideoPath(p: string): boolean {
   const lower = p.toLowerCase();
@@ -168,16 +168,59 @@ const DRAFT_SAVED_REASONS = new Set([
 ]);
 
 export const App: React.FC = () => {
-  const [doc, setDoc] = useState<VdjEditDocument>(() => createEmptyDocument());
+  const [historyState, dispatchHistory] = useReducer(
+    docHistoryReducer<VdjEditDocument>,
+    undefined,
+    () => createInitialDocHistory(createEmptyDocument())
+  );
+  const { doc, past, future, dirty } = historyState;
   const docSourceRef = useRef(doc.source);
   docSourceRef.current = doc.source;
-  const [past, setPast] = useState<VdjEditDocument[]>([]);
-  const [future, setFuture] = useState<VdjEditDocument[]>([]);
   const [currentFilePath, setCurrentFilePath] = useState<string | null>(null);
-  const [dirty, setDirty] = useState(false);
   const [pendingUnsavedAction, setPendingUnsavedAction] =
     useState<PendingUnsavedAction | null>(null);
   const [savingBeforeExit, setSavingBeforeExit] = useState(false);
+
+  const setDoc = useCallback(
+    (next: VdjEditDocument | ((prev: VdjEditDocument) => VdjEditDocument)) => {
+      dispatchHistory({
+        type: 'REPLACE_SILENT',
+        updater: typeof next === 'function' ? next : () => next,
+      });
+    },
+    []
+  );
+
+  const setDirty = useCallback((next: boolean) => {
+    dispatchHistory({ type: 'SET_DIRTY', dirty: next });
+  }, []);
+
+  const resetDocHistory = useCallback((nextDoc: VdjEditDocument) => {
+    dispatchHistory({ type: 'RESET', doc: nextDoc, dirty: false });
+  }, []);
+
+  const commitDoc = useCallback(
+    (updater: (prev: VdjEditDocument) => VdjEditDocument, coalesceKey?: string) => {
+      dispatchHistory({ type: 'COMMIT', updater, coalesceKey, now: Date.now() });
+    },
+    []
+  );
+
+  const updateDocDrag = useCallback((updater: (prev: VdjEditDocument) => VdjEditDocument) => {
+    dispatchHistory({ type: 'DRAG_UPDATE', updater });
+  }, []);
+
+  const commitDocDrag = useCallback(() => {
+    dispatchHistory({ type: 'DRAG_COMMIT' });
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    dispatchHistory({ type: 'UNDO' });
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    dispatchHistory({ type: 'REDO' });
+  }, []);
 
   const isLyricsOnlySong =
     !currentFilePath &&
@@ -426,7 +469,6 @@ export const App: React.FC = () => {
   const baseInstrumentalRef = useRef<HTMLAudioElement | null>(null);
   const layerStemAudioRefs = useRef<Map<number, HTMLAudioElement>>(new Map());
   const layerDeckRefs = useRef<Map<string, HTMLVideoElement>>(new Map());
-  const dragSnapshotRef = useRef<VdjEditDocument | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -434,38 +476,6 @@ export const App: React.FC = () => {
       setToast((prev) => (prev === msg ? null : prev));
     }, 3000);
   }, []);
-
-  const commitDoc = useCallback((updater: (prev: VdjEditDocument) => VdjEditDocument) => {
-    setDoc((prev) => {
-      const next = updater(prev);
-      setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), prev]);
-      setFuture([]);
-      setDirty(true);
-      return next;
-    });
-  }, []);
-
-  const handleUndo = useCallback(() => {
-    setPast((prevPast) => {
-      if (prevPast.length === 0) return prevPast;
-      const previous = prevPast[prevPast.length - 1];
-      setFuture((f) => [doc, ...f]);
-      setDoc(previous);
-      setDirty(true);
-      return prevPast.slice(0, -1);
-    });
-  }, [doc]);
-
-  const handleRedo = useCallback(() => {
-    setFuture((prevFuture) => {
-      if (prevFuture.length === 0) return prevFuture;
-      const [next, ...rest] = prevFuture;
-      setPast((p) => [...p, doc]);
-      setDoc(next);
-      setDirty(true);
-      return rest;
-    });
-  }, [doc]);
 
   const beatDuration = bpm > 0 ? 60 / bpm : 0.5;
   const baseIsVideo = isVideoPath(doc.source);
@@ -785,12 +795,9 @@ export const App: React.FC = () => {
           progress: 48,
         });
 
-        setDoc(finalDoc);
+        resetDocHistory(finalDoc);
         setVideoLayers(buildDefaultLayers(layerCount));
-        setPast([]);
-        setFuture([]);
         setCurrentFilePath(filePath);
-        setDirty(false);
         setSelection(null);
         setMediaDuration(enrichedMeta.songLength ?? 0);
         setBpm(enrichedMeta.bpm ? Number(enrichedMeta.bpm.toFixed(3)) : 120);
@@ -854,7 +861,7 @@ export const App: React.FC = () => {
         setOpeningState({ active: false, title: '', detail: '', progress: 0 });
       }
     },
-    [playback, loadLyricsForProject]
+    [playback, loadLyricsForProject, resetDocHistory]
   );
 
   // Layer Controls
@@ -908,14 +915,11 @@ export const App: React.FC = () => {
   const performNew = useCallback(() => {
     lyricsReqIdRef.current++;
     playback.pause();
-    setDoc(createEmptyDocument());
+    resetDocHistory(createEmptyDocument());
     setVideoLayers(buildDefaultLayers(2));
-    setPast([]);
-    setFuture([]);
     setCurrentFilePath(null);
     setLibrarySongQueue([]);
     setLibrarySongIndex(-1);
-    setDirty(false);
     setSelection(null);
     setMediaBin([]);
     setActiveSourceBinId(null);
@@ -924,7 +928,7 @@ export const App: React.FC = () => {
     setPhase(0);
     playback.seek(0);
     showToast('Started new .vdjedit project');
-  }, [playback, showToast]);
+  }, [playback, showToast, resetDocHistory]);
 
   const performOpen = useCallback(async () => {
     if (!window.vdjApi) return;
@@ -2006,12 +2010,15 @@ export const App: React.FC = () => {
 
   const handleApplyVideoSpeed = useCallback(
     (clipId: string, rate: number, anchor: 'timeline' | 'source') => {
-      commitDoc((prev) => ({
-        ...prev,
-        videoClips: prev.videoClips.map((c) =>
-          c.id === clipId ? { ...c, ...applySpeedToVideoClip(c, rate, anchor) } : c
-        ),
-      }));
+      commitDoc(
+        (prev) => ({
+          ...prev,
+          videoClips: prev.videoClips.map((c) =>
+            c.id === clipId ? { ...c, ...applySpeedToVideoClip(c, rate, anchor) } : c
+          ),
+        }),
+        `video-speed:${clipId}`
+      );
     },
     [commitDoc]
   );
@@ -2051,28 +2058,17 @@ export const App: React.FC = () => {
   const handleMoveResizeVideoFx = useCallback(
     (fxId: string, patch: Partial<VideoFxActionClip>, commitHistory: boolean) => {
       if (commitHistory) {
-        if (dragSnapshotRef.current) {
-          const snap = dragSnapshotRef.current;
-          dragSnapshotRef.current = null;
-          setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), snap]);
-          setFuture([]);
-          setDirty(true);
-        }
+        commitDocDrag();
         return;
       }
-      setDoc((prev) => {
-        if (!dragSnapshotRef.current) {
-          dragSnapshotRef.current = prev;
-        }
-        return {
-          ...prev,
-          videoFxClips: (prev.videoFxClips ?? []).map((f) =>
-            f.id === fxId ? { ...f, ...patch } : f
-          ),
-        };
-      });
+      updateDocDrag((prev) => ({
+        ...prev,
+        videoFxClips: (prev.videoFxClips ?? []).map((f) =>
+          f.id === fxId ? { ...f, ...patch } : f
+        ),
+      }));
     },
-    []
+    [commitDocDrag, updateDocDrag]
   );
 
   const handleDuplicateVideoFxNext = useCallback(
@@ -2189,81 +2185,48 @@ export const App: React.FC = () => {
   const handleReplaceVideoClips = useCallback(
     (nextClips: VideoEditClip[], commitHistory: boolean) => {
       if (commitHistory) {
-        if (dragSnapshotRef.current) {
-          const snap = dragSnapshotRef.current;
-          dragSnapshotRef.current = null;
-          setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), snap]);
-          setFuture([]);
-          setDirty(true);
-        }
+        commitDocDrag();
         return;
       }
-      setDoc((prev) => {
-        if (!dragSnapshotRef.current) {
-          dragSnapshotRef.current = prev;
-        }
-        return {
-          ...prev,
-          videoClips: nextClips,
-        };
-      });
+      updateDocDrag((prev) => ({
+        ...prev,
+        videoClips: nextClips,
+      }));
     },
-    []
+    [commitDocDrag, updateDocDrag]
   );
 
   // Live drag/trim/slip updates (batched undo commit on mouseUp)
   const handleMoveResizeVideo = useCallback(
     (clipId: string, patch: Partial<VideoEditClip>, commitHistory: boolean) => {
       if (commitHistory) {
-        if (dragSnapshotRef.current) {
-          const snap = dragSnapshotRef.current;
-          dragSnapshotRef.current = null;
-          setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), snap]);
-          setFuture([]);
-          setDirty(true);
-        }
+        commitDocDrag();
         return;
       }
-      setDoc((prev) => {
-        if (!dragSnapshotRef.current) {
-          dragSnapshotRef.current = prev;
-        }
-        return {
-          ...prev,
-          videoClips: prev.videoClips.map((c) =>
-            c.id === clipId ? { ...c, ...patch } : c
-          ),
-        };
-      });
+      updateDocDrag((prev) => ({
+        ...prev,
+        videoClips: prev.videoClips.map((c) =>
+          c.id === clipId ? { ...c, ...patch } : c
+        ),
+      }));
     },
-    []
+    [commitDocDrag, updateDocDrag]
   );
 
   const handleMoveResizeAudio = useCallback(
     (editId: string, patch: Partial<AudioEditClip>, commitHistory: boolean) => {
       if (commitHistory) {
-        if (dragSnapshotRef.current) {
-          const snap = dragSnapshotRef.current;
-          dragSnapshotRef.current = null;
-          setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), snap]);
-          setFuture([]);
-          setDirty(true);
-        }
+        commitDocDrag();
         return;
       }
-      setDoc((prev) => {
-        if (!dragSnapshotRef.current) {
-          dragSnapshotRef.current = prev;
-        }
-        return {
-          ...prev,
-          audioEdits: prev.audioEdits.map((e) =>
-            e.id === editId ? { ...e, ...patch } : e
-          ),
-        };
-      });
+      updateDocDrag((prev) => ({
+        ...prev,
+        audioEdits: prev.audioEdits.map((e) =>
+          e.id === editId ? { ...e, ...patch } : e
+        ),
+      }));
     },
-    []
+    [commitDocDrag, updateDocDrag]
   );
 
   // Split operations
@@ -2311,20 +2274,11 @@ export const App: React.FC = () => {
       commitHistory: boolean
     ) => {
       if (commitHistory) {
-        if (dragSnapshotRef.current) {
-          const snap = dragSnapshotRef.current;
-          dragSnapshotRef.current = null;
-          setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), snap]);
-          setFuture([]);
-          setDirty(true);
-        }
+        commitDocDrag();
         return;
       }
-      setDoc((prev) => {
+      updateDocDrag((prev) => {
         if (!prev.lyrics) return prev;
-        if (!dragSnapshotRef.current) {
-          dragSnapshotRef.current = prev;
-        }
         const nextLines = prev.lyrics.lines.map((line) => {
           if (line.id !== lineId) return line;
           if (patch.moveStart !== undefined) {
@@ -2343,7 +2297,7 @@ export const App: React.FC = () => {
         };
       });
     },
-    []
+    [commitDocDrag, updateDocDrag]
   );
 
   const handleUpdateLyricLine = useCallback(
@@ -2983,28 +2937,17 @@ export const App: React.FC = () => {
   const handleMoveSongPhase = useCallback(
     (phaseId: string, newPos: number, commitHistory: boolean) => {
       if (commitHistory) {
-        if (dragSnapshotRef.current) {
-          const snap = dragSnapshotRef.current;
-          dragSnapshotRef.current = null;
-          setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), snap]);
-          setFuture([]);
-          setDirty(true);
-        }
+        commitDocDrag();
         return;
       }
-      setDoc((prev) => {
-        if (!dragSnapshotRef.current) {
-          dragSnapshotRef.current = prev;
-        }
-        return {
-          ...prev,
-          songPhases: (prev.songPhases ?? [])
-            .map((p) => (p.id === phaseId ? { ...p, pos: Math.max(0, newPos) } : p))
-            .sort((a, b) => a.pos - b.pos),
-        };
-      });
+      updateDocDrag((prev) => ({
+        ...prev,
+        songPhases: (prev.songPhases ?? [])
+          .map((p) => (p.id === phaseId ? { ...p, pos: Math.max(0, newPos) } : p))
+          .sort((a, b) => a.pos - b.pos),
+      }));
     },
-    []
+    [commitDocDrag, updateDocDrag]
   );
 
   const handleAddAutomixPoi = useCallback(
@@ -3033,28 +2976,17 @@ export const App: React.FC = () => {
   const handleMoveAutomixPoi = useCallback(
     (amxId: string, newPos: number, commitHistory: boolean) => {
       if (commitHistory) {
-        if (dragSnapshotRef.current) {
-          const snap = dragSnapshotRef.current;
-          dragSnapshotRef.current = null;
-          setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), snap]);
-          setFuture([]);
-          setDirty(true);
-        }
+        commitDocDrag();
         return;
       }
-      setDoc((prev) => {
-        if (!dragSnapshotRef.current) {
-          dragSnapshotRef.current = prev;
-        }
-        return {
-          ...prev,
-          automixPois: (prev.automixPois ?? [])
-            .map((a) => (a.id === amxId ? { ...a, pos: Math.max(0, newPos) } : a))
-            .sort((a, b) => a.pos - b.pos),
-        };
-      });
+      updateDocDrag((prev) => ({
+        ...prev,
+        automixPois: (prev.automixPois ?? [])
+          .map((a) => (a.id === amxId ? { ...a, pos: Math.max(0, newPos) } : a))
+          .sort((a, b) => a.pos - b.pos),
+      }));
     },
-    []
+    [commitDocDrag, updateDocDrag]
   );
 
   const handleDeleteVdjCue = useCallback(
@@ -3834,12 +3766,17 @@ export const App: React.FC = () => {
           }}
           onDuplicateVideoNext={handleDuplicateVideoNext}
           onUpdateVideoFx={(id, patch) =>
-            commitDoc((prev) => ({
-              ...prev,
-              videoFxClips: (prev.videoFxClips ?? []).map((f) =>
-                f.id === id ? { ...f, ...patch } : f
-              ),
-            }))
+            commitDoc(
+              (prev) => ({
+                ...prev,
+                videoFxClips: (prev.videoFxClips ?? []).map((f) =>
+                  f.id === id ? { ...f, ...patch } : f
+                ),
+              }),
+              patch.sliders !== undefined || patch.sliderValue !== undefined
+                ? `vfx-slider:${id}`
+                : undefined
+            )
           }
           onDeleteVideoFx={(id) => {
             commitDoc((prev) => ({
