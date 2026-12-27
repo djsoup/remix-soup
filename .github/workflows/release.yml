@@ -124,11 +124,18 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
-          if (Test-Path $cargoBin) { Add-Content -Path $env:GITHUB_PATH -Value $cargoBin }
+          if (Test-Path $cargoBin) {
+            $env:PATH = "$cargoBin;$env:PATH"
+            Add-Content -Path $env:GITHUB_PATH -Value $cargoBin
+          }
           $targetDir = Join-Path (Split-Path -Parent $env:GITHUB_WORKSPACE) "cargo-target"
           New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
           Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_DIR=$targetDir"
-      - uses: dtolnay/rust-toolchain@stable
+          Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TERM_COLOR=always"
+          rustc -V
+          if ($LASTEXITCODE -ne 0) { throw "rustc not found on PATH" }
+          cargo -V
+          if ($LASTEXITCODE -ne 0) { throw "cargo not found on PATH" }
       - name: Create placeholder frontend dist
         shell: powershell
         # tauri::generate_context! embeds ../dist at compile time; tests don't need the real UI.
@@ -157,11 +164,18 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
-          if (Test-Path $cargoBin) { Add-Content -Path $env:GITHUB_PATH -Value $cargoBin }
+          if (Test-Path $cargoBin) {
+            $env:PATH = "$cargoBin;$env:PATH"
+            Add-Content -Path $env:GITHUB_PATH -Value $cargoBin
+          }
           $targetDir = Join-Path (Split-Path -Parent $env:GITHUB_WORKSPACE) "cargo-target"
           New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
           Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_DIR=$targetDir"
-      - uses: dtolnay/rust-toolchain@stable
+          Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TERM_COLOR=always"
+          rustc -V
+          if ($LASTEXITCODE -ne 0) { throw "rustc not found on PATH" }
+          cargo -V
+          if ($LASTEXITCODE -ne 0) { throw "cargo not found on PATH" }
       - name: Install dependencies & Tauri CLI
         shell: powershell
         run: npm.cmd install --no-audit --no-fund
