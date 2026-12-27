@@ -1,6 +1,7 @@
 node_modules/
 dist/
 release-dist/
+release-stage/
 src-tauri/target/
 signing/
 *.obj

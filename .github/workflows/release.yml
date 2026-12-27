@@ -1,12 +1,17 @@
-name: Build & Release Installers
+name: Build & Release Blood Edition
 
 on:
   push:
     branches: [ main, master ]
     paths:
       - 'src/**'
-      - 'src-tauri/**'
+      - 'blood/**'
+      - 'installer/**'
+      - 'scripts/**'
       - 'public/**'
+      - 'src-tauri/icons/icon.ico'
+      - 'workspace.blood'
+      - 'package.lock'
       - 'index.html'
       - 'package.json'
       - 'vite.config.ts'
@@ -17,8 +22,13 @@ on:
     branches: [ main, master ]
     paths:
       - 'src/**'
-      - 'src-tauri/**'
+      - 'blood/**'
+      - 'installer/**'
+      - 'scripts/**'
       - 'public/**'
+      - 'src-tauri/icons/icon.ico'
+      - 'workspace.blood'
+      - 'package.lock'
       - 'index.html'
       - 'package.json'
       - 'vite.config.ts'
@@ -34,16 +44,6 @@ on:
         type: boolean
       prerelease:
         description: 'Mark GitHub Release as pre-release'
-        required: false
-        default: false
-        type: boolean
-      build_macos:
-        description: 'Also build macOS Universal DMG (uses 10x Actions minutes)'
-        required: false
-        default: false
-        type: boolean
-      build_linux:
-        description: 'Also build Linux AppImage & deb'
         required: false
         default: false
         type: boolean
@@ -67,11 +67,8 @@ jobs:
       release_num: ${{ steps.calc.outputs.release_num }}
       version: ${{ steps.calc.outputs.version }}
       tag: ${{ steps.calc.outputs.tag }}
-      win_filename: ${{ steps.calc.outputs.win_filename }}
-      macos_dmg_filename: ${{ steps.calc.outputs.macos_dmg_filename }}
-      macos_updater_filename: ${{ steps.calc.outputs.macos_updater_filename }}
-      linux_appimage_filename: ${{ steps.calc.outputs.linux_appimage_filename }}
-      linux_deb_filename: ${{ steps.calc.outputs.linux_deb_filename }}
+      win_installer_filename: ${{ steps.calc.outputs.win_installer_filename }}
+      win_portable_filename: ${{ steps.calc.outputs.win_portable_filename }}
       sha_filename: ${{ steps.calc.outputs.sha_filename }}
     steps:
       - uses: actions/checkout@v6
@@ -96,7 +93,6 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-      # Once package-lock.json is committed from a workstation with registry access, switch to `npm.cmd ci`.
       - name: Install dependencies
         shell: powershell
         run: npm.cmd install --no-audit --no-fund
@@ -110,44 +106,87 @@ jobs:
         shell: powershell
         run: npm.cmd run build
 
-  rust-tests:
-    name: Rust unit tests
+  blood-checks:
+    name: Blood Check, Lint & Tests
     runs-on: [self-hosted, windows, x64]
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v6
-      - name: Configure Rust environment & persistent target dir
+      - name: Configure Blood and LLVM toolchain
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
-          if (Test-Path $cargoBin) {
-            $env:PATH = "$cargoBin;$env:PATH"
-            Add-Content -Path $env:GITHUB_PATH -Value $cargoBin
+          $bloodDir = $null
+          if ($env:BLOOD_BIN) {
+            $cand = if (Test-Path $env:BLOOD_BIN -PathType Leaf) { $env:BLOOD_BIN } else { Join-Path $env:BLOOD_BIN 'blood.exe' }
+            if (Test-Path $cand -PathType Leaf) { $bloodDir = Split-Path -Parent (Resolve-Path $cand).Path }
           }
-          $targetDir = Join-Path (Split-Path -Parent $env:GITHUB_WORKSPACE) "cargo-target"
-          New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
-          Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_DIR=$targetDir"
-          Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TERM_COLOR=always"
-          rustc -V
-          if ($LASTEXITCODE -ne 0) { throw "rustc not found on PATH" }
-          cargo -V
-          if ($LASTEXITCODE -ne 0) { throw "cargo not found on PATH" }
-      - name: Create placeholder frontend dist
+          if (-not $bloodDir) {
+            $cmd = Get-Command blood.exe -ErrorAction SilentlyContinue
+            if ($cmd -and $cmd.Source) { $bloodDir = Split-Path -Parent $cmd.Source }
+          }
+          if (-not $bloodDir) {
+            foreach ($dir in @((if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\Blood\bin' }), 'C:\Program Files\Blood\bin')) {
+              if ($dir -and (Test-Path (Join-Path $dir 'blood.exe') -PathType Leaf)) {
+                $bloodDir = (Resolve-Path $dir).Path
+                break
+              }
+            }
+          }
+          if (-not $bloodDir) {
+            $match = Get-ChildItem -Path 'C:\Users\*\AppData\Local\Programs\Blood\bin\blood.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($match) { $bloodDir = $match.DirectoryName }
+          }
+          if (-not $bloodDir) { throw 'blood.exe not found on self-hosted Windows runner. Install Blood v0.0.24 or set BLOOD_BIN.' }
+
+          $llvmDir = $null
+          if ($env:LLVM_BIN) {
+            $cand = if (Test-Path $env:LLVM_BIN -PathType Leaf) { $env:LLVM_BIN } else { Join-Path $env:LLVM_BIN 'clang.exe' }
+            if (Test-Path $cand -PathType Leaf) { $llvmDir = Split-Path -Parent (Resolve-Path $cand).Path }
+          }
+          if (-not $llvmDir) {
+            $cmd = Get-Command clang.exe -ErrorAction SilentlyContinue
+            if ($cmd -and $cmd.Source) { $llvmDir = Split-Path -Parent $cmd.Source }
+          }
+          if (-not $llvmDir) {
+            foreach ($dir in @('C:\Program Files\LLVM\bin', 'C:\Program Files (x86)\LLVM\bin')) {
+              if (Test-Path (Join-Path $dir 'clang.exe') -PathType Leaf) {
+                $llvmDir = (Resolve-Path $dir).Path
+                break
+              }
+            }
+          }
+          if (-not $llvmDir) { throw 'clang.exe not found on self-hosted Windows runner. Install LLVM/Clang or set LLVM_BIN.' }
+
+          $env:PATH = "$bloodDir;$llvmDir;$env:PATH"
+          Add-Content -Path $env:GITHUB_PATH -Value $bloodDir
+          Add-Content -Path $env:GITHUB_PATH -Value $llvmDir
+          blood --version
+          if ($LASTEXITCODE -ne 0) { throw 'blood --version failed' }
+          clang --version
+          if ($LASTEXITCODE -ne 0) { throw 'clang --version failed' }
+      - name: blood check --all-errors
         shell: powershell
-        # tauri::generate_context! embeds ../dist at compile time; tests don't need the real UI.
         run: |
           $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
-          Set-Content -Path "dist\index.html" -Value "<!doctype html><title>test</title>" -Encoding UTF8
-      # Once src-tauri/Cargo.lock is committed from a workstation with registry access, switch to `--locked`.
-      - name: cargo test
+          blood check --all-errors
+          if ($LASTEXITCODE -ne 0) { throw "blood check failed with exit code $LASTEXITCODE" }
+      - name: blood lint
         shell: powershell
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: |
+          $ErrorActionPreference = 'Stop'
+          blood lint
+          if ($LASTEXITCODE -ne 0) { throw "blood lint failed with exit code $LASTEXITCODE" }
+      - name: blood test
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          blood test
+          if ($LASTEXITCODE -ne 0) { throw "blood test failed with exit code $LASTEXITCODE" }
 
-  build-windows:
-    name: Build Windows Installer (Tauri NSIS)
+  build-blood-windows:
+    name: Build Blood Edition (Installer & Portable)
     runs-on: [self-hosted, windows, x64]
     needs: version
     permissions:
@@ -157,244 +196,25 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-      - name: Configure Rust environment & persistent target dir
+      - name: Build and verify Windows Installer (.exe) & Portable (.zip)
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
-          if (Test-Path $cargoBin) {
-            $env:PATH = "$cargoBin;$env:PATH"
-            Add-Content -Path $env:GITHUB_PATH -Value $cargoBin
-          }
-          $targetDir = Join-Path (Split-Path -Parent $env:GITHUB_WORKSPACE) "cargo-target"
-          New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
-          Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_DIR=$targetDir"
-          Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TERM_COLOR=always"
-          rustc -V
-          if ($LASTEXITCODE -ne 0) { throw "rustc not found on PATH" }
-          cargo -V
-          if ($LASTEXITCODE -ne 0) { throw "cargo not found on PATH" }
-      - name: Install dependencies & Tauri CLI
-        shell: powershell
-        run: npm.cmd install --no-audit --no-fund
-      - name: Stamp release version
-        shell: powershell
-        env:
-          VER: ${{ needs.version.outputs.version }}
-        run: node .github/scripts/stamp-version.mjs
-      - name: Build Windows NSIS installer
-        shell: powershell
-        env:
-          # Never expose the updater signing key to pull_request runs (PR code could read it).
-          TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name != 'pull_request' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          foreach ($dir in @((Join-Path $env:CARGO_TARGET_DIR "release\bundle\nsis"), "src-tauri\target\release\bundle\nsis")) {
-            if (Test-Path $dir) {
-              Get-ChildItem $dir -Filter "*-setup.exe*" -ErrorAction SilentlyContinue | Remove-Item -Force
-            }
-          }
-          $conf = Get-Content "src-tauri\tauri.conf.json" -Raw | ConvertFrom-Json
-          $pubkey = if ($conf.plugins.updater.pubkey) { $conf.plugins.updater.pubkey.Trim() } else { "" }
-          $hasKey = -not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)
-          if ($hasKey -and $pubkey) {
-            $tmpCfg = Join-Path $env:RUNNER_TEMP "tauri-updater.json"
-            '{"bundle":{"createUpdaterArtifacts":true}}' | Set-Content -Path $tmpCfg -Encoding UTF8
-            npx.cmd tauri build --bundles nsis --config $tmpCfg
-          } else {
-            npx.cmd tauri build --bundles nsis
-          }
-          if ($LASTEXITCODE -ne 0) { throw "tauri build failed with exit code $LASTEXITCODE" }
-      - name: Stage versioned Windows artifact
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if (Test-Path "release-dist") { Remove-Item -Recurse -Force "release-dist" }
-          New-Item -ItemType Directory -Force -Path "release-dist" | Out-Null
-          $nsisDir = Join-Path $env:CARGO_TARGET_DIR "release\bundle\nsis"
-          if (-not (Test-Path $nsisDir)) { $nsisDir = "src-tauri\target\release\bundle\nsis" }
-          $exe = Get-ChildItem $nsisDir -Filter "*-setup.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          if (-not $exe) { throw "No NSIS setup exe found in $nsisDir" }
-          $dest = "release-dist\${{ needs.version.outputs.win_filename }}"
-          Copy-Item $exe.FullName $dest -Force
-          if (Test-Path "$($exe.FullName).sig") { Copy-Item "$($exe.FullName).sig" "$dest.sig" -Force }
-      - name: Verify staged installer & built binary version
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $installer = (Resolve-Path "release-dist\${{ needs.version.outputs.win_filename }}").Path
-          $info = Get-Item $installer
-          if ($info.Length -le 1MB) {
-            throw "Staged installer looks too small: $($info.Length) bytes"
-          }
-          $appExePath = Join-Path $env:CARGO_TARGET_DIR "release\remix-soup.exe"
-          if (-not (Test-Path $appExePath)) { $appExePath = "src-tauri\target\release\remix-soup.exe" }
-          if (-not (Test-Path $appExePath)) { throw "Built executable not found at $appExePath" }
-          $expectedVersion = "${{ needs.version.outputs.version }}"
-          $actualVersion = (Get-Item $appExePath).VersionInfo.ProductVersion
-          if (-not $actualVersion.StartsWith($expectedVersion)) {
-            throw "ProductVersion '$actualVersion' != '$expectedVersion'"
-          }
-          Write-Host "Verified $installer ($($info.Length) bytes) and binary version $actualVersion"
+          & .\scripts\build-blood-release.ps1 `
+            -Version "${{ needs.version.outputs.version }}" `
+            -Tag "${{ needs.version.outputs.tag }}" `
+            -InstallerName "${{ needs.version.outputs.win_installer_filename }}" `
+            -PortableName "${{ needs.version.outputs.win_portable_filename }}"
       - uses: actions/upload-artifact@v6
         with:
-          name: Remix-Soup-Windows-Installer
+          name: Remix-Soup-Blood-Windows
           path: release-dist/*
           retention-days: 7
-
-  build-macos:
-    name: Build macOS Universal DMG (Tauri)
-    runs-on: macos-latest
-    needs: version
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_macos == true }}
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '22'
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
-      - name: Install dependencies & Tauri CLI
-        run: npm install --no-audit --no-fund
-      - name: Stamp release version
-        env:
-          VER: ${{ needs.version.outputs.version }}
-        run: |
-          node -e "
-            const fs = require('fs');
-            const ver = process.env.VER;
-            for (const p of ['package.json', 'src-tauri/tauri.conf.json']) {
-              const j = JSON.parse(fs.readFileSync(p, 'utf8'));
-              j.version = ver;
-              fs.writeFileSync(p, JSON.stringify(j, null, 2) + '\n');
-            }
-            const cp = 'src-tauri/Cargo.toml';
-            fs.writeFileSync(cp, fs.readFileSync(cp, 'utf8').replace(/^version\s*=\s*\"[^\"]+\"/m, 'version = \"' + ver + '\"'));
-          "
-      - name: Build macOS Universal app and DMG
-        env:
-          # Never expose the updater signing key to pull_request runs (PR code could read it).
-          TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name != 'pull_request' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
-        run: |
-          set -euo pipefail
-          PUBKEY="$(node -e "const c=require('./src-tauri/tauri.conf.json'); console.log(((c.plugins||{}).updater||{}).pubkey||'');" | tr -d '[:space:]')"
-          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] && [ -n "${PUBKEY}" ]; then
-            npx tauri build --target universal-apple-darwin --bundles dmg,app --config '{"bundle":{"createUpdaterArtifacts":true}}'
-          else
-            npx tauri build --target universal-apple-darwin --bundles dmg,app
-          fi
-      - name: Verify Universal binary and stage artifacts
-        env:
-          DMG_NAME: ${{ needs.version.outputs.macos_dmg_filename }}
-          UPDATER_NAME: ${{ needs.version.outputs.macos_updater_filename }}
-        run: |
-          set -euo pipefail
-          mkdir -p release-dist
-          BUNDLE_DIR="src-tauri/target/universal-apple-darwin/release/bundle"
-          APP_BIN="$(find "${BUNDLE_DIR}/macos" -path '*.app/Contents/MacOS/*' -type f | head -n 1)"
-          LIPO_OUT="$(lipo -info "${APP_BIN}")"
-          echo "${LIPO_OUT}"
-          echo "${LIPO_OUT}" | grep -q "x86_64"
-          echo "${LIPO_OUT}" | grep -q "arm64"
-          DMG_FILE="$(find "${BUNDLE_DIR}/dmg" -name '*.dmg' -type f | head -n 1)"
-          cp "${DMG_FILE}" "release-dist/${DMG_NAME}"
-          TAR_FILE="$(find "${BUNDLE_DIR}/macos" -name '*.app.tar.gz' -type f | head -n 1 || true)"
-          if [ -n "${TAR_FILE}" ]; then
-            cp "${TAR_FILE}" "release-dist/${UPDATER_NAME}"
-            [ -f "${TAR_FILE}.sig" ] && cp "${TAR_FILE}.sig" "release-dist/${UPDATER_NAME}.sig"
-          fi
-      - uses: actions/upload-artifact@v6
-        with:
-          name: Remix-Soup-macOS-Installer
-          path: release-dist/*
-          retention-days: 30
-
-  build-linux:
-    name: Build Linux AppImage & deb (Tauri)
-    runs-on: ubuntu-22.04
-    needs: version
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_linux == true }}
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v6
-      - name: Install Linux Tauri system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev build-essential curl wget file libxdo-dev
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '22'
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
-      - name: Install dependencies & Tauri CLI
-        run: npm install --no-audit --no-fund
-      - name: Stamp release version
-        env:
-          VER: ${{ needs.version.outputs.version }}
-        run: |
-          node -e "
-            const fs = require('fs');
-            const ver = process.env.VER;
-            for (const p of ['package.json', 'src-tauri/tauri.conf.json']) {
-              const j = JSON.parse(fs.readFileSync(p, 'utf8'));
-              j.version = ver;
-              fs.writeFileSync(p, JSON.stringify(j, null, 2) + '\n');
-            }
-            const cp = 'src-tauri/Cargo.toml';
-            fs.writeFileSync(cp, fs.readFileSync(cp, 'utf8').replace(/^version\s*=\s*\"[^\"]+\"/m, 'version = \"' + ver + '\"'));
-          "
-      - name: Run Rust unit tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
-      - name: Build Linux AppImage and deb
-        env:
-          APPIMAGE_EXTRACT_AND_RUN: '1'
-          # Never expose the updater signing key to pull_request runs (PR code could read it).
-          TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name != 'pull_request' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
-        run: |
-          set -euo pipefail
-          PUBKEY="$(node -e "const c=require('./src-tauri/tauri.conf.json'); console.log(((c.plugins||{}).updater||{}).pubkey||'');" | tr -d '[:space:]')"
-          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] && [ -n "${PUBKEY}" ]; then
-            npx tauri build --bundles appimage,deb --config '{"bundle":{"createUpdaterArtifacts":true}}'
-          else
-            npx tauri build --bundles appimage,deb
-          fi
-      - name: Verify and stage Linux artifacts
-        env:
-          APPIMAGE_NAME: ${{ needs.version.outputs.linux_appimage_filename }}
-          DEB_NAME: ${{ needs.version.outputs.linux_deb_filename }}
-        run: |
-          set -euo pipefail
-          mkdir -p release-dist
-          BUNDLE_DIR="src-tauri/target/release/bundle"
-          APPIMG="$(find "${BUNDLE_DIR}/appimage" -name '*.AppImage' -type f | head -n 1)"
-          cp "${APPIMG}" "release-dist/${APPIMAGE_NAME}"
-          chmod +x "release-dist/${APPIMAGE_NAME}"
-          [ -f "${APPIMG}.sig" ] && cp "${APPIMG}.sig" "release-dist/${APPIMAGE_NAME}.sig"
-          DEB="$(find "${BUNDLE_DIR}/deb" -name '*.deb' -type f | head -n 1)"
-          dpkg-deb -I "${DEB}"
-          cp "${DEB}" "release-dist/${DEB_NAME}"
-      - uses: actions/upload-artifact@v6
-        with:
-          name: Remix-Soup-Linux-Installers
-          path: release-dist/*
-          retention-days: 30
 
   publish-release:
     name: Publish GitHub Release
     runs-on: [self-hosted, windows, x64]
-    needs: [version, frontend-checks, rust-tests, build-windows, build-macos, build-linux]
+    needs: [version, frontend-checks, blood-checks, build-blood-windows]
     if: >-
       ${{
         always() &&
@@ -402,10 +222,8 @@ jobs:
         (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release != false)) &&
         needs.version.result == 'success' &&
         needs.frontend-checks.result == 'success' &&
-        needs.rust-tests.result == 'success' &&
-        needs.build-windows.result == 'success' &&
-        (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') &&
-        (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped')
+        needs.blood-checks.result == 'success' &&
+        needs.build-blood-windows.result == 'success'
       }}
     permissions:
       contents: write
@@ -422,20 +240,15 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
-      - name: Verify artifacts, generate checksums, build latest.json, and publish release
+      - name: Verify artifacts, generate checksums, and publish release
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
           VERSION: ${{ needs.version.outputs.version }}
           RELEASE_NUM: ${{ needs.version.outputs.release_num }}
-          WIN_FILE: ${{ needs.version.outputs.win_filename }}
-          MAC_DMG: ${{ needs.version.outputs.macos_dmg_filename }}
-          MAC_UPDATER: ${{ needs.version.outputs.macos_updater_filename }}
-          LINUX_APPIMAGE: ${{ needs.version.outputs.linux_appimage_filename }}
-          LINUX_DEB: ${{ needs.version.outputs.linux_deb_filename }}
+          WIN_INSTALLER_FILE: ${{ needs.version.outputs.win_installer_filename }}
+          WIN_PORTABLE_FILE: ${{ needs.version.outputs.win_portable_filename }}
           SHA_FILE: ${{ needs.version.outputs.sha_filename }}
-          BUILD_MACOS: ${{ github.event_name == 'workflow_dispatch' && inputs.build_macos == true }}
-          BUILD_LINUX: ${{ github.event_name == 'workflow_dispatch' && inputs.build_linux == true }}
           IS_PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease == true }}
         run: node .github/scripts/publish-release.mjs

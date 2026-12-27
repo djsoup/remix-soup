@@ -157,26 +157,23 @@ Defined in [`src/shared/videoFx.ts`](src/shared/videoFx.ts) and automatically en
 
 ## Desktop Downloads
 
-Every push to `main` builds and publishes the **Windows (x64)** installer automatically (on the self-hosted Windows runner) to [GitHub Releases](https://github.com/djsoup/remix-soup/releases). **macOS (Universal)** and **Linux (x64)** builds are opt-in via manual `workflow_dispatch`:
+Every push to `main` builds and publishes **Remix Soup (Blood Edition)** for **Windows (x64)** automatically (on the self-hosted Windows runner) to [GitHub Releases](https://github.com/djsoup/remix-soup/releases):
 
 | Platform | Package | Notes |
 | :--- | :--- | :--- |
-| **Windows (x64)** | `Remix-Soup-Setup-v1.0.<N>.exe` | Default release build; per-user NSIS installer with WebView2 bootstrapper &amp; version/size verification |
-| **macOS (Universal)** | `Remix-Soup-macOS-Universal-v1.0.<N>.dmg` | Opt-in (`workflow_dispatch`); native Universal binary (`arm64` + `x86_64`) plus signed `.app.tar.gz` updater bundle |
-| **Linux (x64 AppImage)** | `Remix-Soup-Linux-x64-v1.0.<N>.AppImage` | Opt-in (`workflow_dispatch`); portable AppImage built on Ubuntu 22.04 |
-| **Linux (Debian/Ubuntu)** | `Remix-Soup-Linux-x64-v1.0.<N>.deb` | Opt-in (`workflow_dispatch`); native `.deb` package |
-| **Updater &amp; Verification** | `latest.json` &amp; `SHA256SUMS-v1.0.<N>.txt` | Signed Tauri updater manifest and SHA-256 checksums for all release assets |
+| **Windows Installer (x64)** | `Remix-Soup-Blood-Setup-v1.0.<N>.exe` | Per-user NSIS installer (`%LOCALAPPDATA%\Programs\Remix Soup Blood`) with Start Menu &amp; optional Desktop shortcuts |
+| **Windows Portable (x64)** | `Remix-Soup-Blood-Portable-v1.0.<N>-win-x64.zip` | Portable archive containing `remix-soup-blood.exe`, built React `dist/`, `icon.ico`, and `README.txt` |
+| **Verification** | `SHA256SUMS-v1.0.<N>.txt` | SHA-256 checksums for both Windows release assets |
 
 > [!NOTE]
-> **Lightweight Tauri v2 Footprint:** Powered by Rust + OS native WebView instead of bundling Chromium, signed CI release artifacts weigh in around **4.65–5.0 MB** on Windows (`.exe`), **25.1 MB** on macOS (Universal `.dmg` + signed `.app.tar.gz` zip), and **86.3 MB** on Linux (`.AppImage` + `.deb` zip).
+> **Blood Edition Requirement:** The Blood desktop app runs the React 19 studio inside a dedicated **Microsoft Edge** `--app` window backed by a local loopback HTTP/SSE server (`remix-soup-blood.exe`). Legacy Rust/Tauri source remains in `src-tauri/` for reference and local builds (`npm run tauri:build`).
 
 ---
 
 ## Signed Auto-Updates
 
-One minisign keypair signs Windows, macOS, and Linux updater artifacts. The public key is already configured in [`src-tauri/tauri.conf.json`](src-tauri/tauri.conf.json) (`plugins.updater.pubkey`).
+One minisign keypair signs legacy Tauri updater artifacts (`src-tauri/tauri.conf.json`, `plugins.updater.pubkey`). Blood Edition releases currently use manual updates from GitHub Releases.
 
-- **In-app updates (private repo):** Open **Updates** in the top header bar (or **Check for Updates…** in the system tray menu) and paste a fine-grained GitHub PAT with **Contents: Read-only** access to check and install signed releases from `djsoup/remix-soup`.
 - **Rotating or regenerating keys** (`signing/` is gitignored):
   ```bash
   npx @tauri-apps/cli signer generate -w signing/tauri-updater.key
@@ -196,17 +193,17 @@ npm run typecheck                                 # TypeScript check
 npm test                                          # Vitest unit tests
 npm run build                                     # Production Vite renderer build
 npm run dev                                       # Launch Tauri v2 desktop app in dev mode
-npm run tauri:build                               # Build native installer(s) for current OS
+npm run tauri:build                               # Build legacy Tauri installer(s) for current OS
 cargo test --manifest-path src-tauri/Cargo.toml   # Rust backend unit tests
 ```
 
 ---
 
-## Blood Edition (Side-by-Side Backend)
+## Blood Edition (Default Release Backend)
 
-Remix Soup also includes a full-parity **Blood v0.0.24** backend (`blood/core/` + `blood/server/`) that sits side-by-side with the Rust + Tauri v2 backend and serves the same React 19 NLE UI over loopback HTTP + SSE (`src/renderer/bloodBridge.ts`).
+Remix Soup ships with a full-parity **Blood v0.0.24** backend (`blood/core/` + `blood/server/`) serving the React 19 NLE UI over loopback HTTP + SSE (`src/renderer/bloodBridge.ts`).
 
-Requirements: **Blood v0.0.24** (`%LOCALAPPDATA%\Programs\Blood\bin`) and **LLVM/Clang** (`C:\Program Files\LLVM\bin`) on `PATH`, plus **Node.js 22+**.
+Requirements: **Blood v0.0.24** (`%LOCALAPPDATA%\Programs\Blood\bin`), **LLVM/Clang** (`C:\Program Files\LLVM\bin`), **NSIS 3.x** (for installer builds), and **Node.js 22+**.
 
 ```powershell
 # Build frontend dist/ + compile and launch remix-soup-blood.exe
@@ -215,6 +212,9 @@ Requirements: **Blood v0.0.24** (`%LOCALAPPDATA%\Programs\Blood\bin`) and **LLVM
 # Force full rebuild of dist/ and remix-soup-blood.exe, or run headless
 .\scripts\launch-blood.ps1 -Rebuild
 .\scripts\launch-blood.ps1 -NoLaunch -Port 0
+
+# Build both the Windows NSIS Installer (.exe) and Portable (.zip) into release-dist\
+.\scripts\build-blood-release.ps1 -Version 1.0.14 -SkipStamp
 
 # Direct Blood toolchain checks, lint, tests, and build
 blood check --all-errors
@@ -229,7 +229,7 @@ blood build remix_server.main -o remix-soup-blood.exe
 
 Remix Soup preserves the `vdj-video-nle` data directory so existing caches, library indexes, lyric drafts, and safety backups stay intact across upgrades:
 
-- **Windows:** `%APPDATA%\vdj-video-nle\`
+- **Windows:** `%APPDATA%\vdj-video-nle\` (Blood Edge profile &amp; runtime state in `%APPDATA%\Remix Soup Blood\`)
 - **macOS:** `~/Library/Application Support/vdj-video-nle/`
 - **Linux:** `$XDG_CONFIG_HOME/vdj-video-nle/` (or `~/.config/vdj-video-nle/`)
 
@@ -239,11 +239,11 @@ Remix Soup preserves the `vdj-video-nle` data directory so existing caches, libr
 
 | Path | Description |
 | :--- | :--- |
-| [`src/renderer/`](src/renderer/) | React 19 UI (`App.tsx`, `styles.css`, `tauriBridge.ts`, hooks, and studio components) |
+| [`src/renderer/`](src/renderer/) | React 19 UI (`App.tsx`, `styles.css`, `bloodBridge.ts`, `tauriBridge.ts`, hooks, and studio components) |
 | [`src/renderer/components/`](src/renderer/components/) | `HeaderBar`, `MediaBin`, `ProgramMonitor`, `Timeline`, `InspectorPanel`, `CacheModal`, `ExitConfirmModal`, `LyricsAcquireModal`, `ManualModal`, `UpdatesModal`, `XmlModal`, `ProjectLoadingBar` |
-| [`src/shared/`](src/shared/) | Pure TS domain modules &amp; Vitest specs (`vdjedit.ts`, `timelineMath.ts`, `automix.ts`, `songPhases.ts`, `videoFx.ts`, `lyrics.ts`, `types.ts`) |
-| [`src-tauri/src/`](src-tauri/src/) | Rust Tauri v2 backend (`lib.rs`, `media_server.rs`, `paths.rs`, `ai_lyrics.rs`, `lyrics_online.rs`, `vdj_database.rs`, `vdj_lyrics.rs`, `vdj_stems.rs`, `vdj_video_fx.rs`, `video_cache.rs`) |
-| [`blood/`](blood/) &amp; [`scripts/launch-blood.ps1`](scripts/launch-blood.ps1) | Side-by-side Blood v0.0.24 backend (`blood/core/`, `blood/server/`) and Windows build/launch script |
+| [`src/shared/`](src/shared/) | Pure TS domain modules &amp; Vitest specs (`vdjedit.ts`, `timelineMath.ts`, `automix.ts`, `songPhases.ts`, `videoFx.ts`, `lyrics.ts`, `history.ts`, `types.ts`) |
+| [`src-tauri/src/`](src-tauri/src/) | Legacy Rust Tauri v2 backend (`lib.rs`, `media_server.rs`, `paths.rs`, `ai_lyrics.rs`, `lyrics_online.rs`, `vdj_database.rs`, `vdj_lyrics.rs`, `vdj_stems.rs`, `vdj_video_fx.rs`, `video_cache.rs`) |
+| [`blood/`](blood/), [`installer/remix-soup-blood.nsi`](installer/remix-soup-blood.nsi), [`scripts/`](scripts/) | Blood v0.0.24 backend (`blood/core/`, `blood/server/`), NSIS installer script, `launch-blood.ps1`, and `build-blood-release.ps1` |
 | [`public/`](public/) | Studio icons, splash screen HTML, and splash background artwork |
-| [`.github/workflows/release.yml`](.github/workflows/release.yml) &amp; [`.github/scripts/`](.github/scripts/) | Self-hosted Windows CI, opt-in macOS/Linux builds, signing, and incremental GitHub Releases scripts |
+| [`.github/workflows/release.yml`](.github/workflows/release.yml) &amp; [`.github/scripts/`](.github/scripts/) | Self-hosted Windows CI and incremental Blood Edition GitHub Releases workflow |
 | [`USER_MANUAL.md`](USER_MANUAL.md) | Complete end-to-end user manual (mirrored inside the in-app **Manual** modal) |

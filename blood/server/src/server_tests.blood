@@ -57,7 +57,7 @@ test "server: RPC commands with MemFs validate .vdjedit read/write/stat/rename a
         // 1. get_app_version
         let (st_ver, body_ver) = handle_rpc("get_app_version", "", state)
         assert st_ver == 200u16
-        assert body_ver == "\"1.0.0-blood\""
+        assert body_ver == "\"${remix_core.version()}\""
 
         // 2. write_text_file (.vdjedit validated)
         let sample_xml: str = "<?xml version=\"1.0\"?>\n<edit source=\"D:\\a.mp3\" sourcesize=\"100\"><dbi FilePath=\"/edits/mix.vdjedit\" FileSize=\"100\"></dbi></edit>"
@@ -220,7 +220,7 @@ test "server: live loopback HTTP 200/206/401/403 end-to-end" {
             // 3. Authorized RPC -> 200 "1.0.0-blood"
             let r_ver: str = send_raw_http(port, "POST /api/get_app_version HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Remix-Token: testtok1234567890\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")?
             assert r_ver.starts_with("HTTP/1.1 200 OK")
-            assert r_ver.ends_with("\"1.0.0-blood\"")
+            assert r_ver.ends_with("\"${remix_core.version()}\"")
 
             // 4. Media Range 206 Partial Content
             let enc_mp3: str = ""
