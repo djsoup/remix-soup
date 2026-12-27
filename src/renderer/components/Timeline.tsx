@@ -703,7 +703,7 @@ export const Timeline: React.FC<TimelineProps> = ({
         if (entry?.status === 'ready') {
           ctx.fillStyle = '#10b981'; // Emerald = Fast-Seek Proxy Cached!
         } else if (entry?.status === 'caching' || entry?.status === 'queued') {
-          ctx.fillStyle = '#38bdf8'; // Cyan = Caching in background
+          ctx.fillStyle = getCssToken('--brass', '#d4a373'); // Brass = Caching in background
         } else {
           ctx.fillStyle = 'rgba(245, 158, 11, 0.55)'; // Amber = Raw uncached
         }
