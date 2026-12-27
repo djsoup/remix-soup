@@ -1,3 +1,5 @@
+export type AppTheme = 'marrow' | 'club' | 'bone';
+
 export type AudioEditKind = 'cut' | 'mutevocal' | 'reverse' | 'loop';
 
 export interface AudioEditClip {

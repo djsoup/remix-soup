@@ -1,12 +1,13 @@
-# Remix Soup — Complete User Manual
+# Blood Soup — Complete User Manual
 
-**Remix Soup** is a non-linear desktop video and audio edit studio built specifically for creating and editing **VirtualDJ (`.vdjedit`)** files—combining multi-layer remix video editing, Ripple editing, timeline right-click context menus & clipboard shortcuts, dual-waveform audio alignment, per-track VirtualDJ `.vdjstems` playback, beat-synced timestretching, Algoriddim-style **Song Phases** (`Type="remix"` POIs), **Automix POIs** (`AM` lane), interactive **VirtualDJ Synced Lyrics** editing with safe `extra.db` sync & 1-click vocal censoring, multi-slider **Video FX Action POIs** with automatic custom plugin discovery, full **VDJ POI** inspection & type filtering, fast-seek proxy caching, and **Track Cleaner** edits in one studio interface.
+**Blood Soup** is a non-linear desktop video and audio edit studio built specifically for creating and editing **VirtualDJ (`.vdjedit`)** files—combining multi-layer remix video editing, Ripple editing, timeline right-click context menus & clipboard shortcuts, dual-waveform audio alignment, per-track VirtualDJ `.vdjstems` playback, beat-synced timestretching, Algoriddim-style **Song Phases** (`Type="remix"` POIs), **Automix POIs** (`AM` lane), interactive **VirtualDJ Synced Lyrics** editing with safe `extra.db` sync & 1-click vocal censoring, multi-slider **Video FX Action POIs** with automatic custom plugin discovery, full **VDJ POI** inspection & type filtering, fast-seek proxy caching, and **Track Cleaner** edits in one studio interface.
 
 ---
 
 ## 1. Quick Start, Theme & Resizable Workspace
 
-- **Launch (Tauri v2 Desktop App):** Launch **Remix Soup** from your installed application (Windows NSIS `.exe`, macOS Universal `.dmg`, or Linux `.AppImage` / `.deb`).
+- **Launch (Blood Soup Desktop App):** Launch **Blood Soup** from your installed application (Windows NSIS installer `Blood-Soup-Setup-v1.0.<N>.exe` or portable `blood-soup.exe`).
+- **Color Templates:** Switch between **Obsidian Marrow**, **Velvet Club**, and **Bleached Bone** from the palette dropdown in the studio masthead.
 - **Desktop Updates:** Click **Updates** in the top-right header bar (or **Check for Updates…** in the system tray menu) to check and install signed releases from GitHub Releases (private repos use a read-only GitHub PAT stored locally).
 - **Startup Splash Screen & Borderless Fullscreen:** A pinned studio splash screen displays live startup progress while the local media streaming server, FFmpeg proxy & stems engines, and VirtualDJ library cache warm up in the background, then launches into borderless fullscreen. Press **`F11`** (or click the fullscreen button in the top-right header bar) anytime to toggle Borderless Fullscreen.
 - **Light & Dark Mode:** Click the **Sun / Moon** icon in the top-right header bar to switch between Dark and Light studio themes (saved automatically).
@@ -16,7 +17,7 @@
   - Click the **Pencil icon** on any row to rename a `.vdjedit` file inline (`Enter` to save, `Esc` to cancel)—automatically syncing its embedded `<dbi FilePath>` and `FileSize`.
   - Click the **Trash icon** on any row for a 2-step inline confirmation to move the `.vdjedit` safely to the **Windows Recycle Bin** (never touches `.mp3`/`.mp4` source files or VirtualDJ's `database.xml`).
   - Switch to the **Songs** tab inside **VDJ Library** to browse **all songs** indexed in VirtualDJ's database, filter for songs missing lyrics, and step straight through your queue with **Prev** and **Save Lyrics & Next**.
-- **Unsaved-Changes Protection:** Remix Soup prompts to **Save**, **Discard**, or **Cancel** whenever you exit, create a **New** project, **Open** another `.vdjedit`, or switch songs with unsaved edits or lyric changes.
+- **Unsaved-Changes Protection:** Blood Soup prompts to **Save**, **Discard**, or **Cancel** whenever you exit, create a **New** project, **Open** another `.vdjedit`, or switch songs with unsaved edits or lyric changes.
 - **Built-in Help:** Press **`F1`** or click **Manual** in the top-right bar anytime to view this guide inside the app.
 
 ---
@@ -55,7 +56,7 @@
 
 ### Step 1 — Load Your Base Remix Track (`A1`)
 1. Under **BASE TRACK** in the Media Pool, click **Browse** (or **Relink**) and select your remix `.mp3`, `.wav`, `.flac`, or `.mp4`.
-2. Remix Soup automatically pulls your track's **BPM**, **beatgrid phase**, **tags**, **all VirtualDJ POIs** (Hot Cues, Remix Points, Automix, Loops, Action POIs, etc.), **VirtualDJ `extra.db` lyrics**, and any companion **`.vdjstems`** file, and decodes a 100 Hz (10 ms) cyan waveform onto **A1**.
+2. Blood Soup automatically pulls your track's **BPM**, **beatgrid phase**, **tags**, **all VirtualDJ POIs** (Hot Cues, Remix Points, Automix, Loops, Action POIs, etc.), **VirtualDJ `extra.db` lyrics**, and any companion **`.vdjstems`** file, and decodes a 100 Hz (10 ms) cyan waveform onto **A1**.
 
 ### Step 2 — Import the Original Music Video
 1. Click **Add Video** in the Media Pool to import `.mp4`, `.mov`, `.webm`, or `.mkv` clips.
@@ -115,7 +116,7 @@ Edit all 8 canonical VirtualDJ **`Type="automix"`** mix-in and mix-out points vi
 
 ## 7. VirtualDJ Synced Lyrics (`LY` Lane, Inspector & Safe `extra.db` Sync)
 
-Remix Soup loads your **existing VirtualDJ word-by-word synced lyrics** from VirtualDJ's local `extra.db` databases (matched via `<Scan AudioSig="..." />`, with `.lrc` sidecar fallback), lets you edit both lines and individual karaoke words interactively, and safely syncs edits back to VirtualDJ:
+Blood Soup loads your **existing VirtualDJ word-by-word synced lyrics** from VirtualDJ's local `extra.db` databases (matched via `<Scan AudioSig="..." />`, with `.lrc` sidecar fallback), lets you edit both lines and individual karaoke words interactively, and safely syncs edits back to VirtualDJ:
 
 - **Live Karaoke Overlay:** On **Program Output**, toggle **`Lyrics ON`** in the monitor header to see live word-by-word karaoke highlighting over your video preview (words covered by `<mutevocal>` edits automatically appear struck through in Edited preview).
 - **Searchable `Lyrics` Tab:** Open the **Lyrics** tab next to Program Output & Source Trimmer to search lyrics, follow playback with smooth auto-scroll, and **click any word** to jump the playhead straight to that millisecond.
@@ -128,9 +129,9 @@ Remix Soup loads your **existing VirtualDJ word-by-word synced lyrics** from Vir
 - **Inspector Lyric & Word-by-Word Editor:** Edit **Lyric Text** (`Enter` or blur), exact **Start (s)** / **End (s)**, **Move to Playhead**, **End at Playhead**, **Nudge This Line** (`-0.5s`, `-0.1s`, `+0.1s`, `+0.5s`), **Word-by-Word Karaoke Timing** (per-word text, start, and end), **Shift ALL Lyrics (Global Remix Sync)** (`-0.5s`, `-0.1s`, `+0.1s`, `+0.5s`, plus `-0.25s`/`+0.25s` in the `LY` lane context menu), **Jump to Line**, **Duplicate**, **Mute Vocal**, **Sync to VDJ**, **Export `.lrc`**, and **Delete**.
 - **Safe `extra.db` Sync & Anti-Karaoke Protection:**
   - Clicking **Sync to VDJ** (or saving a `.vdjedit` after editing lyrics) writes `#CUSTOM` word-by-word lyrics (`[start-end] word`) directly into VirtualDJ's SQLite `extra.db` (`lyrics` table, keyed by the track's 18-byte decoded `AudioSig`).
-  - Before writing, Remix Soup verifies VirtualDJ is **not running** (`tasklist` check + no active `-wal`/`-journal` file), creates a timestamped safety backup in `%APPDATA%\vdj-video-nle\extra-db-backups\` (keeping the 10 most recent per drive), and commits inside a single atomic transaction.
-  - **If VirtualDJ is open:** Remix Soup saves your unsynced edits privately in `%APPDATA%\vdj-video-nle\lyric-drafts\`—it **never** drops an automatic sidecar `.lrc` file in your media folder, preventing VirtualDJ from reclassifying `.vdjedit` video files as Karaoke (`0x20`) instead of Video (`0x40`).
-  - **Automatic Cleanup on Sync:** When `extra.db` sync succeeds with VirtualDJ closed, Remix Soup removes any stale `[by:Remix Soup]` sidecar `.lrc` files and clears any stale Karaoke flag (`0x20`) in VirtualDJ's `database.xml` (atomic write with backup in `%APPDATA%\vdj-video-nle\database-xml-backups\`). Manual `.lrc` export remains available anytime via **Export `.lrc`**.
+  - Before writing, Blood Soup verifies VirtualDJ is **not running** (`tasklist` check + no active `-wal`/`-journal` file), creates a timestamped safety backup in `%APPDATA%\vdj-video-nle\extra-db-backups\` (keeping the 10 most recent per drive), and commits inside a single atomic transaction.
+  - **If VirtualDJ is open:** Blood Soup saves your unsynced edits privately in `%APPDATA%\vdj-video-nle\lyric-drafts\`—it **never** drops an automatic sidecar `.lrc` file in your media folder, preventing VirtualDJ from reclassifying `.vdjedit` video files as Karaoke (`0x20`) instead of Video (`0x40`).
+  - **Automatic Cleanup on Sync:** When `extra.db` sync succeeds with VirtualDJ closed, Blood Soup removes any stale `[by:Blood Soup]` (and legacy `[by:Remix Soup]`) sidecar `.lrc` files and clears any stale Karaoke flag (`0x20`) in VirtualDJ's `database.xml` (atomic write with backup in `%APPDATA%\vdj-video-nle\database-xml-backups\`). Manual `.lrc` export remains available anytime via **Export `.lrc`**.
 - **Online Fetch, Vocal-Stem AI & Batch Mode:**
   - **Fetch Online (LRCLIB):** Pull synced or plain lyrics matching the track's artist, title, and duration directly from LRCLIB.
   - **Vocal-Stem AI Transcription (Whisper):** Run local **Whisper** (with **NVIDIA CUDA** GPU or CPU engine downloads) or an OpenAI-compatible **Cloud Whisper** endpoint against the track's separated `.vdjstems` vocal stem (falling back to full audio) to generate word-timed lyrics.
@@ -140,7 +141,7 @@ Remix Soup loads your **existing VirtualDJ word-by-word synced lyrics** from Vir
 
 ## 8. Per-Track VirtualDJ Stems (`.vdjstems` — Full / Acapella / Instrumental)
 
-Remix Soup integrates read-only with your **existing VirtualDJ `.vdjstems` files** (never generates new stems or alters originals):
+Blood Soup integrates read-only with your **existing VirtualDJ `.vdjstems` files** (never generates new stems or alters originals):
 
 - **Auto-Detection:** Automatically locates `<filename>.mp3.vdjstems` / `<filename>.mp4.vdjstems` next to both your Base Track and every video clip, demuxing VirtualDJ's 5-track layout (`vocal`, `hihat`, `bass`, `instruments`, `kick`) into fast local **Acapella** + **Instrumental** playback tracks.
 - **Manual Link:** Click **Link Stems** (Monitor header for `A1`) or **Link `.vdjstems`** (Inspector for a video clip) if a `.vdjstems` file lives in another folder.
@@ -165,7 +166,7 @@ All stretched clips export using VirtualDJ's native `sourcelen="..." mode="stret
 Automate VirtualDJ Video Effects directly on the timeline as paired **ON → OFF Action POIs**:
 
 - **Custom DirectX 11 Plugin Presets:** Includes built-in multi-slider presets and live Program Output preview approximations for **Boombastic**, **Chromatic**, **ColorPop**, **Frostbite**, **HeatWave**, **Pixelize**, **RetroVision**, and **Soup**.
-- **Automatic `Plugins64\VideoEffect` Discovery:** On startup, Remix Soup scans VirtualDJ's `Plugins64\VideoEffect` (and `Plugins\VideoEffect`) folders read-only to discover installed `.dll` Video FX plugins and parse companion `.ini` `[autoparams]` slider definitions (`0..4095` → `0..100%`). Click the **`↻` Refresh** button next to `+ Add Video FX…` (or right-click the `VFX` lane → **Rescan VirtualDJ VFX Plugins**) anytime to reload newly installed plugins.
+- **Automatic `Plugins64\VideoEffect` Discovery:** On startup, Blood Soup scans VirtualDJ's `Plugins64\VideoEffect` (and `Plugins\VideoEffect`) folders read-only to discover installed `.dll` Video FX plugins and parse companion `.ini` `[autoparams]` slider definitions (`0..4095` → `0..100%`). Click the **`↻` Refresh** button next to `+ Add Video FX…` (or right-click the `VFX` lane → **Rescan VirtualDJ VFX Plugins**) anytime to reload newly installed plugins.
 - **Grouped VFX Dropdowns:** Both the timeline **`+ Add Video FX…`** dropdown and the Inspector **Effect Preset** selector list **`Custom / Installed VDJ Plugins`** above **`Built-In VirtualDJ FX`** (**Colorize**, **Negative**, **Strobe**, **Blur**, **Boom Auto**, **Shake**, **Blur Black Bars**, **Video Rotation**, **Sepia**, **Solarize**, **Mirror**, or **Custom FX**). The toolbar dropdown resets after each pick so you can add the same effect back-to-back.
 - **Full Multi-Slider Support:** Adjust VirtualDJ's exact per-effect sliders in the Inspector—including all discovered custom plugin sliders, **Colorize** (`Color 0°–360°`, `Strength`, `Saturation`, `Speed OFF–100%`, `Brightness -100%..+100%`), **Strobe** (`Length`, `Blackout`), **Boom Auto**, **Shake**, **Video Rotation**, and **`+ Slider`** for additional parameters.
 - **Live Program Preview:** Active FX blocks render real-time visual previews on Program Output when **Edited** preview is enabled.
@@ -269,7 +270,7 @@ Automate VirtualDJ Video Effects directly on the timeline as paired **ON → OFF
 
 - **Not hearing video clip audio while syncing:** Make sure the layer's **Speaker icon** is pink (unmuted) AND the **`A1 ↔ VID`** mix slider is moved right of `0`. Mute the video layer or slide `A1 ↔ VID` back left when done syncing.
 - **Song Phases, Automix POIs, or Action POIs not refreshing in VirtualDJ on an already-scanned file:** VirtualDJ caches `.vdjedit` metadata in memory once scanned. Use **`Save v2`** (`Ctrl+Alt+S`) for a fresh filename—or close VirtualDJ before saving and reopen it so VirtualDJ ingests the updated `<dbi>` block cleanly on startup.
-- **Edited lyrics saved as a draft while VirtualDJ is running:** Remix Soup never drops an auto-sidecar `.lrc` file beside your `.vdjedit` (which would flag video edits as Karaoke instead of Video). When VirtualDJ is open, edits stay safely in `%APPDATA%\vdj-video-nle\lyric-drafts\`. Close VirtualDJ and click **Sync to VDJ** (in the `LY` header or Inspector) to write them straight into `extra.db` with an automatic backup.
+- **Edited lyrics saved as a draft while VirtualDJ is running:** Blood Soup never drops an auto-sidecar `.lrc` file beside your `.vdjedit` (which would flag video edits as Karaoke instead of Video). When VirtualDJ is open, edits stay safely in `%APPDATA%\vdj-video-nle\lyric-drafts\`. Close VirtualDJ and click **Sync to VDJ** (in the `LY` header or Inspector) to write them straight into `extra.db` with an automatic backup.
 - **No lyrics appearing for a track:** Analyze the track's lyrics once inside VirtualDJ (to populate `extra.db`), or double-click the **`LY`** lane to start authoring synced lines from scratch.
 - **Newly installed custom VFX plugin not showing in the dropdown:** Click the **`↻` Refresh** button right beside **`+ Add Video FX…`** (or right-click the **`VFX`** lane → **Rescan VirtualDJ VFX Plugins**) to re-read `Plugins64\VideoEffect\*.dll` and companion `.ini` sliders.
 - **`.vdjcache` base source files:** VirtualDJ cache files cannot be decoded directly for waveform preview. Click **Relink** on `BASE TRACK` to point to the original `.mp3`/`.mp4`.

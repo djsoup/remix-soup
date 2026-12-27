@@ -36,6 +36,7 @@ import {
 } from 'lucide-react';
 import type {
   AudioEditClip,
+  AppTheme,
   AudioEditKind,
   AutomixPoiMarker,
   AutomixPointKind,
@@ -78,6 +79,12 @@ import {
   snapTime,
 } from '../../shared/timelineMath';
 
+function getCssToken(name: string, fallback: string): string {
+  if (typeof window === 'undefined') return fallback;
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return v || fallback;
+}
+
 interface ClipWaveformProps {
   clip: VideoEditClip;
   entry?: WaveformEntry;
@@ -86,10 +93,11 @@ interface ClipWaveformProps {
   heightPx: number;
   viewStartX: number;
   viewEndX: number;
+  theme?: AppTheme;
 }
 
 const ClipWaveformCanvas: React.FC<ClipWaveformProps> = React.memo(
-  ({ clip, entry, clipLeftPx, widthPx, heightPx, viewStartX, viewEndX }) => {
+  ({ clip, entry, clipLeftPx, widthPx, heightPx, viewStartX, viewEndX, theme }) => {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
     useEffect(() => {
@@ -129,7 +137,7 @@ const ClipWaveformCanvas: React.FC<ClipWaveformProps> = React.memo(
       const midY = h * 0.56;
       const maxH = h * 0.72;
 
-      ctx.fillStyle = 'rgba(244, 114, 182, 0.52)';
+      ctx.fillStyle = getCssToken('--clip-wave', 'rgba(244, 63, 94, 0.56)');
       const step = visW > 1800 ? 2 : 1;
       for (let x = 0; x < visW; x += step) {
         const tOffset = ((offsetInClip + x) / Math.max(1, widthPx)) * clip.length;
@@ -151,6 +159,7 @@ const ClipWaveformCanvas: React.FC<ClipWaveformProps> = React.memo(
       heightPx,
       viewStartX,
       viewEndX,
+      theme,
     ]);
 
     return <canvas ref={canvasRef} className="clip-wave-canvas" />;
@@ -158,7 +167,7 @@ const ClipWaveformCanvas: React.FC<ClipWaveformProps> = React.memo(
 );
 
 interface TimelineProps {
-  theme?: 'dark' | 'light';
+  theme?: AppTheme;
   duration: number;
   currentTime: number;
   beatDuration: number;
@@ -347,7 +356,7 @@ type DragOp =
 const VIDEO_LANE_HEIGHT = 64;
 
 export const Timeline: React.FC<TimelineProps> = ({
-  theme = 'dark',
+  theme = 'marrow',
   duration,
   currentTime,
   beatDuration,
@@ -616,8 +625,12 @@ export const Timeline: React.FC<TimelineProps> = ({
     ctx.setTransform(dpr, 0, 0, dpr, -viewStartX * dpr, 0);
     ctx.clearRect(viewStartX, 0, sliceW, height);
 
-    const isLight = theme === 'light';
-    ctx.fillStyle = isLight ? '#e8eef7' : '#111520';
+    const rulerBg = getCssToken('--ruler-bg', '#120e10');
+    const gridBar = getCssToken('--grid-bar', 'rgba(212, 163, 115, 0.28)');
+    const gridBeat = getCssToken('--grid-beat', 'rgba(184, 173, 160, 0.11)');
+    const rulerText = getCssToken('--ruler-text', '#b8ada0');
+    const rulerTick = getCssToken('--ruler-tick', 'rgba(184, 173, 160, 0.35)');
+    ctx.fillStyle = rulerBg;
     ctx.fillRect(viewStartX, 0, sliceW, height);
 
     const viewStartTime = Math.max(0, viewStartX / pxPerSec);
@@ -631,13 +644,7 @@ export const Timeline: React.FC<TimelineProps> = ({
         if (t < viewStartTime || t > viewEndTime) continue;
         const x = t * pxPerSec;
         const isBar = ((b % 4) + 4) % 4 === 0;
-        ctx.strokeStyle = isLight
-          ? isBar
-            ? 'rgba(2, 132, 199, 0.42)'
-            : 'rgba(100, 116, 139, 0.24)'
-          : isBar
-            ? 'rgba(56, 189, 248, 0.35)'
-            : 'rgba(148, 163, 184, 0.14)';
+        ctx.strokeStyle = isBar ? gridBar : gridBeat;
         ctx.beginPath();
         ctx.moveTo(x, isBar ? 13 : 20);
         ctx.lineTo(x, height);
@@ -651,8 +658,8 @@ export const Timeline: React.FC<TimelineProps> = ({
     const step = niceSteps.find((s) => s >= rawStep) ?? 60;
 
     ctx.font = '10px "Cascadia Mono", Consolas, monospace';
-    ctx.fillStyle = isLight ? '#334155' : '#94a3b8';
-    ctx.strokeStyle = isLight ? 'rgba(71, 85, 105, 0.4)' : 'rgba(148, 163, 184, 0.35)';
+    ctx.fillStyle = rulerText;
+    ctx.strokeStyle = rulerTick;
     const firstTick = Math.max(0, Math.floor(viewStartTime / step) * step);
     for (let t = firstTick; t <= viewEndTime + step; t += step) {
       if (t > safeDuration) break;
@@ -737,8 +744,16 @@ export const Timeline: React.FC<TimelineProps> = ({
     ctx.setTransform(dpr, 0, 0, dpr, -viewStartX * dpr, 0);
     ctx.clearRect(viewStartX, 0, sliceW, height);
 
-    const isLight = theme === 'light';
-    ctx.fillStyle = isLight ? '#f1f5fb' : '#0d121c';
+    const waveBg = getCssToken('--wave-bg', '#0c090a');
+    const gridBar = getCssToken('--grid-bar', 'rgba(212, 163, 115, 0.28)');
+    const gridBeat = getCssToken('--grid-beat', 'rgba(184, 173, 160, 0.11)');
+    const centerline = getCssToken('--centerline', 'rgba(212, 163, 115, 0.24)');
+    const waveBase = getCssToken('--wave-base', '#e5dccb');
+    const waveBaseDim = getCssToken('--wave-base-dim', 'rgba(229, 220, 203, 0.68)');
+    const waveOverlay = getCssToken('--wave-overlay', 'rgba(244, 63, 94, 0.82)');
+    const waveOverlayBand = getCssToken('--wave-overlay-band', 'rgba(225, 29, 72, 0.11)');
+    const waveOverlayStroke = getCssToken('--wave-overlay-stroke', 'rgba(244, 63, 94, 0.85)');
+    ctx.fillStyle = waveBg;
     ctx.fillRect(viewStartX, 0, sliceW, height);
 
     const viewStartTime = Math.max(0, viewStartX / pxPerSec);
@@ -753,13 +768,7 @@ export const Timeline: React.FC<TimelineProps> = ({
         if (t < viewStartTime || t > viewEndTime) continue;
         const x = t * pxPerSec;
         const isBar = ((b % 4) + 4) % 4 === 0;
-        ctx.strokeStyle = isLight
-          ? isBar
-            ? 'rgba(2, 132, 199, 0.22)'
-            : 'rgba(100, 116, 139, 0.12)'
-          : isBar
-            ? 'rgba(56, 189, 248, 0.17)'
-            : 'rgba(148, 163, 184, 0.06)';
+        ctx.strokeStyle = isBar ? gridBar : gridBeat;
         ctx.beginPath();
         ctx.moveTo(x, 0);
         ctx.lineTo(x, height);
@@ -768,7 +777,7 @@ export const Timeline: React.FC<TimelineProps> = ({
     }
 
     const midY = height / 2;
-    ctx.strokeStyle = isLight ? 'rgba(2, 132, 199, 0.28)' : 'rgba(56, 189, 248, 0.2)';
+    ctx.strokeStyle = centerline;
     ctx.beginPath();
     ctx.moveTo(viewStartX, midY);
     ctx.lineTo(sliceEndX, midY);
@@ -780,13 +789,8 @@ export const Timeline: React.FC<TimelineProps> = ({
       const pps = baseWaveform.peaksPerSec;
       const maxX = Math.min(sliceEndX, Math.ceil((peaks.length / pps) * pxPerSec));
 
-      ctx.fillStyle = isLight
-        ? showWaveformOverlay && selectedVideoClip
-          ? 'rgba(2, 132, 199, 0.65)'
-          : '#0284c7'
-        : showWaveformOverlay && selectedVideoClip
-          ? 'rgba(56, 189, 248, 0.68)'
-          : '#38bdf8';
+      ctx.fillStyle =
+        showWaveformOverlay && selectedVideoClip ? waveBaseDim : waveBase;
 
       for (let x = viewStartX; x < maxX; x++) {
         const t = x / pxPerSec;
@@ -817,10 +821,10 @@ export const Timeline: React.FC<TimelineProps> = ({
           const pps = clipWave.peaksPerSec;
 
           // Subtle highlight band showing comparison range
-          ctx.fillStyle = isLight ? 'rgba(249, 115, 22, 0.12)' : 'rgba(244, 114, 182, 0.08)';
+          ctx.fillStyle = waveOverlayBand;
           ctx.fillRect(startX, 0, Math.max(1, endX - startX), height);
 
-          ctx.fillStyle = isLight ? 'rgba(234, 88, 12, 0.82)' : 'rgba(244, 114, 182, 0.78)';
+          ctx.fillStyle = waveOverlay;
           for (let x = startX; x < endX; x++) {
             const t = x / pxPerSec;
             const srcT = selectedVideoClip.sourcepos + (t - selectedVideoClip.pos) * rate;
@@ -833,7 +837,7 @@ export const Timeline: React.FC<TimelineProps> = ({
           }
 
           // Border markers for selected clip span
-          ctx.strokeStyle = 'rgba(244, 114, 182, 0.8)';
+          ctx.strokeStyle = waveOverlayStroke;
           ctx.beginPath();
           if (clipStartX >= viewStartX && clipStartX <= sliceEndX) {
             ctx.moveTo(clipStartX + 0.5, 0);
@@ -2215,6 +2219,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                           heightPx={VIDEO_LANE_HEIGHT - 12}
                           viewStartX={viewStartX}
                           viewEndX={viewEndX}
+                          theme={theme}
                         />
 
                         <div

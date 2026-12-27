@@ -457,7 +457,7 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
             {(songData?.pendingDraftCount ?? 0) > 0 && (
               <div className="song-draft-banner">
                 <span>
-                  <strong>{songData!.pendingDraftCount}</strong> pending lyric draft(s) saved safely in Remix Soup.
+                  <strong>{songData!.pendingDraftCount}</strong> pending lyric draft(s) saved safely in Blood Soup.
                   {songData!.vdjRunning ? ' Close VirtualDJ first to flush into extra.db.' : ''}
                 </span>
                 <button
@@ -765,7 +765,7 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
                                   title={
                                     item.exists
                                       ? 'Move this .vdjedit file to the Recycle Bin'
-                                      : 'Remove missing entry from Remix Soup cache'
+                                      : 'Remove missing entry from Blood Soup cache'
                                   }
                                 >
                                   <Trash2 size={13} />

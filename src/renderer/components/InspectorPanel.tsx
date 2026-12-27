@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronRight,
   Copy,
   Database,
   Film,
@@ -236,6 +238,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     setLyricTextDraft(selectedLyric?.text ?? '');
   }, [selectedLyric?.id, selectedLyric?.text]);
 
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const toggleSection = (key: string) =>
+    setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
+
   const [poiFilter, setPoiFilter] = useState<string>('all');
   useEffect(() => {
     setPoiFilter('all');
@@ -321,13 +327,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       <div className="inspector-body">
         {selectedVideo && (
           <div className="insp-section">
-            <div className="insp-heading">
+            <button type="button" className="insp-heading insp-heading-btn" onClick={() => toggleSection('video')}>
+              {collapsed['video'] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
               <Film size={14} className="text-purple" />
               <span>Video Clip (V{(selectedVideo.layer ?? 0) + 1})</span>
               <span className="badge-speed">
                 {getClipPlaybackRate(selectedVideo).toFixed(2)}×
               </span>
-            </div>
+            </button>
+            {!collapsed['video'] && (
+              <div className="insp-body">
 
             <div className="insp-file" title={selectedVideo.source}>
               {selectedVideo.source.split(/[\\/]/).pop()}
@@ -707,15 +716,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 <Trash2 size={12} /> Delete
               </button>
             </div>
+              </div>
+            )}
           </div>
         )}
 
         {selectedAudio && (
           <div className="insp-section">
-            <div className="insp-heading">
+            <button type="button" className="insp-heading insp-heading-btn" onClick={() => toggleSection('audio')}>
+              {collapsed['audio'] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
               <Scissors size={14} className="text-amber" />
               <span>Track Cleaner Edit</span>
-            </div>
+            </button>
+            {!collapsed['audio'] && (
+              <div className="insp-body">
 
             <div className="kind-grid">
               {AUDIO_KINDS.map((item) => (
@@ -804,6 +818,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 <Trash2 size={12} /> Delete Edit
               </button>
             </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -812,10 +828,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           const presetDef = getVideoFxPreset(selectedVfx.preset);
           return (
             <div className="insp-section">
-              <div className="insp-heading">
+              <button type="button" className="insp-heading insp-heading-btn" onClick={() => toggleSection('vfx')}>
+                {collapsed['vfx'] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
                 <Wand2 size={14} className="text-magenta" />
                 <span>Video FX Action POI</span>
-              </div>
+              </button>
+              {!collapsed['vfx'] && (
+                <div className="insp-body">
 
               <label className="insp-field">
                 <span>Effect Preset</span>
@@ -1142,16 +1161,21 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <Trash2 size={12} /> Delete
                 </button>
               </div>
+                </div>
+              )}
             </div>
           );
         })()}
 
         {selectedPhase && (
           <div className="insp-section">
-            <div className="insp-heading">
+            <button type="button" className="insp-heading insp-heading-btn" onClick={() => toggleSection('phase')}>
+              {collapsed['phase'] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
               <Flag size={14} style={{ color: selectedPhase.color }} />
               <span>Song Phase (VDJ Remix POI)</span>
-            </div>
+            </button>
+            {!collapsed['phase'] && (
+              <div className="insp-body">
 
             <label className="insp-field">
               <span>Phase Type</span>
@@ -1303,18 +1327,23 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 <Trash2 size={12} /> Delete Phase
               </button>
             </div>
+              </div>
+            )}
           </div>
         )}
 
         {selectedLyric && (
           <div className="insp-section">
-            <div className="insp-heading">
+            <button type="button" className="insp-heading insp-heading-btn" onClick={() => toggleSection('lyric')}>
+              {collapsed['lyric'] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
               <MessageSquareText size={14} className="text-cyan" />
               <span>Synced Lyric Line</span>
               {selectedLyric.hasExplicit && (
                 <span className="insp-explicit-pill">Explicit</span>
               )}
-            </div>
+            </button>
+            {!collapsed['lyric'] && (
+              <div className="insp-body">
 
             <label className="insp-field">
               <span>Lyric Text (Enter or blur to apply)</span>
@@ -1559,6 +1588,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 <Trash2 size={12} /> Delete
               </button>
             </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -1566,10 +1597,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           const def = getAutomixPointDef(selectedAutomix.point);
           return (
             <div className="insp-section">
-              <div className="insp-heading">
+              <button type="button" className="insp-heading insp-heading-btn" onClick={() => toggleSection('automix')}>
+                {collapsed['automix'] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
                 <Flag size={14} style={{ color: def.color }} />
                 <span>VirtualDJ Automix POI</span>
-              </div>
+              </button>
+              {!collapsed['automix'] && (
+                <div className="insp-body">
 
               <label className="insp-field">
                 <span>Automix Point Type</span>
@@ -1683,15 +1717,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <Trash2 size={12} /> Delete POI
                 </button>
               </div>
+                </div>
+              )}
             </div>
           );
         })()}
 
         {!selectedVideo && !selectedAudio && !selectedVfx && !selectedPhase && !selectedAutomix && !selectedLyric && (
           <div className="insp-section">
-            <div className="insp-heading">
+            <button type="button" className="insp-heading insp-heading-btn" onClick={() => toggleSection('beatgrid')}>
+              {collapsed['beatgrid'] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
               <span>Track Metadata &amp; Beatgrid</span>
-            </div>
+            </button>
+            {!collapsed['beatgrid'] && (
+              <div className="insp-body">
             {(meta.author || meta.title) && (
               <div className="meta-summary">
                 <div className="meta-title">{meta.title || 'Untitled Track'}</div>
@@ -1712,16 +1751,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <p className="insp-hint">
               Click any video clip to overlay its audio waveform onto A1, auto-align beats/vocals, or slip sync to the millisecond.
             </p>
+              </div>
+            )}
           </div>
         )}
 
         {allPois.length > 0 && (
           <div className="insp-section insp-cues">
             <div className="insp-heading insp-cues-header">
-              <div className="insp-cues-title">
+              <button type="button" className="insp-heading-btn" onClick={() => toggleSection('cues')}>
+                {collapsed['cues'] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
                 <Flag size={13} className="text-cyan" />
                 <span>VDJ POIs ({allPois.length})</span>
-              </div>
+              </button>
               {pureHotCueCount > 0 && (
                 <button
                   className="btn btn-xs btn-ghost cue-clear-all-btn"
@@ -1733,6 +1775,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 </button>
               )}
             </div>
+            {!collapsed['cues'] && (
+              <div className="insp-body">
 
             {availablePoiTypes.length > 1 && (
               <div className="poi-filter-bar" role="tablist" aria-label="Filter POIs by type">
@@ -1806,6 +1850,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 );
               })}
             </div>
+              </div>
+            )}
           </div>
         )}
       </div>

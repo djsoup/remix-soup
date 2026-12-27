@@ -1,6 +1,6 @@
 namespace remix_core
 
-pub const LRCLIB_USER_AGENT: str = "Remix-Soup/1.0 (https://github.com/djsoup/remix-soup)"
+pub const LRCLIB_USER_AGENT: str = "Blood-Soup/1.0 (https://github.com/djsoup/remix-soup)"
 pub const LRCLIB_BASE_URL: str = "https://lrclib.net/api"
 
 @derive(Eq, Show)

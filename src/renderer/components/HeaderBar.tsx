@@ -1,8 +1,8 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
+  ChevronDown,
   Code2,
-  Disc3,
   Download,
   FilePlus2,
   FolderOpen,
@@ -12,16 +12,15 @@ import {
   Maximize2,
   Minimize2,
   Minus,
-  Moon,
+  Palette,
   Redo2,
   Save,
   SaveAll,
-  Sun,
   Undo2,
   X,
   Zap,
 } from 'lucide-react';
-import type { SnapDivision } from '../../shared/types';
+import type { AppTheme, SnapDivision } from '../../shared/types';
 import { formatTimecode } from '../../shared/timelineMath';
 import { computeNextVersionedPath } from '../../shared/vdjedit';
 import { NumericInput } from './NumericInput';
@@ -51,8 +50,8 @@ interface HeaderBarProps {
   onRedo: () => void;
   onChangeBpm: (bpm: number) => void;
   onChangeSnap: (div: SnapDivision) => void;
-  theme: 'dark' | 'light';
-  onToggleTheme: () => void;
+  theme: AppTheme;
+  onChangeTheme: (theme: AppTheme) => void;
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
   onMinimizeWindow: () => void;
@@ -64,6 +63,12 @@ interface HeaderBarProps {
   onStepSongQueue?: (delta: number) => void;
   onSaveLyricsAndNext?: () => void;
 }
+
+const THEME_OPTIONS: { value: AppTheme; label: string }[] = [
+  { value: 'marrow', label: 'Obsidian Marrow' },
+  { value: 'club', label: 'Velvet Club' },
+  { value: 'bone', label: 'Bleached Bone' },
+];
 
 const SNAP_OPTIONS: { value: SnapDivision; label: string }[] = [
   { value: 0, label: 'Free' },
@@ -101,7 +106,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onChangeBpm,
   onChangeSnap,
   theme,
-  onToggleTheme,
+  onChangeTheme,
   isFullscreen,
   onToggleFullscreen,
   onMinimizeWindow,
@@ -121,6 +126,27 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
     ? `v${computeNextVersionedPath(currentFilePath).versionNumber}`
     : 'v2';
 
+  const [saveMenuOpen, setSaveMenuOpen] = useState(false);
+  const saveMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!saveMenuOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (saveMenuRef.current && !saveMenuRef.current.contains(e.target as Node)) {
+        setSaveMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSaveMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [saveMenuOpen]);
+
   const hasSongQueue =
     !currentFilePath &&
     songQueueTotal !== undefined &&
@@ -131,9 +157,10 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   return (
     <header className="header-bar">
       <div className="header-left">
-        <div className="brand-badge">
-          <img src="./icon.png" alt="Remix Soup" className="brand-logo-img" />
-          <span className="brand-title">Remix Soup</span>
+        <div className="brand-badge" title="Blood Soup Studio">
+          <img src="./icon.png" alt="Blood Soup" className="brand-logo-img" />
+          <span className="brand-title">Blood Soup</span>
+          <span className="brand-heartbeat" aria-hidden="true" />
         </div>
 
         <div className="header-divider" />
@@ -155,21 +182,70 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             <Library size={14} />
             <span>VDJ Library</span>
           </button>
-          <button className="btn btn-primary" onClick={onSave} title="Save .vdjedit (Ctrl+S)">
-            <Save size={14} />
-            <span>Save</span>
-          </button>
-          <button
-            className="btn btn-accent-soft"
-            onClick={onSaveNewVersion}
-            title={`Save as a fresh ${nextVerLabel} copy so VirtualDJ automatically imports all updated Remix Points & Action POIs (Ctrl+Alt+S)`}
-          >
-            <SaveAll size={13} />
-            <span>Save {nextVerLabel}</span>
-          </button>
-          <button className="btn btn-ghost" onClick={onSaveAs} title="Save As... (Ctrl+Shift+S)">
-            <SaveAll size={14} />
-          </button>
+          <div className="save-split-group" ref={saveMenuRef}>
+            <button
+              className="btn btn-primary save-split-main"
+              onClick={onSave}
+              title="Save .vdjedit (Ctrl+S)"
+            >
+              <Save size={14} />
+              <span>Save</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary save-split-caret"
+              aria-haspopup="menu"
+              aria-expanded={saveMenuOpen}
+              onClick={() => setSaveMenuOpen((open) => !open)}
+              title="More save options (Save version, Save As, Inspect XML)"
+            >
+              <ChevronDown size={13} />
+            </button>
+            {saveMenuOpen && (
+              <div className="save-dropdown-menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="save-dropdown-item"
+                  onClick={() => {
+                    setSaveMenuOpen(false);
+                    onSaveNewVersion();
+                  }}
+                  title={`Save as a fresh ${nextVerLabel} copy so VirtualDJ automatically imports all updated Remix Points & Action POIs (Ctrl+Alt+S)`}
+                >
+                  <SaveAll size={13} />
+                  <span>Save {nextVerLabel} (New Copy)</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="save-dropdown-item"
+                  onClick={() => {
+                    setSaveMenuOpen(false);
+                    onSaveAs();
+                  }}
+                  title="Save As... (Ctrl+Shift+S)"
+                >
+                  <SaveAll size={13} />
+                  <span>Save As…</span>
+                </button>
+                <div className="save-dropdown-sep" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="save-dropdown-item"
+                  onClick={() => {
+                    setSaveMenuOpen(false);
+                    onInspectXml();
+                  }}
+                  title="Inspect & copy generated .vdjedit XML"
+                >
+                  <Code2 size={13} />
+                  <span>Inspect XML</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="header-divider" />
@@ -293,15 +369,6 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           <span>{cacheStatusLabel}</span>
         </button>
 
-        <button
-          className="btn btn-ghost"
-          onClick={onInspectXml}
-          title="Inspect & copy generated .vdjedit XML"
-        >
-          <Code2 size={14} />
-          <span>XML</span>
-        </button>
-
         {onOpenUpdates && (
           <button
             className="btn btn-ghost"
@@ -322,14 +389,21 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           <span>Manual</span>
         </button>
 
-        <button
-          className="btn btn-theme-toggle"
-          onClick={onToggleTheme}
-          title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-        >
-          {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
-          <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
-        </button>
+        <label className="theme-select-wrap" title="Switch Blood & Bone color template">
+          <Palette size={13} />
+          <select
+            className="theme-select"
+            aria-label="Color template"
+            value={theme}
+            onChange={(e) => onChangeTheme(e.target.value as AppTheme)}
+          >
+            {THEME_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </label>
 
         <div className="btn-group window-controls">
           {isFullscreen && (
@@ -356,7 +430,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             <button
               className="btn btn-icon btn-win-close"
               onClick={onCloseWindow}
-              title="Close Remix Soup (Alt+F4)"
+              title="Close Blood Soup (Alt+F4)"
             >
               <X size={14} />
             </button>

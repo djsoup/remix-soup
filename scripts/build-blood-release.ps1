@@ -13,10 +13,10 @@ if ([string]::IsNullOrWhiteSpace($Tag)) {
     $Tag = "v$Version"
 }
 if ([string]::IsNullOrWhiteSpace($InstallerName)) {
-    $InstallerName = "Remix-Soup-Blood-Setup-$Tag.exe"
+    $InstallerName = "Blood-Soup-Setup-$Tag.exe"
 }
 if ([string]::IsNullOrWhiteSpace($PortableName)) {
-    $PortableName = "Remix-Soup-Blood-Portable-$Tag-win-x64.zip"
+    $PortableName = "Blood-Soup-Portable-$Tag-win-x64.zip"
 }
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -154,24 +154,26 @@ try {
         throw "Frontend build missing $distIndex"
     }
 
-    $serverExe = Join-Path $RepoRoot 'remix-soup-blood.exe'
+    $serverExe = Join-Path $RepoRoot 'blood-soup.exe'
     $stageDir = Join-Path $RepoRoot 'release-stage'
     $outDir = Join-Path $RepoRoot 'release-dist'
     $iconPath = Join-Path $RepoRoot 'src-tauri\icons\icon.ico'
-    $nsiPath = Join-Path $RepoRoot 'installer\remix-soup-blood.nsi'
+    $headerBmp = Join-Path $RepoRoot 'installer\nsis-header.bmp'
+    $welcomeBmp = Join-Path $RepoRoot 'installer\nsis-welcome.bmp'
+    $nsiPath = Join-Path $RepoRoot 'installer\blood-soup.nsi'
 
     if (Test-Path $serverExe) { Remove-Item -Force $serverExe }
     if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
     if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
 
-    Write-Host '[blood-release] Compiling Blood server (remix-soup-blood.exe)...'
+    Write-Host '[blood-release] Compiling Blood server (blood-soup.exe)...'
     & (Join-Path $BloodDir 'blood.exe') build remix_server.main -o $serverExe
     if ($LASTEXITCODE -ne 0) { throw "blood build failed with exit code $LASTEXITCODE" }
     if (-not (Test-Path $serverExe)) {
         throw "Expected compiled executable missing at $serverExe"
     }
 
-    Write-Host '[blood-release] Smoke-testing remix-soup-blood.exe --help...'
+    Write-Host '[blood-release] Smoke-testing blood-soup.exe --help...'
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
@@ -180,19 +182,19 @@ try {
     } finally {
         $ErrorActionPreference = $prevEap
     }
-    if ($helpCode -ne 0) { throw "remix-soup-blood.exe --help failed with exit code $helpCode" }
+    if ($helpCode -ne 0) { throw "blood-soup.exe --help failed with exit code $helpCode" }
     if (-not $SkipStamp) {
         if ($helpOut -notmatch [regex]::Escape("v$Version-blood")) {
             throw "Unexpected --help version output:`n$helpOut"
         }
-    } elseif ($helpOut -notmatch 'Remix Soup \(Blood Edition\)') {
+    } elseif ($helpOut -notmatch 'Blood Soup') {
         throw "Unexpected --help output:`n$helpOut"
     }
 
     Write-Host '[blood-release] Staging release files...'
     New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-    Copy-Item $serverExe (Join-Path $stageDir 'remix-soup-blood.exe') -Force
+    Copy-Item $serverExe (Join-Path $stageDir 'blood-soup.exe') -Force
     Copy-Item (Join-Path $RepoRoot 'dist') (Join-Path $stageDir 'dist') -Recurse -Force
     if (-not (Test-Path $iconPath)) {
         throw "Installer icon not found at $iconPath"
@@ -200,11 +202,11 @@ try {
     Copy-Item $iconPath (Join-Path $stageDir 'icon.ico') -Force
 
     $readmeLines = @(
-        "Remix Soup (Blood Edition) - $Tag",
-        "====================================",
+        "Blood Soup - $Tag",
+        "===================",
         "",
         "Usage:",
-        "  Double-click remix-soup-blood.exe to launch Remix Soup in a dedicated",
+        "  Double-click blood-soup.exe to launch Blood Soup in a dedicated",
         "  Microsoft Edge app window backed by the local Blood HTTP/SSE server.",
         "",
         "Command-line options:",
@@ -218,7 +220,7 @@ try {
         "  - Microsoft Edge (for the desktop app window)",
         "  - Optional: FFmpeg / FFprobe for fast-seek proxy cache and .vdjstems",
         "",
-        "User data & caches are stored in %APPDATA%\vdj-video-nle\ / %APPDATA%\Remix Soup Blood\."
+        "User data & caches are stored in %APPDATA%\vdj-video-nle\ / %LOCALAPPDATA%\Blood Soup\."
     )
     Set-Content -Path (Join-Path $stageDir 'README.txt') -Value ($readmeLines -join "`r`n") -Encoding UTF8
 
@@ -226,6 +228,8 @@ try {
     Write-Host "[blood-release] Creating portable archive $portablePath..."
     Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $portablePath -CompressionLevel Optimal -Force
 
+    if (-not (Test-Path $headerBmp)) { throw "NSIS header bitmap not found at $headerBmp" }
+    if (-not (Test-Path $welcomeBmp)) { throw "NSIS welcome bitmap not found at $welcomeBmp" }
     $installerPath = Join-Path $outDir $InstallerName
     Write-Host "[blood-release] Building NSIS installer $installerPath..."
     $nsiArgs = @(
@@ -235,6 +239,8 @@ try {
         "/DSTAGING_DIR=$stageDir",
         "/DOUT_FILE=$installerPath",
         "/DICON_FILE=$iconPath",
+        "/DHEADER_BMP=$headerBmp",
+        "/DWELCOME_BMP=$welcomeBmp",
         $nsiPath
     )
     & $MakensisExe @nsiArgs
@@ -249,8 +255,8 @@ try {
     $zip = [System.IO.Compression.ZipFile]::OpenRead($portablePath)
     try {
         $entryNames = @($zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
-        if ($entryNames -notcontains 'remix-soup-blood.exe') {
-            throw "Portable archive missing remix-soup-blood.exe"
+        if ($entryNames -notcontains 'blood-soup.exe') {
+            throw "Portable archive missing blood-soup.exe"
         }
         if ($entryNames -notcontains 'dist/index.html') {
             throw "Portable archive missing dist/index.html"

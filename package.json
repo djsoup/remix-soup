@@ -1,9 +1,9 @@
 {
   "name": "vdj-video-nle",
-  "productName": "Remix Soup",
+  "productName": "Blood Soup",
   "version": "1.0.0",
   "private": true,
-  "description": "Remix Soup — Non-linear desktop video & audio edit studio for VirtualDJ (.vdjedit) files",
+  "description": "Blood Soup — Non-linear desktop video, audio & lyrics studio for VirtualDJ (.vdjedit) files",
   "scripts": {
     "dev:renderer": "vite",
     "build:renderer": "vite build",

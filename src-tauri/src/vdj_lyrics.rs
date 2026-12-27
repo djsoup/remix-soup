@@ -418,7 +418,7 @@ pub fn count_pending_lyric_drafts() -> usize {
 fn remove_remix_soup_sidecar_lrc_files(paths_to_check: &[&str]) -> usize {
     let mut removed = 0usize;
     let mut seen = HashSet::new();
-    let marker_re = Regex::new(r"(?i)\[by:Remix Soup\]").unwrap();
+    let marker_re = Regex::new(r"(?i)\[by:(Blood|Remix) Soup\]").unwrap();
     for raw in paths_to_check {
         let Some(lrc_path) = replace_ext_with_lrc(raw) else {
             continue;
@@ -532,7 +532,7 @@ pub fn lookup_vdj_lyrics(args: LookupLyricsArgs) -> Option<VdjRawLyricsResult> {
     if let Some((raw, lp, l_mt)) = lrc_candidate {
         let e_mt = extra_db_candidate.as_ref().map(|x| x.2).unwrap_or(0);
         if extra_db_candidate.is_none() || l_mt > e_mt + 1500 {
-            let pending = Regex::new(r"(?i)\[by:Remix Soup\]").unwrap().is_match(&raw);
+            let pending = Regex::new(r"(?i)\[by:(Blood|Remix) Soup\]").unwrap().is_match(&raw);
             return Some(VdjRawLyricsResult {
                 source: "lrc-file".to_string(),
                 raw_text: raw,
@@ -655,7 +655,7 @@ pub fn sync_lyrics_to_vdj_extra_db(args: SyncLyricsArgs) -> SyncLyricsToVdjResul
         return SyncLyricsToVdjResult {
             ok: false,
             reason: Some("vdj-running".to_string()),
-            message: "Saved draft in Remix Soup — close VirtualDJ first so extra.db is not locked, then click Sync to VDJ.".to_string(),
+            message: "Saved draft in Blood Soup — close VirtualDJ first so extra.db is not locked, then click Sync to VDJ.".to_string(),
             extra_db_path: None,
             backup_path: None,
             audio_sig: (!audio_sig.is_empty()).then_some(audio_sig),

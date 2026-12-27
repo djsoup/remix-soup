@@ -79,8 +79,8 @@ const lines = [
   `release_num=${nextN}`,
   `version=${version}`,
   `tag=${tag}`,
-  `win_installer_filename=Remix-Soup-Blood-Setup-${tag}.exe`,
-  `win_portable_filename=Remix-Soup-Blood-Portable-${tag}-win-x64.zip`,
+  `win_installer_filename=Blood-Soup-Setup-${tag}.exe`,
+  `win_portable_filename=Blood-Soup-Portable-${tag}-win-x64.zip`,
   `sha_filename=SHA256SUMS-${tag}.txt`,
 ];
 

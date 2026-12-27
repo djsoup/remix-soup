@@ -1388,12 +1388,12 @@ pub fn handle_rpc(
         w.field_null("notes")
         w.field_str("releaseUrl", "https://github.com/djsoup/remix-soup/releases")
         w.field_bool("canInstall", false)
-        w.field_str("message", "Running Remix Soup Blood Edition (${remix_core.version()}) — local build, manual GitHub updates.")
+        w.field_str("message", "Running Blood Soup (${remix_core.version()}) — local build, manual GitHub updates.")
         w.end_object()
         return (200u16, w.finish())
     }
     if cmd == "install_update" {
-        return (200u16, "{\"ok\":false,\"message\":\"In-app auto-updater is disabled in Remix Soup Blood local edition.\"}")
+        return (200u16, "{\"ok\":false,\"message\":\"In-app auto-updater is disabled in Blood Soup local edition.\"}")
     }
 
     (404u16, json_error("Unknown API command: ${cmd}"))

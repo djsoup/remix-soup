@@ -4,7 +4,7 @@ pub const WHISPER_TAG: str = "b5907"
 pub const WHISPER_WIN_CPU_URL: str = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip"
 pub const WHISPER_WIN_CUDA_URL: str = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cuda-12.4.0-x64.zip"
 pub const HF_MODEL_BASE: str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main"
-pub const AI_APP_USER_AGENT: str = "Remix-Soup/1.0 (https://github.com/djsoup/remix-soup)"
+pub const AI_APP_USER_AGENT: str = "Blood-Soup/1.0 (https://github.com/djsoup/remix-soup)"
 
 // Pinned SHA-256 digests verified against upstream Hugging Face releases (PR #19)
 pub const SHA256_BASE_Q5_1: str = "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898"

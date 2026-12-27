@@ -487,7 +487,7 @@ export function serializeLyricsToLrc(
   const out: string[] = [];
   if (meta?.title) out.push(`[ti:${meta.title}]`);
   if (meta?.artist) out.push(`[ar:${meta.artist}]`);
-  out.push('[by:Remix Soup]');
+  out.push('[by:Blood Soup]');
 
   const sorted = [...lyrics.lines].sort((a, b) => a.start - b.start);
   for (let i = 0; i < sorted.length; i++) {

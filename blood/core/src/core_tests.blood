@@ -481,6 +481,22 @@ test "vdj_lyrics: isolated TempDir SQLite extra.db read/write, VDJ-running draft
             assert is_file(bp)
         }
 
+        // Verify [by:Blood Soup] sidecar .lrc cleanup matches the new brand marker
+        std.sys.write_text(sidecar_lrc, "[by:Blood Soup]\n[00:01.00] Edited\n")?
+        let ok_res2: SyncLyricsToVdjResult = sync_lyrics_to_vdj_extra_db_with_options(
+            mut cache,
+            app_dir,
+            SyncLyricsArgs {
+                file_path: .Some(track1.clone())
+                audio_sig: .Some(sig1.clone())
+                vdj_words_text: "[1.00-1.50] Edited\n[1.60-2.00] Line"
+            },
+            false,
+        )
+        assert ok_res2.ok
+        assert ok_res2.removed_sidecar_lrc_count == .Some(1u64)
+        assert !is_file(sidecar_lrc)
+
         // Verify extra.db now holds #CUSTOM lyrics and database.xml cleared Karaoke bit 32
         let updated_xml_opt: Option<str> = query_lyrics_from_extra_db(extra_db, lid1)
         assert (updated_xml_opt ?? "").starts_with("#CUSTOM")

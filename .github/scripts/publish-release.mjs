@@ -42,7 +42,7 @@ const shaLines = shaTargets.map((fileName) => {
 fs.writeFileSync(path.join(assetsDir, shaFile), `${shaLines.join('\n')}\n`, 'utf8');
 
 const releaseBody = [
-  `### Downloads — \`${tag}\` (Blood Edition, Build #${releaseNum})`,
+  `### Downloads — \`${tag}\` (Build #${releaseNum})`,
   '',
   '| Platform | Asset |',
   '| :--- | :--- |',
@@ -64,7 +64,7 @@ const createRes = await fetch(`https://api.github.com/repos/${repo}/releases`, {
   body: JSON.stringify({
     tag_name: tag,
     target_commitish: sha,
-    name: `Remix Soup ${tag} (Blood Edition)`,
+    name: `Blood Soup ${tag}`,
     body: releaseBody,
     prerelease: isPrerelease === 'true',
     generate_release_notes: true,

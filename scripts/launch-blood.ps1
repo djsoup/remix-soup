@@ -18,12 +18,12 @@ if (Test-Path $LlvmBin) {
 }
 
 $DistDir = Join-Path $RepoRoot 'dist'
-$ServerExe = Join-Path $RepoRoot 'remix-soup-blood.exe'
+$ServerExe = Join-Path $RepoRoot 'blood-soup.exe'
 
 Push-Location $RepoRoot
 try {
     if ($Rebuild -or -not (Test-Path (Join-Path $DistDir 'index.html'))) {
-        Write-Host '[remix-soup-blood] Building React 19 frontend...'
+        Write-Host '[blood-soup] Building React 19 frontend...'
         if (-not (Test-Path (Join-Path $RepoRoot 'node_modules'))) {
             npm install
             if ($LASTEXITCODE -ne 0) { throw 'npm install failed' }
@@ -33,7 +33,7 @@ try {
     }
 
     if ($Rebuild -or -not (Test-Path $ServerExe)) {
-        Write-Host '[remix-soup-blood] Compiling Blood server (remix-soup-blood.exe)...'
+        Write-Host '[blood-soup] Compiling Blood server (blood-soup.exe)...'
         blood build remix_server.main -o $ServerExe
         if ($LASTEXITCODE -ne 0) { throw 'blood build failed' }
     }
@@ -46,7 +46,7 @@ try {
         $argsList += '--no-launch'
     }
 
-    Write-Host "[remix-soup-blood] Launching $ServerExe $($argsList -join ' ')"
+    Write-Host "[blood-soup] Launching $ServerExe $($argsList -join ' ')"
     & $ServerExe @argsList
 } finally {
     Pop-Location

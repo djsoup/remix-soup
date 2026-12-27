@@ -195,7 +195,7 @@ priv fn serve_static(
     let full_path: str = remix_core.normalize_path_str(remix_core.join_win_path(state.dist_dir, rel))
     if !remix_core.is_file(full_path) {
         if rel == "index.html" {
-            let fallback: str = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Remix Soup Blood</title></head><body><h1>Remix Soup Blood</h1><p>Frontend dist not built yet. Run npm run build in frontend/.</p></body></html>"
+            let fallback: str = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Blood Soup</title></head><body><h1>Blood Soup</h1><p>Frontend dist not built yet. Run npm run build in frontend/.</p></body></html>"
             let base_url: str = "http://127.0.0.1:${state.port}"
             let injected: str = inject_blood_bootstrap(fallback, BootstrapConfig {
                 api_base: base_url.clone()

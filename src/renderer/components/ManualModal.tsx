@@ -61,7 +61,7 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
         <div className="modal-header">
           <div className="modal-title">
             <BookOpen size={16} className="text-cyan" />
-            <span>Remix Soup — User Manual</span>
+            <span>Blood Soup — User Manual</span>
             <span className="pill-mini">F1</span>
           </div>
           <button className="btn btn-icon" onClick={onClose} title="Close Manual (Esc)">
@@ -86,9 +86,9 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
           <div className="manual-content">
             {tab === 'quickstart' && (
               <div className="manual-section">
-                <h3>Getting Started with Remix Soup</h3>
+                <h3>Getting Started with Blood Soup</h3>
                 <p>
-                  <strong>Remix Soup</strong> builds and edits non-destructive{' '}
+                  <strong>Blood Soup</strong> builds and edits non-destructive{' '}
                   <code>.vdjedit</code> files compatible with VirtualDJ—combining multi-layer
                   remix video editing, Ripple editing, timeline right-click menus &amp; clipboard
                   shortcuts, dual-waveform alignment, per-track VirtualDJ <code>.vdjstems</code>,
@@ -113,7 +113,7 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
                     and <strong>Save Lyrics &amp; Next</strong>.
                   </li>
                   <li>
-                    <strong>Unsaved-Changes Protection:</strong> Remix Soup prompts to{' '}
+                    <strong>Unsaved-Changes Protection:</strong> Blood Soup prompts to{' '}
                     <strong>Save</strong>, <strong>Discard</strong>, or <strong>Cancel</strong>{' '}
                     before exiting, starting a New project, opening another file, or switching songs
                     with unsaved edits or lyric changes.
@@ -345,7 +345,7 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
               <div className="manual-section">
                 <h3>VirtualDJ Synced Lyrics (LY Lane &amp; Safe extra.db Sync)</h3>
                 <p>
-                  Remix Soup loads your existing word-by-word synced lyrics from VirtualDJ&apos;s
+                  Blood Soup loads your existing word-by-word synced lyrics from VirtualDJ&apos;s
                   local <code>extra.db</code> databases (matched by <code>AudioSig</code>, with
                   sidecar <code>.lrc</code> fallback), lets you edit lines and individual word
                   timings interactively, and safely syncs changes back to VirtualDJ.
@@ -397,7 +397,7 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
                     save privately to <code>%APPDATA%\vdj-video-nle\lyric-drafts\</code> instead of
                     dropping a sidecar <code>.lrc</code> in your media folder (which would cause
                     VirtualDJ to flag video edits as Karaoke <code>0x20</code>). On successful sync,
-                    stale <code>[by:Remix Soup]</code> sidecars are removed and any stale Karaoke
+                    stale <code>[by:Blood Soup]</code> (and legacy <code>[by:Remix Soup]</code>) sidecars are removed and any stale Karaoke
                     flag is cleared in <code>database.xml</code> (with backup). Use{' '}
                     <strong>Export .lrc</strong> anytime for manual karaoke export.
                   </li>
@@ -418,7 +418,7 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
               <div className="manual-section">
                 <h3>Per-Track VirtualDJ Stems (.vdjstems)</h3>
                 <p>
-                  Remix Soup automatically loads your <strong>existing</strong> VirtualDJ{' '}
+                  Blood Soup automatically loads your <strong>existing</strong> VirtualDJ{' '}
                   <code>.vdjstems</code> files (<code>Track.mp3.vdjstems</code> /{' '}
                   <code>Video.mp4.vdjstems</code>) read-only without generating new stems, demuxing
                   the existing <code>vocal</code> and instrumental tracks for zero-latency playback.
@@ -459,7 +459,7 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
                 <h3>Timestretching &amp; BPM Matching</h3>
                 <p>
                   When your remix audio has a different BPM than the original music video (or
-                  drifts slightly over a verse), Remix Soup uses VirtualDJ&apos;s native{' '}
+                  drifts slightly over a verse), Blood Soup uses VirtualDJ&apos;s native{' '}
                   <code>sourcelen=&quot;...&quot; mode=&quot;stretch&quot;</code> format. Stretched
                   video audio automatically preserves vocal pitch while auditioning.
                 </p>
@@ -636,7 +636,7 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
               <div className="manual-section">
                 <h3>Video Playback Cache &amp; Loading Bar</h3>
                 <p>
-                  Remix Soup uses a two-tier caching architecture so rapid beat-synced cuts and
+                  Blood Soup uses a two-tier caching architecture so rapid beat-synced cuts and
                   deep scrubbing stay buttery smooth.
                 </p>
 
@@ -744,7 +744,7 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
                     <code>&lt;dbi&gt;</code> block cleanly.
                   </li>
                   <li>
-                    <strong>Lyric edits saved as a draft while VirtualDJ is open?</strong> Remix Soup
+                    <strong>Lyric edits saved as a draft while VirtualDJ is open?</strong> Blood Soup
                     never drops an auto-sidecar <code>.lrc</code> next to your <code>.vdjedit</code>{' '}
                     (which would trigger Karaoke mode instead of Video). Drafts stay safely in{' '}
                     <code>%APPDATA%\vdj-video-nle\lyric-drafts\</code>—simply close VirtualDJ and
