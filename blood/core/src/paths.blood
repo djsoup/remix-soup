@@ -33,8 +33,8 @@ pub fn home_dir() -> Option<str> needs { std.sys.Env } {
     .None
 }
 
-/// Resolves `%LOCALAPPDATA%\Remix Soup Blood` (falling back to `<home>\AppData\Local\Remix Soup Blood`
-/// or `%TEMP%\Remix Soup Blood`). Creates the directory if missing.
+/// Resolves `%LOCALAPPDATA%\Blood Soup` (falling back to `<home>\AppData\Local\Blood Soup`
+/// or `%TEMP%\Blood Soup`). Creates the directory if missing.
 pub fn app_data_dir() -> str needs { std.sys.Env, std.sys.Fs } {
     let base: str = if std.sys.Env.var("LOCALAPPDATA") is .Some(lad) && !lad.trim().is_empty() {
         lad.trim()

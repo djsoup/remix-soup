@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { createInitialDocHistory, docHistoryReducer } from '../shared/history';
 import type {
+  AppTheme,
   AudioEditClip,
   AudioEditKind,
   AutomixPoiMarker,
@@ -265,11 +266,13 @@ export const App: React.FC = () => {
   const [masterMuted, setMasterMuted] = useState<boolean>(false);
   const [mediaDuration, setMediaDuration] = useState<number>(0);
 
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+  const [theme, setTheme] = useState<AppTheme>(() => {
     try {
-      return localStorage.getItem('remix-soup-theme') === 'light' ? 'light' : 'dark';
+      const saved = localStorage.getItem('blood-soup-theme');
+      if (saved === 'marrow' || saved === 'club' || saved === 'bone') return saved;
+      return localStorage.getItem('remix-soup-theme') === 'light' ? 'bone' : 'marrow';
     } catch {
-      return 'dark';
+      return 'marrow';
     }
   });
   const [isFullscreen, setIsFullscreen] = useState<boolean>(true);
@@ -412,9 +415,9 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
-    syncNativeWindowTheme(theme);
+    syncNativeWindowTheme(theme === 'bone' ? 'light' : 'dark');
     try {
-      localStorage.setItem('remix-soup-theme', theme);
+      localStorage.setItem('blood-soup-theme', theme);
     } catch {
       // ignore storage errors
     }
@@ -3592,7 +3595,7 @@ export const App: React.FC = () => {
         onChangeBpm={setBpm}
         onChangeSnap={setSnapDivision}
         theme={theme}
-        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onChangeTheme={setTheme}
         isFullscreen={isFullscreen}
         onToggleFullscreen={() => {
           window.vdjApi?.toggleFullscreen().then(setIsFullscreen).catch(() => {});
@@ -3690,6 +3693,9 @@ export const App: React.FC = () => {
           onOpenLyricsAcquire={(tab) => setLyricsAcquireModalTab(tab)}
           onAlignFirstLyricToPlayhead={handleAlignFirstLyricToPlayhead}
           onSyncLyricsToVdj={handleSyncLyricsToVdj}
+          onOpenLibrary={handleOpenLibrary}
+          onOpenFile={handleOpen}
+          onNewProject={handleNew}
           onChangeMonitorTab={setMonitorTab}
           onChangeBaseStemMode={setBaseStemMode}
           onLinkBaseStems={() => handleLinkStemsForPath(doc.source)}

@@ -30,10 +30,10 @@ priv fn resolve_default_dist_dir() -> str needs { std.sys.Fs, std.sys.Process } 
 
 priv fn print_usage() needs { std.sys.Stdio } {
     let help: str = """
-Remix Soup (Blood Edition) — v${remix_core.version()}
+Blood Soup — v${remix_core.version()}
 
 Usage:
-  remix-soup-blood [OPTIONS]
+  blood-soup [OPTIONS]
 
 Options:
   --port <n>      TCP port to bind on 127.0.0.1 (default: 0 = ephemeral)

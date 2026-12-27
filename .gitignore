@@ -8,6 +8,7 @@ signing/
 *.pdb
 *.log
 remix-soup-blood.exe
+blood-soup.exe
 .blood/
 .env
 .env.*

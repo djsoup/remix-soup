@@ -244,7 +244,8 @@ priv fn count_lyric_word_lines(vdj_words_text: str) -> u64 {
 }
 
 priv fn contains_remix_soup_marker(text: str) -> bool {
-    std.text.ascii_lower_str(text).contains("[by:remix soup]")
+    let lower: str = std.text.ascii_lower_str(text)
+    lower.contains("[by:blood soup]") || lower.contains("[by:remix soup]")
 }
 
 // --- extra.db Discovery & bsqlite Access ---
@@ -600,7 +601,7 @@ priv fn resolve_audio_sig(
 
 // --- Lookup Lyrics ---
 
-/// Looks up lyrics with exact Remix Soup priority:
+/// Looks up lyrics with exact Blood Soup priority:
 /// 1. Pending AppData draft (if newer than `extra.db` by > 1000ms or no `extra.db` entry)
 /// 2. Sidecar `.lrc` (if newer than `extra.db` by > 1500ms or no `extra.db` entry)
 /// 3. VirtualDJ `extra.db` (read-only via `bsqlite`)
@@ -826,7 +827,7 @@ pub fn sync_lyrics_to_vdj_extra_db_with_options(
         return SyncLyricsToVdjResult {
             ok: false
             reason: .Some("vdj-running")
-            message: "Saved draft in Remix Soup — close VirtualDJ first so extra.db is not locked, then click Sync to VDJ."
+            message: "Saved draft in Blood Soup — close VirtualDJ first so extra.db is not locked, then click Sync to VDJ."
             audio_sig: if !audio_sig.is_empty() { .Some(move audio_sig) } else { .None }
         }
     }

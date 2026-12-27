@@ -1,13 +1,13 @@
 <p align="center">
-  <img src="docs/images/banner.png" alt="Remix Soup — Cross-Platform VirtualDJ Video Edit Studio" width="100%" />
+  <img src="docs/images/banner.png" alt="Blood Soup — VirtualDJ Video & Lyrics Studio" width="100%" />
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-1.0-00D4FF?style=for-the-badge" alt="Version 1.0" />
-  <img src="https://img.shields.io/badge/Tauri_v2-Rust-F97316?style=for-the-badge&logo=tauri&logoColor=white" alt="Tauri v2 Rust" />
-  <img src="https://img.shields.io/badge/React_19-TypeScript-2563EB?style=for-the-badge&logo=react&logoColor=white" alt="React 19 TypeScript" />
-  <img src="https://img.shields.io/badge/Platforms-Windows_%7C_macOS_%7C_Linux-2DEB9B?style=for-the-badge" alt="Platforms" />
-  <img src="https://img.shields.io/badge/Format-.vdjedit-A573FF?style=for-the-badge" alt=".vdjedit Format" />
+  <img src="https://img.shields.io/badge/Version-1.0-C81D25?style=for-the-badge" alt="Version 1.0" />
+  <img src="https://img.shields.io/badge/Engine-Blood_v0.0.24-7F1118?style=for-the-badge" alt="Blood v0.0.24" />
+  <img src="https://img.shields.io/badge/React_19-TypeScript-D4A373?style=for-the-badge&logo=react&logoColor=0B090A" alt="React 19 TypeScript" />
+  <img src="https://img.shields.io/badge/Platform-Windows_x64-C81D25?style=for-the-badge" alt="Windows x64" />
+  <img src="https://img.shields.io/badge/Format-.vdjedit-7F1118?style=for-the-badge" alt=".vdjedit Format" />
 </p>
 
 <p align="center">
@@ -17,8 +17,8 @@
 </p>
 
 <p align="center">
-  <b>Cross-platform non-linear video &amp; audio edit studio built specifically for VirtualDJ (<code>.vdjedit</code>) files.</b><br/>
-  Multi-layer remix video editing • Ripple editing • Dual-waveform alignment • VDJ stems &amp; synced lyrics • Video FX &amp; Track Cleaner
+  <b>Bone-Clean Edits. Blood-Fast Engine.</b><br/>
+  Non-linear VirtualDJ (<code>.vdjedit</code>) video, audio &amp; lyrics studio • Blood &amp; Bone themes • Dual-waveform sync • VDJ stems &amp; AI lyrics
 </p>
 
 <p align="center">
@@ -41,24 +41,25 @@
 
 <p align="center">
   <a href="USER_MANUAL.md">
-    <img src="docs/images/ui-preview.png" alt="Remix Soup Studio Workspace Preview" width="100%" />
+    <img src="docs/images/ui-preview.png" alt="Blood Soup Studio Workspace Preview" width="100%" />
   </a>
 </p>
 
-> Remix Soup combines a resizable **Media Pool**, **Program Output / Source Trimmer / Lyrics** monitor, **Inspector &amp; VDJ POIs** panel, and a multi-lane beat-synced **Timeline** in one lightweight **Tauri v2** desktop app. See the complete [USER_MANUAL.md](USER_MANUAL.md) (or press **`F1`** inside the app) for step-by-step workflows.
+> Blood Soup combines a resizable **Media Pool**, **Program Output / Source Trimmer / Lyrics** monitor, collapsible **Inspector &amp; VDJ POIs** cards, and a theme-aware multi-lane **Timeline** powered by **Blood v0.0.24** + **React 19**. Switch between **Obsidian Marrow**, **Velvet Club**, and **Bleached Bone** templates from the header dropdown. See the complete [USER_MANUAL.md](USER_MANUAL.md) (or press **`F1`** inside the app) for step-by-step workflows.
 
 ---
 
 ## Feature Spotlight
 
 <p align="center">
-  <img src="docs/images/showcase.png" alt="Remix Soup 2x2 Feature Showcase — Dual Sync, Automix and Song Phases, Lyrics Sync, and Custom VFX" width="100%" />
+  <img src="docs/images/showcase.png" alt="Blood Soup 2x2 Feature Showcase — Dual Sync, Automix and Song Phases, Lyrics Sync, and Custom VFX" width="100%" />
 </p>
 
 - **Dual-Waveform Sync &amp; `.vdjstems`:** Overlay a video clip's 100 Hz magenta waveform directly over `A1`'s cyan waveform, run 1-click **`Align Start`** or 2-anchor **`Auto-Stretch Fit`**, and switch **`Full | Aca | Inst`** stems independently per track.
 - **Song Phases &amp; 8 Automix POIs:** Auto-detect color-coded **`PH`** structure blocks (`Type="remix"`) and visually place all 8 canonical VirtualDJ **`AM`** mix-in / mix-out points (`Type="automix"`), automatically remapped around Track Cleaner edits.
 - **Word-by-Word Lyrics, Song Browser &amp; AI Transcription:** Browse all songs in VirtualDJ's database (filter missing lyrics, step with **Prev / Save Lyrics &amp; Next**), edit phrases on the **`LY`** lane and individual karaoke word timings in the Inspector, fetch online synced lyrics via **LRCLIB**, run **built-in vocal-stem Whisper AI** (local NVIDIA CUDA / CPU or Cloud Whisper) in single-track or **Batch** mode, drop precision `<mutevocal>` censors with **`Shift+Click`**, and sync safely to VirtualDJ's `extra.db` (`#CUSTOM`) with automatic backups and **unsaved-changes protection** on exit, New, Open, and song switching.
 - **Custom DX11 Video FX &amp; Auto-Discovery:** Author paired **ON → OFF** Action POIs across 8 built-in custom plugin presets, 12 VirtualDJ built-in FX entries, and any `.dll` + `.ini` plugins discovered in `Plugins64\VideoEffect\`.
+- **3 Blood &amp; Bone Studio Themes:** Switch live between **Obsidian Marrow** (dark obsidian, crimson &amp; bone), **Velvet Club** (midnight burgundy &amp; rose), and **Bleached Bone** (warm daylight paper &amp; deep crimson) — including theme-aware timeline canvases and faceted diamond playhead.
 
 ---
 
@@ -151,22 +152,22 @@ Defined in [`src/shared/videoFx.ts`](src/shared/videoFx.ts) and automatically en
 | **`F11`** / **`F1`** / **`Esc`** | Toggle Borderless Fullscreen / Open User Manual / Close active modal |
 
 > [!TIP]
-> **Anti-Karaoke & Safe VirtualDJ Editing:** Use **`Save v2`** (`Ctrl+Alt+S`) when updating Song Phases, Automix POIs, or VFX on a track VirtualDJ already scanned—VirtualDJ treats the new filename as a fresh edit and imports updated POIs cleanly. When saving edited lyrics while **VirtualDJ is open**, Remix Soup stores private drafts in `vdj-video-nle/lyric-drafts/` instead of dropping automatic `.lrc` sidecars (which would flip VirtualDJ's flag from Video `0x40` to Karaoke `0x20`). Close VirtualDJ and click **Sync to VDJ** to write `#CUSTOM` lyrics into `extra.db` atomically with timestamped backups.
+> **Anti-Karaoke & Safe VirtualDJ Editing:** Use **`Save v2`** (`Ctrl+Alt+S`) when updating Song Phases, Automix POIs, or VFX on a track VirtualDJ already scanned—VirtualDJ treats the new filename as a fresh edit and imports updated POIs cleanly. When saving edited lyrics while **VirtualDJ is open**, Blood Soup stores private drafts in `vdj-video-nle/lyric-drafts/` instead of dropping automatic `.lrc` sidecars (which would flip VirtualDJ's flag from Video `0x40` to Karaoke `0x20`). Close VirtualDJ and click **Sync to VDJ** to write `#CUSTOM` lyrics into `extra.db` atomically with timestamped backups.
 
 ---
 
 ## Desktop Downloads
 
-Every push to `main` builds and publishes **Remix Soup (Blood Edition)** for **Windows (x64)** automatically (on the self-hosted Windows runner) to [GitHub Releases](https://github.com/djsoup/remix-soup/releases):
+Every push to `main` builds and publishes **Blood Soup** for **Windows (x64)** automatically (on the self-hosted Windows runner) to [GitHub Releases](https://github.com/djsoup/remix-soup/releases):
 
 | Platform | Package | Notes |
 | :--- | :--- | :--- |
-| **Windows Installer (x64)** | `Remix-Soup-Blood-Setup-v1.0.<N>.exe` | Per-user NSIS installer (`%LOCALAPPDATA%\Programs\Remix Soup Blood`) with Start Menu &amp; optional Desktop shortcuts |
-| **Windows Portable (x64)** | `Remix-Soup-Blood-Portable-v1.0.<N>-win-x64.zip` | Portable archive containing `remix-soup-blood.exe`, built React `dist/`, `icon.ico`, and `README.txt` |
+| **Windows Installer (x64)** | `Blood-Soup-Setup-v1.0.<N>.exe` | Per-user NSIS installer (`%LOCALAPPDATA%\Programs\Blood Soup`) with branded Blood Soup wizard art, Start Menu &amp; optional Desktop shortcuts |
+| **Windows Portable (x64)** | `Blood-Soup-Portable-v1.0.<N>-win-x64.zip` | Portable archive containing `blood-soup.exe`, built React `dist/`, `icon.ico`, and `README.txt` |
 | **Verification** | `SHA256SUMS-v1.0.<N>.txt` | SHA-256 checksums for both Windows release assets |
 
 > [!NOTE]
-> **Blood Edition Requirement:** The Blood desktop app runs the React 19 studio inside a dedicated **Microsoft Edge** `--app` window backed by a local loopback HTTP/SSE server (`remix-soup-blood.exe`). Legacy Rust/Tauri source remains in `src-tauri/` for reference and local builds (`npm run tauri:build`).
+> **Runtime Requirement:** Blood Soup runs the React 19 studio inside a dedicated **Microsoft Edge** `--app` window backed by the local loopback HTTP/SSE server (`blood-soup.exe`). Legacy Rust/Tauri source remains in `src-tauri/` for reference and local builds (`npm run tauri:build`).
 
 ---
 
@@ -199,37 +200,37 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Rust backend unit tests
 
 ---
 
-## Blood Edition (Default Release Backend)
+## Blood Soup Engine (Default Release Backend)
 
-Remix Soup ships with a full-parity **Blood v0.0.24** backend (`blood/core/` + `blood/server/`) serving the React 19 NLE UI over loopback HTTP + SSE (`src/renderer/bloodBridge.ts`).
+Blood Soup ships with a full-parity **Blood v0.0.24** backend (`blood/core/` + `blood/server/`) serving the React 19 NLE UI over loopback HTTP + SSE (`src/renderer/bloodBridge.ts`).
 
 Requirements: **Blood v0.0.24** (`%LOCALAPPDATA%\Programs\Blood\bin`), **LLVM/Clang** (`C:\Program Files\LLVM\bin`), **NSIS 3.x** (for installer builds), and **Node.js 22+**.
 
 ```powershell
-# Build frontend dist/ + compile and launch remix-soup-blood.exe
+# Build frontend dist/ + compile and launch blood-soup.exe
 .\scripts\launch-blood.ps1
 
-# Force full rebuild of dist/ and remix-soup-blood.exe, or run headless
+# Force full rebuild of dist/ and blood-soup.exe, or run headless
 .\scripts\launch-blood.ps1 -Rebuild
 .\scripts\launch-blood.ps1 -NoLaunch -Port 0
 
 # Build both the Windows NSIS Installer (.exe) and Portable (.zip) into release-dist\
-.\scripts\build-blood-release.ps1 -Version 1.0.14 -SkipStamp
+.\scripts\build-blood-release.ps1 -Version 1.0.15 -SkipStamp
 
 # Direct Blood toolchain checks, lint, tests, and build
 blood check --all-errors
 blood lint
 blood test
-blood build remix_server.main -o remix-soup-blood.exe
+blood build remix_server.main -o blood-soup.exe
 ```
 
 ---
 
 ## Data Directory Compatibility
 
-Remix Soup preserves the `vdj-video-nle` data directory so existing caches, library indexes, lyric drafts, and safety backups stay intact across upgrades:
+Blood Soup preserves the legacy `vdj-video-nle` data directory so existing caches, library indexes, lyric drafts, and safety backups stay intact across upgrades:
 
-- **Windows:** `%APPDATA%\vdj-video-nle\` (Blood Edge profile &amp; runtime state in `%APPDATA%\Remix Soup Blood\`)
+- **Windows:** `%APPDATA%\vdj-video-nle\` (Blood Soup runtime &amp; Edge profile in `%LOCALAPPDATA%\Blood Soup\`)
 - **macOS:** `~/Library/Application Support/vdj-video-nle/`
 - **Linux:** `$XDG_CONFIG_HOME/vdj-video-nle/` (or `~/.config/vdj-video-nle/`)
 
@@ -243,7 +244,7 @@ Remix Soup preserves the `vdj-video-nle` data directory so existing caches, libr
 | [`src/renderer/components/`](src/renderer/components/) | `HeaderBar`, `MediaBin`, `ProgramMonitor`, `Timeline`, `InspectorPanel`, `CacheModal`, `ExitConfirmModal`, `LyricsAcquireModal`, `ManualModal`, `UpdatesModal`, `XmlModal`, `ProjectLoadingBar` |
 | [`src/shared/`](src/shared/) | Pure TS domain modules &amp; Vitest specs (`vdjedit.ts`, `timelineMath.ts`, `automix.ts`, `songPhases.ts`, `videoFx.ts`, `lyrics.ts`, `history.ts`, `types.ts`) |
 | [`src-tauri/src/`](src-tauri/src/) | Legacy Rust Tauri v2 backend (`lib.rs`, `media_server.rs`, `paths.rs`, `ai_lyrics.rs`, `lyrics_online.rs`, `vdj_database.rs`, `vdj_lyrics.rs`, `vdj_stems.rs`, `vdj_video_fx.rs`, `video_cache.rs`) |
-| [`blood/`](blood/), [`installer/remix-soup-blood.nsi`](installer/remix-soup-blood.nsi), [`scripts/`](scripts/) | Blood v0.0.24 backend (`blood/core/`, `blood/server/`), NSIS installer script, `launch-blood.ps1`, and `build-blood-release.ps1` |
+| [`blood/`](blood/), [`installer/blood-soup.nsi`](installer/blood-soup.nsi), [`scripts/`](scripts/) | Blood v0.0.24 backend (`blood/core/`, `blood/server/`), NSIS installer script, `launch-blood.ps1`, and `build-blood-release.ps1` |
 | [`public/`](public/) | Studio icons, splash screen HTML, and splash background artwork |
-| [`.github/workflows/release.yml`](.github/workflows/release.yml) &amp; [`.github/scripts/`](.github/scripts/) | Self-hosted Windows CI and incremental Blood Edition GitHub Releases workflow |
+| [`.github/workflows/release.yml`](.github/workflows/release.yml) &amp; [`.github/scripts/`](.github/scripts/) | Self-hosted Windows CI and incremental Blood Soup GitHub Releases workflow |
 | [`USER_MANUAL.md`](USER_MANUAL.md) | Complete end-to-end user manual (mirrored inside the in-app **Manual** modal) |

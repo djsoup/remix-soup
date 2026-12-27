@@ -1,4 +1,4 @@
-name: Build & Release Blood Edition
+name: Build & Release Blood Soup
 
 on:
   push:
@@ -186,7 +186,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "blood test failed with exit code $LASTEXITCODE" }
 
   build-blood-windows:
-    name: Build Blood Edition (Installer & Portable)
+    name: Build Blood Soup (Installer & Portable)
     runs-on: [self-hosted, windows, x64]
     needs: version
     permissions:
@@ -323,20 +323,20 @@ jobs:
           VER: ${{ needs.version.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if (Test-Path 'remix-soup-blood.exe') { Remove-Item -Force 'remix-soup-blood.exe' }
-          blood build remix_server.main -o remix-soup-blood.exe
+          if (Test-Path 'blood-soup.exe') { Remove-Item -Force 'blood-soup.exe' }
+          blood build remix_server.main -o blood-soup.exe
           if ($LASTEXITCODE -ne 0) { throw "blood build failed with exit code $LASTEXITCODE" }
-          if (-not (Test-Path 'remix-soup-blood.exe')) { throw 'Expected remix-soup-blood.exe missing' }
+          if (-not (Test-Path 'blood-soup.exe')) { throw 'Expected blood-soup.exe missing' }
           $prevEap = $ErrorActionPreference
           $ErrorActionPreference = 'Continue'
           try {
-            $helpOut = (& .\remix-soup-blood.exe --help 2>&1 | Out-String)
+            $helpOut = (& .\blood-soup.exe --help 2>&1 | Out-String)
             $helpCode = $LASTEXITCODE
           } finally {
             $ErrorActionPreference = $prevEap
           }
-          if ($helpCode -ne 0) { throw "remix-soup-blood.exe --help failed with exit code $helpCode" }
-          if ($helpOut -notmatch [regex]::Escape("v$env:VER-blood")) {
+          if ($helpCode -ne 0) { throw "blood-soup.exe --help failed with exit code $helpCode" }
+          if ($helpOut -notmatch 'Blood Soup' -or $helpOut -notmatch [regex]::Escape("v$env:VER-blood")) {
             throw "Unexpected --help version output:`n$helpOut"
           }
           Write-Host "Smoke-test passed for v$env:VER-blood"
@@ -353,24 +353,26 @@ jobs:
           $stageDir = Join-Path $repoRoot 'release-stage'
           $outDir = Join-Path $repoRoot 'release-dist'
           $iconPath = Join-Path $repoRoot 'src-tauri\icons\icon.ico'
-          $nsiPath = Join-Path $repoRoot 'installer\remix-soup-blood.nsi'
+          $headerBmp = Join-Path $repoRoot 'installer\nsis-header.bmp'
+          $welcomeBmp = Join-Path $repoRoot 'installer\nsis-welcome.bmp'
+          $nsiPath = Join-Path $repoRoot 'installer\blood-soup.nsi'
 
           if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
           if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
           New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
-          Copy-Item (Join-Path $repoRoot 'remix-soup-blood.exe') (Join-Path $stageDir 'remix-soup-blood.exe') -Force
+          Copy-Item (Join-Path $repoRoot 'blood-soup.exe') (Join-Path $stageDir 'blood-soup.exe') -Force
           Copy-Item (Join-Path $repoRoot 'dist') (Join-Path $stageDir 'dist') -Recurse -Force
           if (-not (Test-Path $iconPath)) { throw "Installer icon not found at $iconPath" }
           Copy-Item $iconPath (Join-Path $stageDir 'icon.ico') -Force
 
           $readmeLines = @(
-            "Remix Soup (Blood Edition) - $env:TAG",
-            "====================================",
+            "Blood Soup - $env:TAG",
+            "===================",
             "",
             "Usage:",
-            "  Double-click remix-soup-blood.exe to launch Remix Soup in a dedicated",
+            "  Double-click blood-soup.exe to launch Blood Soup in a dedicated",
             "  Microsoft Edge app window backed by the local Blood HTTP/SSE server.",
             "",
             "Command-line options:",
@@ -384,13 +386,15 @@ jobs:
             "  - Microsoft Edge (for the desktop app window)",
             "  - Optional: FFmpeg / FFprobe for fast-seek proxy cache and .vdjstems",
             "",
-            "User data & caches are stored in %APPDATA%\vdj-video-nle\ / %APPDATA%\Remix Soup Blood\."
+            "User data & caches are stored in %APPDATA%\vdj-video-nle\ / %LOCALAPPDATA%\Blood Soup\."
           )
           Set-Content -Path (Join-Path $stageDir 'README.txt') -Value ($readmeLines -join "`r`n") -Encoding UTF8
 
           $portablePath = Join-Path $outDir $env:PORTABLE_NAME
           Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $portablePath -CompressionLevel Optimal -Force
 
+          if (-not (Test-Path $headerBmp)) { throw "NSIS header bitmap not found at $headerBmp" }
+          if (-not (Test-Path $welcomeBmp)) { throw "NSIS welcome bitmap not found at $welcomeBmp" }
           $installerPath = Join-Path $outDir $env:INSTALLER_NAME
           $nsiArgs = @(
             '/V2',
@@ -399,6 +403,8 @@ jobs:
             "/DSTAGING_DIR=$stageDir",
             "/DOUT_FILE=$installerPath",
             "/DICON_FILE=$iconPath",
+            "/DHEADER_BMP=$headerBmp",
+            "/DWELCOME_BMP=$welcomeBmp",
             $nsiPath
           )
           & $env:NSIS_MAKENSIS @nsiArgs
@@ -410,7 +416,7 @@ jobs:
           $zip = [System.IO.Compression.ZipFile]::OpenRead($portablePath)
           try {
             $entryNames = @($zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
-            if ($entryNames -notcontains 'remix-soup-blood.exe') { throw 'Portable archive missing remix-soup-blood.exe' }
+            if ($entryNames -notcontains 'blood-soup.exe') { throw 'Portable archive missing blood-soup.exe' }
             if ($entryNames -notcontains 'dist/index.html') { throw 'Portable archive missing dist/index.html' }
           } finally {
             $zip.Dispose()
@@ -426,7 +432,7 @@ jobs:
           Write-Host "Verified installer: $installerPath ($($installerInfo.Length) bytes, ProductVersion=$actualVersion)"
       - uses: actions/upload-artifact@v6
         with:
-          name: Remix-Soup-Blood-Windows
+          name: Blood-Soup-Windows
           path: release-dist/*
           retention-days: 7
 

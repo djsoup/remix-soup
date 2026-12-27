@@ -1,7 +1,7 @@
 namespace remix_core
 
 pub const APP_VERSION: str = "1.0.0-blood"
-pub const APP_DATA_DIR_NAME: str = "Remix Soup Blood"
+pub const APP_DATA_DIR_NAME: str = "Blood Soup"
 pub const MAX_VDJEDIT_BYTES: u64 = 16777216u64
 
 pub fn version() -> str {

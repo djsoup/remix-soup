@@ -4,8 +4,11 @@ import {
   ChevronRight,
   Database,
   Eye,
+  FilePlus2,
   Film,
+  FolderOpen,
   Globe,
+  Library,
   Link2,
   Loader2,
   MessageSquareText,
@@ -89,6 +92,9 @@ interface ProgramMonitorProps {
   onOpenLyricsAcquire: (tab: 'online' | 'ai') => void;
   onAlignFirstLyricToPlayhead: () => void;
   onSyncLyricsToVdj: () => void;
+  onOpenLibrary?: () => void;
+  onOpenFile?: () => void;
+  onNewProject?: () => void;
   onChangeMonitorTab: (tab: 'program' | 'source' | 'lyrics') => void;
   onChangeBaseStemMode: (mode: StemMode) => void;
   onLinkBaseStems: () => void;
@@ -149,6 +155,9 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
   onOpenLyricsAcquire,
   onAlignFirstLyricToPlayhead,
   onSyncLyricsToVdj,
+  onOpenLibrary,
+  onOpenFile,
+  onNewProject,
   onChangeMonitorTab,
   onChangeBaseStemMode,
   onLinkBaseStems,
@@ -539,17 +548,52 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
 
           {!anyVisibleOverlay && !baseIsVideo && (
             <div className="viewport-placeholder">
-              <Film size={32} className="text-muted" />
-              <div className="placeholder-title">
-                {baseSourcePath
-                  ? baseSourcePath.split(/[\\/]/).pop()
-                  : 'Open a .vdjedit file or pick a base track'}
-              </div>
-              <div className="placeholder-sub">
-                {waveformError
-                  ? waveformError
-                  : 'No visible video clip at playhead — drag a video clip onto V1/V2'}
-              </div>
+              {baseSourcePath ? (
+                <>
+                  <Film size={32} className="text-muted" />
+                  <div className="placeholder-title">
+                    {baseSourcePath.split(/[\\/]/).pop()}
+                  </div>
+                  <div className="placeholder-sub">
+                    {waveformError
+                      ? waveformError
+                      : 'No visible video clip at playhead — drag a video clip onto V1/V2'}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <img src="./icon.png" alt="Blood Soup" className="empty-brand-icon" />
+                  <div className="placeholder-title">Blood Soup Studio</div>
+                  <div className="empty-brand-tagline">Bone-Clean Edits. Blood-Fast Engine.</div>
+                  <div className="placeholder-sub">
+                    {waveformError
+                      ? waveformError
+                      : 'Open a VirtualDJ song, edit file, or start a fresh .vdjedit timeline.'}
+                  </div>
+                  {(onOpenLibrary || onOpenFile || onNewProject) && (
+                    <div className="bs-empty-actions">
+                      {onOpenLibrary && (
+                        <button className="btn btn-primary" onClick={onOpenLibrary}>
+                          <Library size={14} />
+                          <span>Browse VDJ Songs</span>
+                        </button>
+                      )}
+                      {onOpenFile && (
+                        <button className="btn btn-accent-soft" onClick={onOpenFile}>
+                          <FolderOpen size={14} />
+                          <span>Open .vdjedit</span>
+                        </button>
+                      )}
+                      {onNewProject && (
+                        <button className="btn btn-ghost" onClick={onNewProject}>
+                          <FilePlus2 size={14} />
+                          <span>New Project</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           )}
 
@@ -926,12 +970,14 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
       {/* Program Transport + Dual Audio Mix Bar */}
       <div className="transport-bar">
         <div className="transport-timecodes">
-          <span className="timecode-main">{formatTimecode(currentTime)}</span>
-          <span className="timecode-slash">/</span>
-          <span className="timecode-total">{formatTimecode(duration)}</span>
-          <span className="barbeat-pill" title="Bar.Beat position">
-            Bar {formatBarsBeats(currentTime, beatDuration, phase)}
-          </span>
+          <div className="transport-lcd-group">
+            <span className="timecode-main">{formatTimecode(currentTime)}</span>
+            <span className="timecode-slash">/</span>
+            <span className="timecode-total">{formatTimecode(duration)}</span>
+            <span className="barbeat-pill" title="Bar.Beat position">
+              Bar {formatBarsBeats(currentTime, beatDuration, phase)}
+            </span>
+          </div>
         </div>
 
         <div className="transport-controls">
