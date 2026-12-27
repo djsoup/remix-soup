@@ -24,6 +24,7 @@ import {
 import type { SnapDivision } from '../../shared/types';
 import { formatTimecode } from '../../shared/timelineMath';
 import { computeNextVersionedPath } from '../../shared/vdjedit';
+import { NumericInput } from './NumericInput';
 
 interface HeaderBarProps {
   currentFilePath: string | null;
@@ -252,20 +253,15 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       <div className="header-right">
         <label className="compact-control" title="Track BPM (VirtualDJ beatgrid)">
           <span className="compact-label">BPM</span>
-          <input
-            type="number"
+          <NumericInput
             className="bpm-input"
-            value={bpm > 0 ? Number(bpm.toFixed(2)) : ''}
-            min={40}
-            max={240}
+            value={bpm > 0 ? bpm : 120}
+            min={30}
+            max={300}
             step={0.1}
+            decimals={2}
             placeholder="120"
-            onChange={(e) => {
-              const v = parseFloat(e.target.value);
-              if (Number.isFinite(v) && v >= 30 && v <= 300) {
-                onChangeBpm(v);
-              }
-            }}
+            onCommit={onChangeBpm}
           />
         </label>
 

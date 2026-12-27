@@ -675,10 +675,13 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): PlaybackEngineSt
 
         if (isActiveSlot) {
           const audioGain = getLayerAudioGain(layerIdx);
-          vid.muted = audioGain.muted;
-          if (!audioGain.muted) vid.volume = audioGain.volume;
-          if (isPlayingRef.current || pending.autoPlay) {
+          const hasLayerStemAudio = Boolean(layerStemUrlsRef.current[layerIdx]);
+          vid.muted = hasLayerStemAudio || audioGain.muted;
+          if (!vid.muted) vid.volume = audioGain.volume;
+          if (isPlayingRef.current) {
             vid.play().catch(() => {});
+          } else if (!vid.paused) {
+            vid.pause();
           }
         } else {
           vid.muted = true;
@@ -718,6 +721,8 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): PlaybackEngineSt
         if (!gain.muted) el.volume = gain.volume;
         if (isPlayingRef.current && !gain.muted) {
           el.play().catch(() => {});
+        } else if (!el.paused) {
+          el.pause();
         }
       };
       el.addEventListener('loadedmetadata', onLoaded);
