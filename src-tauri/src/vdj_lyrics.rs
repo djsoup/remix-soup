@@ -659,8 +659,13 @@ pub fn sync_lyrics_to_vdj_extra_db(args: SyncLyricsArgs) -> SyncLyricsToVdjResul
 
     let mut target_db_path: Option<String> = None;
     if let Some(ref existing) = args.existing_db_path {
-        if existing.to_lowercase().ends_with("extra.db") && Path::new(existing).is_file() {
-            target_db_path = Some(existing.clone());
+        let norm_existing = normalize_path_str(existing);
+        if extra_dbs
+            .iter()
+            .any(|cand| cand.eq_ignore_ascii_case(&norm_existing))
+            && Path::new(&norm_existing).is_file()
+        {
+            target_db_path = Some(norm_existing);
         }
     }
     if target_db_path.is_none() {

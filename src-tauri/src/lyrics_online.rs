@@ -196,6 +196,7 @@ pub fn rank_online_candidates(candidates: &mut [OnlineLyricsCandidate]) {
 
 fn build_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
+        .https_only(true)
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|e| format!("Failed to initialize HTTP client: {e}"))

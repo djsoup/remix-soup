@@ -12,12 +12,13 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rand::RngCore;
 use regex::{NoExpand, Regex};
 use reqwest::header::{ACCEPT, AUTHORIZATION, LOCATION, USER_AGENT};
 use reqwest::redirect::Policy;
@@ -339,31 +340,79 @@ fn rewrite_manifest_platform_urls(
     Ok(())
 }
 
+fn validate_github_api_asset_url(raw_url: &str) -> Result<(), String> {
+    let parsed = Url::parse(raw_url).map_err(|e| format!("Invalid GitHub asset URL: {e}"))?;
+    if parsed.scheme() != "https" {
+        return Err("GitHub asset URL must use https://.".to_string());
+    }
+    if parsed.host_str() != Some("api.github.com") {
+        return Err("GitHub asset URL must target api.github.com.".to_string());
+    }
+    Ok(())
+}
+
 fn serve_manifest_once(json_body: String) -> Result<Url, String> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|e| format!("Failed to bind local updater loopback: {e}"))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("Failed to configure updater loopback timeout: {e}"))?;
     let port = listener
         .local_addr()
         .map_err(|e| format!("Failed to read loopback address: {e}"))?
         .port();
 
+    let mut rand_bytes = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut rand_bytes);
+    let token = hex::encode(rand_bytes);
+    let expected_path = format!("/{token}/latest.json");
+    let expected_path_thread = expected_path.clone();
+
     thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-            let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf);
-            let bytes = json_body.as_bytes();
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-                bytes.len()
-            );
-            let _ = stream.write_all(resp.as_bytes());
-            let _ = stream.write_all(bytes);
-            let _ = stream.flush();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let req_path = req
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("");
+                    if req_path == expected_path_thread {
+                        let bytes = json_body.as_bytes();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                            bytes.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.write_all(bytes);
+                        let _ = stream.flush();
+                        break;
+                    } else {
+                        let body = b"Forbidden";
+                        let resp = format!(
+                            "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.write_all(body);
+                        let _ = stream.flush();
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(25));
+                }
+                Err(_) => break,
+            }
         }
     });
 
-    Url::parse(&format!("http://127.0.0.1:{port}/latest.json"))
+    Url::parse(&format!("http://127.0.0.1:{port}{expected_path}"))
         .map_err(|e| format!("Invalid loopback URL: {e}"))
 }
 
@@ -373,6 +422,7 @@ async fn resolve_asset_download_url(
     token: &str,
     user_agent: &str,
 ) -> Result<String, String> {
+    validate_github_api_asset_url(asset_api_url)?;
     let resp = no_redirect_client
         .get(asset_api_url)
         .header(AUTHORIZATION, format!("Bearer {token}"))
@@ -501,10 +551,12 @@ async fn check_for_update(
 
     let user_agent = format!("remix-soup/{current_str}");
     let api_client = reqwest::Client::builder()
+        .https_only(true)
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
     let no_redirect_client = reqwest::Client::builder()
+        .https_only(true)
         .redirect(Policy::none())
         .timeout(Duration::from_secs(20))
         .build()
@@ -795,16 +847,35 @@ async fn open_vdj_edit_dialog(app: tauri::AppHandle) -> Result<Option<FileConten
     Ok(Some(FileContentResult { file_path, content }))
 }
 
+const MAX_VDJEDIT_BYTES: u64 = 16 * 1024 * 1024;
+
+fn validate_vdjedit_path(file_path: &str) -> Result<PathBuf, String> {
+    let trimmed = file_path.trim();
+    if trimmed.is_empty() {
+        return Err("File path is empty.".to_string());
+    }
+    if !trimmed.to_lowercase().ends_with(".vdjedit") {
+        return Err("Only .vdjedit files are permitted for direct text read/write.".to_string());
+    }
+    Ok(PathBuf::from(trimmed))
+}
+
 #[tauri::command]
 async fn read_text_file(file_path: String) -> Result<FileContentResult, String> {
-    let fp = file_path.clone();
     tokio::task::spawn_blocking(move || {
-        let content = fs::read_to_string(&fp).map_err(|e| e.to_string())?;
-        if fp.to_lowercase().ends_with(".vdjedit") {
-            remember_vdj_edit_file(&fp, Some(&content));
+        let path = validate_vdjedit_path(&file_path)?;
+        let meta = fs::metadata(&path).map_err(|e| e.to_string())?;
+        if meta.len() > MAX_VDJEDIT_BYTES {
+            return Err(format!(
+                "Refusing to read .vdjedit larger than {} MB.",
+                MAX_VDJEDIT_BYTES / (1024 * 1024)
+            ));
         }
+        let content = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let norm = path.to_string_lossy().to_string();
+        remember_vdj_edit_file(&norm, Some(&content));
         Ok(FileContentResult {
-            file_path: fp,
+            file_path: norm,
             content,
         })
     })
@@ -864,11 +935,17 @@ async fn save_vdj_edit_dialog(
 #[tauri::command]
 async fn write_text_file(file_path: String, content: String) -> Result<FilePathResult, String> {
     tokio::task::spawn_blocking(move || {
-        write_text_file_atomic(Path::new(&file_path), &content)?;
-        if file_path.to_lowercase().ends_with(".vdjedit") {
-            remember_vdj_edit_file(&file_path, Some(&content));
+        let path = validate_vdjedit_path(&file_path)?;
+        if content.len() as u64 > MAX_VDJEDIT_BYTES {
+            return Err(format!(
+                "Refusing to write .vdjedit larger than {} MB.",
+                MAX_VDJEDIT_BYTES / (1024 * 1024)
+            ));
         }
-        Ok(FilePathResult { file_path })
+        write_text_file_atomic(&path, &content)?;
+        let norm = path.to_string_lossy().to_string();
+        remember_vdj_edit_file(&norm, Some(&content));
+        Ok(FilePathResult { file_path: norm })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1428,6 +1505,8 @@ pub fn run() {
             .always_on_top(true)
             .center()
             .visible(true)
+            .on_navigation(|url| is_allowed_webview_url(url))
+            .on_new_window(|_url, _features| NewWindowResponse::Deny)
             .build()?;
             let _ = splash.set_focus();
 
@@ -1707,5 +1786,56 @@ mod tests {
             "http://objects.githubusercontent.com/insecure",
         );
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn validates_vdjedit_paths_only() {
+        assert!(validate_vdjedit_path("D:\\Edits\\Mix.vdjedit").is_ok());
+        assert!(validate_vdjedit_path("/tmp/demo.VDJEDIT").is_ok());
+        assert!(validate_vdjedit_path("   ").is_err());
+        assert!(validate_vdjedit_path("C:\\Windows\\System32\\cmd.exe").is_err());
+        assert!(validate_vdjedit_path("/etc/passwd").is_err());
+    }
+
+    #[test]
+    fn validates_github_api_asset_url() {
+        assert!(validate_github_api_asset_url(
+            "https://api.github.com/repos/djsoup/remix-soup/releases/assets/123"
+        )
+        .is_ok());
+        assert!(validate_github_api_asset_url(
+            "http://api.github.com/repos/djsoup/remix-soup/releases/assets/123"
+        )
+        .is_err());
+        assert!(validate_github_api_asset_url(
+            "https://evil.example/repos/djsoup/remix-soup/releases/assets/123"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn serve_manifest_once_requires_token() {
+        let body = r#"{"version":"1.0.99"}"#.to_string();
+        let url = serve_manifest_once(body.clone()).unwrap();
+        let host = format!(
+            "{}:{}",
+            url.host_str().unwrap(),
+            url.port_or_known_default().unwrap()
+        );
+        let send = |path: &str| -> String {
+            let mut s = std::net::TcpStream::connect(&host).unwrap();
+            let req = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+            s.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            s.read_to_string(&mut resp).unwrap();
+            resp
+        };
+
+        let bad = send("/latest.json");
+        assert!(bad.starts_with("HTTP/1.1 403 Forbidden"));
+
+        let good = send(url.path());
+        assert!(good.starts_with("HTTP/1.1 200 OK"));
+        assert!(good.ends_with(&body));
     }
 }
