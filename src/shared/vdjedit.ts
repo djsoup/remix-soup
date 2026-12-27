@@ -336,14 +336,29 @@ export function extractVideoFxClipsFromCues(
     sliderValue?: number;
     sliders?: Record<number, number>;
     name?: string;
+    customOnAction?: string;
   };
   const openByKey = new Map<string, OpenFx>();
   const clips: VideoFxActionClip[] = [];
 
-  const finalizeOpen = (start: OpenFx, endPos: number) => {
+  const finalizeOpen = (start: OpenFx, endPos: number, customOffAction?: string) => {
     const srcStart = unmapPoiPositionFromAudioEdits(start.pos, audioEdits);
     const srcEnd = unmapPoiPositionFromAudioEdits(endPos, audioEdits);
     if (srcEnd <= srcStart + 0.01) return;
+    if (start.syntax === 'custom') {
+      clips.push({
+        id: createClipId('vfx'),
+        preset: 'custom',
+        vdjName: start.vdjName,
+        label: start.name || start.vdjName,
+        pos: srcStart,
+        length: srcEnd - srcStart,
+        syntax: 'custom',
+        customOnAction: start.customOnAction ?? '',
+        customOffAction: customOffAction ?? '',
+      });
+      return;
+    }
     const presetId = matchPresetFromVdjName(start.vdjName);
     const presetDef = getVideoFxPreset(presetId);
     clips.push({
@@ -364,7 +379,33 @@ export function extractVideoFxClipsFromCues(
 
   for (const cue of actionCues) {
     const parsed = parseVdjFxActionString(cue.action!);
-    if (!parsed) continue;
+    if (!parsed) {
+      const customMatch = cue.name?.match(/^(.+?)\s+(On|Off)\s*\(VDJFX\)$/i);
+      if (!customMatch) continue;
+      const rawLabel = customMatch[1].trim();
+      const state = customMatch[2].toLowerCase() as 'on' | 'off';
+      const key = `custom:${rawLabel.toLowerCase()}`;
+      if (state === 'on') {
+        const existing = openByKey.get(key);
+        if (existing) {
+          finalizeOpen(existing, cue.pos);
+        }
+        openByKey.set(key, {
+          pos: cue.pos,
+          vdjName: rawLabel,
+          syntax: 'custom',
+          name: rawLabel,
+          customOnAction: cue.action!,
+        });
+      } else {
+        const start = openByKey.get(key);
+        if (start) {
+          finalizeOpen(start, cue.pos, cue.action!);
+          openByKey.delete(key);
+        }
+      }
+      continue;
+    }
     const key = parsed.vdjName.toLowerCase();
 
     if (parsed.state === 'on') {
@@ -780,7 +821,7 @@ export function injectVideoFxPoisIntoDbi(
   });
 
   const insertBlock = `${allPois.map((p) => p.line).join('\r\n')}\r\n\t</dbi>`;
-  return xml.replace(/[ \t]*<\/dbi>\s*$/i, insertBlock);
+  return xml.replace(/[ \t]*<\/dbi>\s*$/i, () => insertBlock);
 }
 
 function encodeBase64Utf8(str: string): string {
@@ -927,8 +968,11 @@ export function serializeVdjEditXml(
       });
 
     const encoder = new TextEncoder();
-    const pass1 = stampSize(result, encoder.encode(result).length);
-    result = stampSize(pass1, encoder.encode(pass1).length);
+    for (let iter = 0; iter < 5; iter++) {
+      const byteLen = encoder.encode(result).length;
+      result = stampSize(result, byteLen);
+      if (encoder.encode(result).length === byteLen) break;
+    }
   }
 
   return result;
