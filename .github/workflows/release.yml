@@ -196,15 +196,234 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-      - name: Build and verify Windows Installer (.exe) & Portable (.zip)
+      - name: Configure Blood and LLVM toolchain
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          & .\scripts\build-blood-release.ps1 `
-            -Version "${{ needs.version.outputs.version }}" `
-            -Tag "${{ needs.version.outputs.tag }}" `
-            -InstallerName "${{ needs.version.outputs.win_installer_filename }}" `
-            -PortableName "${{ needs.version.outputs.win_portable_filename }}"
+          $bloodDir = $null
+          if ($env:BLOOD_BIN) {
+            $cand = if (Test-Path $env:BLOOD_BIN -PathType Leaf) { $env:BLOOD_BIN } else { Join-Path $env:BLOOD_BIN 'blood.exe' }
+            if (Test-Path $cand -PathType Leaf) { $bloodDir = Split-Path -Parent (Resolve-Path $cand).Path }
+          }
+          if (-not $bloodDir) {
+            $cmd = Get-Command blood.exe -ErrorAction SilentlyContinue
+            if ($cmd -and $cmd.Source) { $bloodDir = Split-Path -Parent $cmd.Source }
+          }
+          if (-not $bloodDir) {
+            foreach ($dir in @((if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\Blood\bin' }), 'C:\Program Files\Blood\bin')) {
+              if ($dir -and (Test-Path (Join-Path $dir 'blood.exe') -PathType Leaf)) {
+                $bloodDir = (Resolve-Path $dir).Path
+                break
+              }
+            }
+          }
+          if (-not $bloodDir) {
+            $match = Get-ChildItem -Path 'C:\Users\*\AppData\Local\Programs\Blood\bin\blood.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($match) { $bloodDir = $match.DirectoryName }
+          }
+          if (-not $bloodDir) { throw 'blood.exe not found on self-hosted Windows runner. Install Blood v0.0.24 or set BLOOD_BIN.' }
+
+          $llvmDir = $null
+          if ($env:LLVM_BIN) {
+            $cand = if (Test-Path $env:LLVM_BIN -PathType Leaf) { $env:LLVM_BIN } else { Join-Path $env:LLVM_BIN 'clang.exe' }
+            if (Test-Path $cand -PathType Leaf) { $llvmDir = Split-Path -Parent (Resolve-Path $cand).Path }
+          }
+          if (-not $llvmDir) {
+            $cmd = Get-Command clang.exe -ErrorAction SilentlyContinue
+            if ($cmd -and $cmd.Source) { $llvmDir = Split-Path -Parent $cmd.Source }
+          }
+          if (-not $llvmDir) {
+            foreach ($dir in @('C:\Program Files\LLVM\bin', 'C:\Program Files (x86)\LLVM\bin')) {
+              if (Test-Path (Join-Path $dir 'clang.exe') -PathType Leaf) {
+                $llvmDir = (Resolve-Path $dir).Path
+                break
+              }
+            }
+          }
+          if (-not $llvmDir) { throw 'clang.exe not found on self-hosted Windows runner. Install LLVM/Clang or set LLVM_BIN.' }
+
+          $env:PATH = "$bloodDir;$llvmDir;$env:PATH"
+          Add-Content -Path $env:GITHUB_PATH -Value $bloodDir
+          Add-Content -Path $env:GITHUB_PATH -Value $llvmDir
+          blood --version
+          if ($LASTEXITCODE -ne 0) { throw 'blood --version failed' }
+          clang --version
+          if ($LASTEXITCODE -ne 0) { throw 'clang --version failed' }
+      - name: Locate or download NSIS (makensis.exe)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $makensis = $null
+          if ($env:NSIS_MAKENSIS -and (Test-Path $env:NSIS_MAKENSIS -PathType Leaf)) {
+            $makensis = (Resolve-Path $env:NSIS_MAKENSIS).Path
+          }
+          if (-not $makensis) {
+            $cmd = Get-Command makensis.exe -ErrorAction SilentlyContinue
+            if ($cmd -and $cmd.Source -and (Test-Path $cmd.Source -PathType Leaf)) {
+              $makensis = $cmd.Source
+            }
+          }
+          if (-not $makensis) {
+            $roots = @()
+            if ($env:LOCALAPPDATA) { $roots += Join-Path $env:LOCALAPPDATA 'tauri' }
+            $roots += 'C:\Program Files (x86)\NSIS'
+            $roots += 'C:\Program Files\NSIS'
+            foreach ($root in $roots) {
+              if ($root -and (Test-Path $root)) {
+                $hit = Get-ChildItem -Path $root -Filter 'makensis.exe' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($hit) { $makensis = $hit.FullName; break }
+              }
+            }
+          }
+          if (-not $makensis) {
+            foreach ($pattern in @('C:\Users\*\AppData\Local\tauri', 'C:\Users\*\AppData\Local\Programs\NSIS')) {
+              $dirs = Get-Item -Path $pattern -ErrorAction SilentlyContinue
+              foreach ($d in $dirs) {
+                $hit = Get-ChildItem -Path $d.FullName -Filter 'makensis.exe' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($hit) { $makensis = $hit.FullName; break }
+              }
+              if ($makensis) { break }
+            }
+          }
+          if (-not $makensis) {
+            Write-Host 'makensis.exe not found locally; downloading portable NSIS 3.x...'
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            $nsisDir = Join-Path $env:RUNNER_TEMP 'nsis'
+            $zipPath = Join-Path $env:RUNNER_TEMP 'nsis-3.zip'
+            if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+            if (Test-Path $nsisDir) { Remove-Item -Recurse -Force $nsisDir }
+            New-Item -ItemType Directory -Force -Path $nsisDir | Out-Null
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3/nsis-3.zip' -OutFile $zipPath
+            Expand-Archive -Path $zipPath -DestinationPath $nsisDir -Force
+            Remove-Item -Force $zipPath -ErrorAction SilentlyContinue
+            $hit = Get-ChildItem -Path $nsisDir -Filter 'makensis.exe' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($hit) { $makensis = $hit.FullName }
+          }
+          if (-not $makensis) { throw 'makensis.exe could not be located or downloaded.' }
+          Write-Host "Using NSIS: $makensis"
+          & $makensis /VERSION
+          if ($LASTEXITCODE -ne 0) { throw "makensis /VERSION failed with exit code $LASTEXITCODE" }
+          Add-Content -Path $env:GITHUB_ENV -Value "NSIS_MAKENSIS=$makensis"
+      - name: Install dependencies, stamp version & build React UI
+        shell: powershell
+        env:
+          VER: ${{ needs.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm.cmd install --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw "npm install failed with exit code $LASTEXITCODE" }
+          node .github/scripts/stamp-version.mjs
+          if ($LASTEXITCODE -ne 0) { throw "stamp-version.mjs failed with exit code $LASTEXITCODE" }
+          npm.cmd run build
+          if ($LASTEXITCODE -ne 0) { throw "npm run build failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path 'dist\index.html')) { throw 'Frontend build missing dist\index.html' }
+      - name: Compile & smoke-test Blood server
+        shell: powershell
+        env:
+          VER: ${{ needs.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path 'remix-soup-blood.exe') { Remove-Item -Force 'remix-soup-blood.exe' }
+          blood build remix_server.main -o remix-soup-blood.exe
+          if ($LASTEXITCODE -ne 0) { throw "blood build failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path 'remix-soup-blood.exe')) { throw 'Expected remix-soup-blood.exe missing' }
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          try {
+            $helpOut = (& .\remix-soup-blood.exe --help 2>&1 | Out-String)
+            $helpCode = $LASTEXITCODE
+          } finally {
+            $ErrorActionPreference = $prevEap
+          }
+          if ($helpCode -ne 0) { throw "remix-soup-blood.exe --help failed with exit code $helpCode" }
+          if ($helpOut -notmatch [regex]::Escape("v$env:VER-blood")) {
+            throw "Unexpected --help version output:`n$helpOut"
+          }
+          Write-Host "Smoke-test passed for v$env:VER-blood"
+      - name: Package & verify Portable ZIP and NSIS Installer
+        shell: powershell
+        env:
+          VER: ${{ needs.version.outputs.version }}
+          TAG: ${{ needs.version.outputs.tag }}
+          INSTALLER_NAME: ${{ needs.version.outputs.win_installer_filename }}
+          PORTABLE_NAME: ${{ needs.version.outputs.win_portable_filename }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repoRoot = (Get-Location).Path
+          $stageDir = Join-Path $repoRoot 'release-stage'
+          $outDir = Join-Path $repoRoot 'release-dist'
+          $iconPath = Join-Path $repoRoot 'src-tauri\icons\icon.ico'
+          $nsiPath = Join-Path $repoRoot 'installer\remix-soup-blood.nsi'
+
+          if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
+          if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          Copy-Item (Join-Path $repoRoot 'remix-soup-blood.exe') (Join-Path $stageDir 'remix-soup-blood.exe') -Force
+          Copy-Item (Join-Path $repoRoot 'dist') (Join-Path $stageDir 'dist') -Recurse -Force
+          if (-not (Test-Path $iconPath)) { throw "Installer icon not found at $iconPath" }
+          Copy-Item $iconPath (Join-Path $stageDir 'icon.ico') -Force
+
+          $readmeLines = @(
+            "Remix Soup (Blood Edition) - $env:TAG",
+            "====================================",
+            "",
+            "Usage:",
+            "  Double-click remix-soup-blood.exe to launch Remix Soup in a dedicated",
+            "  Microsoft Edge app window backed by the local Blood HTTP/SSE server.",
+            "",
+            "Command-line options:",
+            "  --port <n>      TCP port to bind on 127.0.0.1 (default: 0 = ephemeral)",
+            "  --dist <dir>    Override path to built frontend dist/ directory",
+            "  --no-launch     Start the server without opening Microsoft Edge",
+            "  -h, --help      Show usage and version",
+            "",
+            "Requirements:",
+            "  - Windows 10/11 (x64)",
+            "  - Microsoft Edge (for the desktop app window)",
+            "  - Optional: FFmpeg / FFprobe for fast-seek proxy cache and .vdjstems",
+            "",
+            "User data & caches are stored in %APPDATA%\vdj-video-nle\ / %APPDATA%\Remix Soup Blood\."
+          )
+          Set-Content -Path (Join-Path $stageDir 'README.txt') -Value ($readmeLines -join "`r`n") -Encoding UTF8
+
+          $portablePath = Join-Path $outDir $env:PORTABLE_NAME
+          Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $portablePath -CompressionLevel Optimal -Force
+
+          $installerPath = Join-Path $outDir $env:INSTALLER_NAME
+          $nsiArgs = @(
+            '/V2',
+            "/DPRODUCT_VERSION=$env:VER",
+            "/DPRODUCT_VERSION_4=$env:VER.0",
+            "/DSTAGING_DIR=$stageDir",
+            "/DOUT_FILE=$installerPath",
+            "/DICON_FILE=$iconPath",
+            $nsiPath
+          )
+          & $env:NSIS_MAKENSIS @nsiArgs
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
+
+          $portableInfo = Get-Item $portablePath
+          if ($portableInfo.Length -le 100KB) { throw "Portable archive too small: $($portableInfo.Length) bytes" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($portablePath)
+          try {
+            $entryNames = @($zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
+            if ($entryNames -notcontains 'remix-soup-blood.exe') { throw 'Portable archive missing remix-soup-blood.exe' }
+            if ($entryNames -notcontains 'dist/index.html') { throw 'Portable archive missing dist/index.html' }
+          } finally {
+            $zip.Dispose()
+          }
+
+          $installerInfo = Get-Item $installerPath
+          if ($installerInfo.Length -le 100KB) { throw "Installer too small: $($installerInfo.Length) bytes" }
+          $actualVersion = (Get-Item $installerPath).VersionInfo.ProductVersion
+          if (-not $actualVersion -or -not $actualVersion.StartsWith($env:VER)) {
+            throw "Installer ProductVersion '$actualVersion' does not start with '$env:VER'"
+          }
+          Write-Host "Verified portable:  $portablePath ($($portableInfo.Length) bytes)"
+          Write-Host "Verified installer: $installerPath ($($installerInfo.Length) bytes, ProductVersion=$actualVersion)"
       - uses: actions/upload-artifact@v6
         with:
           name: Remix-Soup-Blood-Windows

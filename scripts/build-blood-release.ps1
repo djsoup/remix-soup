@@ -75,18 +75,57 @@ if (-not $LlvmDir) {
 }
 $env:PATH = "$LlvmDir;$env:PATH"
 
-$NsisCandidates = @()
-if ($env:LOCALAPPDATA) { $NsisCandidates += Join-Path $env:LOCALAPPDATA 'tauri\NSIS' }
-$NsisCandidates += 'C:\Program Files (x86)\NSIS'
-$NsisCandidates += 'C:\Program Files\NSIS'
-$NsisDir = Resolve-ToolDir -ExeName 'makensis.exe' -EnvOverride $env:NSIS_MAKENSIS -CandidateDirs $NsisCandidates -WildcardExes @(
-    'C:\Users\*\AppData\Local\tauri\NSIS\makensis.exe',
-    'C:\Users\*\AppData\Local\Programs\NSIS\makensis.exe'
-)
-if (-not $NsisDir) {
-    throw 'makensis.exe not found. Install NSIS 3.x or set NSIS_MAKENSIS.'
+function Resolve-MakensisExe {
+    param([string]$EnvOverride)
+    if (-not [string]::IsNullOrWhiteSpace($EnvOverride) -and (Test-Path $EnvOverride -PathType Leaf)) {
+        return (Resolve-Path $EnvOverride).Path
+    }
+    $cmd = Get-Command 'makensis.exe' -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source -and (Test-Path $cmd.Source -PathType Leaf)) {
+        return $cmd.Source
+    }
+    $roots = @()
+    if ($env:LOCALAPPDATA) { $roots += Join-Path $env:LOCALAPPDATA 'tauri' }
+    $roots += 'C:\Program Files (x86)\NSIS'
+    $roots += 'C:\Program Files\NSIS'
+    foreach ($root in $roots) {
+        if ($root -and (Test-Path $root)) {
+            $hit = Get-ChildItem -Path $root -Filter 'makensis.exe' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($hit) { return $hit.FullName }
+        }
+    }
+    foreach ($pattern in @('C:\Users\*\AppData\Local\tauri', 'C:\Users\*\AppData\Local\Programs\NSIS')) {
+        $dirs = Get-Item -Path $pattern -ErrorAction SilentlyContinue
+        foreach ($d in $dirs) {
+            $hit = Get-ChildItem -Path $d.FullName -Filter 'makensis.exe' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($hit) { return $hit.FullName }
+        }
+    }
+    $nsisCache = Join-Path $env:TEMP 'remix-soup-nsis'
+    $existing = if (Test-Path $nsisCache) {
+        Get-ChildItem -Path $nsisCache -Filter 'makensis.exe' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    } else { $null }
+    if ($existing) { return $existing.FullName }
+
+    Write-Host '[blood-release] makensis.exe not found locally; downloading portable NSIS 3.x...'
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $zipPath = Join-Path $env:TEMP 'remix-soup-nsis.zip'
+    if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+    if (Test-Path $nsisCache) { Remove-Item -Recurse -Force $nsisCache }
+    New-Item -ItemType Directory -Force -Path $nsisCache | Out-Null
+    Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3/nsis-3.zip' -OutFile $zipPath
+    Expand-Archive -Path $zipPath -DestinationPath $nsisCache -Force
+    Remove-Item -Force $zipPath -ErrorAction SilentlyContinue
+    $downloaded = Get-ChildItem -Path $nsisCache -Filter 'makensis.exe' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($downloaded) { return $downloaded.FullName }
+    return $null
 }
-$MakensisExe = Join-Path $NsisDir 'makensis.exe'
+
+$MakensisExe = Resolve-MakensisExe -EnvOverride $env:NSIS_MAKENSIS
+if (-not $MakensisExe) {
+    throw 'makensis.exe not found and portable NSIS download failed. Install NSIS 3.x or set NSIS_MAKENSIS.'
+}
+$NsisDir = Split-Path -Parent $MakensisExe
 
 Write-Host "[blood-release] Blood: $BloodDir"
 Write-Host "[blood-release] LLVM:  $LlvmDir"

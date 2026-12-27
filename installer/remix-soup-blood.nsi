@@ -29,14 +29,6 @@ OutFile "${OUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\Remix Soup Blood"
 InstallDirRegKey HKCU "Software\Remix Soup Blood" "InstallDir"
 
-VIProductVersion "${PRODUCT_VERSION_4}"
-VIAddVersionKey /LANG=1033 "ProductName" "Remix Soup (Blood Edition)"
-VIAddVersionKey /LANG=1033 "FileDescription" "Remix Soup (Blood Edition) Installer"
-VIAddVersionKey /LANG=1033 "CompanyName" "djsoup"
-VIAddVersionKey /LANG=1033 "ProductVersion" "${PRODUCT_VERSION}"
-VIAddVersionKey /LANG=1033 "FileVersion" "${PRODUCT_VERSION}"
-VIAddVersionKey /LANG=1033 "LegalCopyright" "Copyright (c) djsoup"
-
 !define MUI_ICON "${ICON_FILE}"
 !define MUI_UNICON "${ICON_FILE}"
 !define MUI_ABORTWARNING
@@ -53,6 +45,14 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "Copyright (c) djsoup"
 !insertmacro MUI_UNPAGE_INSTFILES
 
 !insertmacro MUI_LANGUAGE "English"
+
+VIProductVersion "${PRODUCT_VERSION_4}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "ProductName" "Remix Soup (Blood Edition)"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "FileDescription" "Remix Soup (Blood Edition) Installer"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "CompanyName" "djsoup"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "ProductVersion" "${PRODUCT_VERSION}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "FileVersion" "${PRODUCT_VERSION}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "LegalCopyright" "Copyright (c) djsoup"
 
 Section "Remix Soup (Blood Edition)" SecCore
   SectionIn RO
