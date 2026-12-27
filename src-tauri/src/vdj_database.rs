@@ -487,6 +487,14 @@ fn read_database_cached(db_path: &str) -> Option<String> {
     Some(content)
 }
 
+fn cross_platform_file_name(path: &str) -> String {
+    path.rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(path)
+        .to_string()
+}
+
 /// Fast non-regex scanner using `.vdjedit"` substring search.
 pub fn extract_vdj_edits_from_database_xml(content: &str) -> Vec<VdjLibraryEditEntry> {
     let mut results = Vec::new();
@@ -539,10 +547,7 @@ pub fn extract_vdj_edits_from_database_xml(content: &str) -> Vec<VdjLibraryEditE
             _ => (false, meta.file_size.unwrap_or(0)),
         };
 
-        let file_name = Path::new(&fp)
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| fp.clone());
+        let file_name = cross_platform_file_name(&fp);
 
         results.push(VdjLibraryEditEntry {
             file_path: fp,
@@ -684,10 +689,7 @@ pub fn remember_vdj_edit_file(file_path: &str, xml_content: Option<&str>) {
         Some(parse_song_block(m.as_str(), &normalized))
     });
 
-    let file_name = Path::new(&normalized)
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| normalized.clone());
+    let file_name = cross_platform_file_name(&normalized);
 
     let mut state = db_state().lock().unwrap();
     let cache = ensure_disk_cache_loaded(&mut state);
@@ -760,10 +762,7 @@ pub fn rename_vdj_edit_in_cache(old_path: &str, new_path: &str, xml_content: Opt
         }
         if let Some(mut e) = prev_edit {
             e.file_path = new_norm.clone();
-            e.file_name = Path::new(&new_norm)
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| new_norm.clone());
+            e.file_name = cross_platform_file_name(&new_norm);
             e.exists = true;
             cache.edits.insert(new_key, e);
         }
@@ -1125,10 +1124,7 @@ pub fn extract_all_songs_from_database_xml(content: &str) -> Vec<VdjLibrarySongE
             audio_sig = attr_value_fast(a, "AudioSig");
         }
 
-        let file_name = Path::new(&norm_fp)
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| norm_fp.clone());
+        let file_name = cross_platform_file_name(&norm_fp);
 
         out.push(VdjLibrarySongEntry {
             file_path: norm_fp,

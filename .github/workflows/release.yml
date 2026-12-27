@@ -116,6 +116,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
+      # Once package-lock.json is committed from a workstation with registry access, switch to `npm ci`.
       - name: Install dependencies
         run: npm install --no-audit --no-fund
       - name: Typecheck
@@ -124,13 +125,6 @@ jobs:
         run: npm test
       - name: Production Vite build
         run: npm run build
-      - name: Upload package-lock.json
-        if: ${{ hashFiles('package-lock.json') != '' }}
-        uses: actions/upload-artifact@v6
-        with:
-          name: lockfile-npm
-          path: package-lock.json
-          retention-days: 7
 
   rust-tests:
     name: Rust unit tests
@@ -150,15 +144,9 @@ jobs:
       - name: Create placeholder frontend dist
         # tauri::generate_context! embeds ../dist at compile time; tests don't need the real UI.
         run: mkdir -p dist && echo '<!doctype html><title>test</title>' > dist/index.html
+      # Once src-tauri/Cargo.lock is committed from a workstation with registry access, switch to `--locked`.
       - name: cargo test
         run: cargo test --manifest-path src-tauri/Cargo.toml
-      - name: Upload Cargo.lock
-        if: ${{ always() && hashFiles('src-tauri/Cargo.lock') != '' }}
-        uses: actions/upload-artifact@v6
-        with:
-          name: lockfile-cargo
-          path: src-tauri/Cargo.lock
-          retention-days: 7
 
   build-windows:
     name: Build Windows Installer (Tauri NSIS)
