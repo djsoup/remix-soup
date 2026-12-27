@@ -1,0 +1,701 @@
+namespace remix_core
+
+@derive(Eq, Show)
+pub enum PathError {
+    EmptyPath
+    InvalidExtension { expected: str, path: str }
+    InvalidFileName { detail: str }
+}
+
+/// Resolves the current user's home directory from environment variables
+/// (`USERPROFILE`, `HOMEDRIVE` + `HOMEPATH`, or `HOME`).
+pub fn home_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("USERPROFILE") is .Some(up) {
+        let trimmed: str = up.trim()
+        if !trimmed.is_empty() {
+            return .Some(move trimmed)
+        }
+    }
+    if std.sys.Env.var("HOMEDRIVE") is .Some(hd) {
+        if std.sys.Env.var("HOMEPATH") is .Some(hp) {
+            let combined: str = "${hd.trim()}${hp.trim()}"
+            if !combined.is_empty() {
+                return .Some(move combined)
+            }
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(h) {
+        let trimmed: str = h.trim()
+        if !trimmed.is_empty() {
+            return .Some(move trimmed)
+        }
+    }
+    .None
+}
+
+/// Resolves `%LOCALAPPDATA%\Remix Soup Blood` (falling back to `<home>\AppData\Local\Remix Soup Blood`
+/// or `%TEMP%\Remix Soup Blood`). Creates the directory if missing.
+pub fn app_data_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    let base: str = if std.sys.Env.var("LOCALAPPDATA") is .Some(lad) && !lad.trim().is_empty() {
+        lad.trim()
+    } else if home_dir() is .Some(h) {
+        join_win_path(join_win_path(h, "AppData"), "Local")
+    } else if std.sys.Env.var("TEMP") is .Some(t) && !t.trim().is_empty() {
+        t.trim()
+    } else if std.sys.Env.var("TMPDIR") is .Some(t) && !t.trim().is_empty() {
+        t.trim()
+    } else {
+        "."
+    }
+    let dir: str = normalize_path_str(join_win_path(base, APP_DATA_DIR_NAME))
+    match (try std.sys.Fs.make_dir_all(dir)) {
+        .Ok(()) => {}
+        .Err(_) => {}
+    }
+    dir
+}
+
+/// Joins two path segments with a single separator, respecting absolute `child`.
+pub fn join_win_path(parent: str, child: str) -> str {
+    let p: str = parent.trim()
+    let c: str = child.trim()
+    if p.is_empty() { return c }
+    if c.is_empty() { return p }
+    let sep: u8 = if p.contains("\\") || (p.len() >= 2u64 && p.byte(1u64) == ':') {
+        '\\'
+    } else {
+        '/'
+    }
+    let last: u8 = p.byte(p.len() - 1u64)
+    let first: u8 = c.byte(0u64)
+    let p_has_sep: bool = last == '\\' || last == '/'
+    let c_has_sep: bool = first == '\\' || first == '/'
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(p.len() + c.len() + 2u64)
+    out.push_str(p)
+    if !p_has_sep && !c_has_sep {
+        out.push_byte(sep)
+    } else if p_has_sep && c_has_sep {
+        if c.len() > 1u64 {
+            out.push_str(c[1u64..])
+        }
+        return out.to_str() ?? ""
+    }
+    out.push_str(c)
+    out.to_str() ?? ""
+}
+
+/// Normalizes path separators and resolves `.` and `..` segments lexically without touching disk.
+/// Preserves Windows drive prefixes (`C:\...`), UNC prefixes (`\\server\share\...`), and POSIX roots (`/...`).
+pub fn normalize_path_str(raw: str) -> str {
+    let trimmed: str = raw.trim()
+    if trimmed.is_empty() { return "" }
+
+    let is_drive: bool = trimmed.len() >= 2u64
+        && std.text.is_ascii_alpha(trimmed.byte(0u64))
+        && trimmed.byte(1u64) == ':'
+    let is_unc: bool = trimmed.len() >= 2u64
+        && ((trimmed.byte(0u64) == '\\' && trimmed.byte(1u64) == '\\')
+            || (trimmed.byte(0u64) == '/' && trimmed.byte(1u64) == '/'))
+    let use_backslash: bool = is_drive || is_unc || trimmed.contains("\\")
+    let sep_byte: u8 = if use_backslash { '\\' } else { '/' }
+
+    let prefix: str = ""
+    let has_root: bool = false
+    let rest_start: u64 = 0u64
+
+    if is_drive {
+        let drive_ch: u8 = std.text.ascii_upper(trimmed.byte(0u64))
+        let pb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2u64)
+        pb.push_byte(drive_ch)
+        pb.push_byte(':')
+        prefix = pb.to_str() ?? ""
+        rest_start = 2u64
+        if rest_start < trimmed.len()
+            && (trimmed.byte(rest_start) == '\\' || trimmed.byte(rest_start) == '/') {
+            has_root = true
+            rest_start += 1u64
+        }
+    } else if is_unc {
+        prefix = "\\\\"
+        has_root = false
+        rest_start = 2u64
+    } else if trimmed.byte(0u64) == '/' || trimmed.byte(0u64) == '\\' {
+        has_root = true
+        rest_start = 1u64
+    }
+
+    let parts: Vec<str> = []
+    let n: u64 = trimmed.len()
+    loop (i: u64 = rest_start) {
+        if i >= n { break }
+        if trimmed.byte(i) == '\\' || trimmed.byte(i) == '/' {
+            continue(i + 1u64)
+        }
+        let seg_end: u64 = loop (j: u64 = i) {
+            if j >= n || trimmed.byte(j) == '\\' || trimmed.byte(j) == '/' { break j }
+            continue(j + 1u64)
+        }
+        let seg: str = trimmed[i..seg_end].clone()
+        if seg == "." {
+            // skip
+        } else if seg == ".." {
+            if !parts.is_empty() && parts[parts.len() - 1u64] != ".." {
+                // For UNC paths keep at least server & share (first 2 segments)
+                if !is_unc || parts.len() > 2u64 {
+                    parts.truncate(parts.len() - 1u64)
+                }
+            } else if !has_root && !is_unc {
+                parts.push("..")
+            }
+        } else {
+            parts.push(move seg)
+        }
+        continue(seg_end)
+    }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(trimmed.len() + 2u64)
+    out.push_str(prefix)
+    if has_root {
+        out.push_byte(sep_byte)
+    }
+    for idx in 0u64..parts.len() {
+        if idx > 0u64 {
+            out.push_byte(sep_byte)
+        }
+        out.push_str(parts[idx])
+    }
+    let result: str = out.to_str() ?? ""
+    if result.is_empty() { trimmed } else { result }
+}
+
+/// Extracts the leaf filename component of a path (handles both `/` and `\`).
+pub fn file_name_of(path_str: str) -> str {
+    let trimmed: str = path_str.trim()
+    let n: u64 = trimmed.len()
+    if n == 0u64 { return "" }
+    let end: u64 = loop (e: u64 = n) {
+        if e == 0u64 { break 0u64 }
+        let b: u8 = trimmed.byte(e - 1u64)
+        if b == '\\' || b == '/' {
+            continue(e - 1u64)
+        }
+        break e
+    }
+    if end == 0u64 { return "" }
+    let start: u64 = loop (k: u64 = end) {
+        if k == 0u64 { break 0u64 }
+        let b: u8 = trimmed.byte(k - 1u64)
+        if b == '\\' || b == '/' {
+            break k
+        }
+        continue(k - 1u64)
+    }
+    trimmed[start..end].clone()
+}
+
+/// Extracts the parent directory of a path, or `.None` if none exists.
+pub fn parent_dir_of(path_str: str) -> Option<str> {
+    let norm: str = normalize_path_str(path_str)
+    let n: u64 = norm.len()
+    if n == 0u64 { return .None }
+    let end: u64 = loop (e: u64 = n) {
+        if e == 0u64 { break 0u64 }
+        let b: u8 = norm.byte(e - 1u64)
+        if b == '\\' || b == '/' {
+            continue(e - 1u64)
+        }
+        break e
+    }
+    if end == 0u64 { return .None }
+    let sep_pos: Option<u64> = loop (k: u64 = end) {
+        if k == 0u64 { break .None }
+        let b: u8 = norm.byte(k - 1u64)
+        if b == '\\' || b == '/' {
+            break .Some(k - 1u64)
+        }
+        continue(k - 1u64)
+    }
+    let .Some(idx) = sep_pos else { return .None }
+    if idx == 0u64 {
+        return .Some(norm[0u64..1u64].clone())
+    }
+    if idx == 2u64 && norm.byte(1u64) == ':' {
+        return .Some(norm[0u64..3u64].clone())
+    }
+    .Some(norm[0u64..idx].clone())
+}
+
+/// Returns the lowercase extension without leading `.` (e.g. `"mp4"`, `"vdjedit"`), or `""`.
+pub fn path_extension_lower(path_str: str) -> str {
+    let name: str = file_name_of(path_str)
+    let n: u64 = name.len()
+    if n == 0u64 { return "" }
+    let dot_pos: Option<u64> = loop (k: u64 = n) {
+        if k == 0u64 { break .None }
+        if name.byte(k - 1u64) == '.' {
+            break .Some(k - 1u64)
+        }
+        continue(k - 1u64)
+    }
+    let .Some(dot) = dot_pos else { return "" }
+    if dot == 0u64 || dot + 1u64 >= n { return "" }
+    std.text.ascii_lower_str(name[(dot + 1u64)..n].clone())
+}
+
+/// Ensures `path_str` ends with `.ext` (case-insensitive check).
+pub fn ensure_extension(path_str: str, ext: str) -> str {
+    let dot_ext: str = ".${std.text.ascii_lower_str(ext)}"
+    let lower: str = std.text.ascii_lower_str(path_str)
+    if lower.ends_with(dot_ext) {
+        path_str.clone()
+    } else {
+        "${path_str}.${ext}"
+    }
+}
+
+/// Replaces or appends the file extension on `path_str` (e.g. `.vdjedit` -> `.lrc`).
+pub fn replace_extension(path_str: str, new_ext: str) -> str {
+    let n: u64 = path_str.len()
+    let last_sep: u64 = loop (k: u64 = n) {
+        if k == 0u64 { break 0u64 }
+        let b: u8 = path_str.byte(k - 1u64)
+        if b == '\\' || b == '/' { break k }
+        continue(k - 1u64)
+    }
+    let dot_pos: Option<u64> = loop (k: u64 = n) {
+        if k <= last_sep { break .None }
+        if path_str.byte(k - 1u64) == '.' {
+            break .Some(k - 1u64)
+        }
+        continue(k - 1u64)
+    }
+    match dot_pos {
+        .Some(dot) if dot > last_sep => "${path_str[0u64..dot]}.${new_ext}",
+        _ => "${path_str}.${new_ext}",
+    }
+}
+
+/// Validates that `file_path` is a non-empty `.vdjedit` path and returns its normalized form.
+pub fn validate_vdjedit_path(file_path: str) -> str fails { PathError } {
+    let trimmed: str = file_path.trim()
+    if trimmed.is_empty() {
+        fail PathError.EmptyPath
+    }
+    let lower: str = std.text.ascii_lower_str(trimmed)
+    if !lower.ends_with(".vdjedit") {
+        fail PathError.InvalidExtension { expected: ".vdjedit", path: trimmed }
+    }
+    normalize_path_str(trimmed)
+}
+
+/// Validates a base filename (no directory separators, Windows forbidden chars, or control bytes).
+pub fn validate_safe_filename(base_name: str) -> bool {
+    let trimmed: str = base_name.trim()
+    if trimmed.is_empty() { return false }
+    if trimmed == "." || trimmed == ".." { return false }
+    let n: u64 = trimmed.len()
+    for i in 0u64..n {
+        let b: u8 = trimmed.byte(i)
+        if b <= 0x1fu8
+            || b == '<'
+            || b == '>'
+            || b == ':'
+            || b == '"'
+            || b == '/'
+            || b == '\\'
+            || b == '|'
+            || b == '?'
+            || b == '*' {
+            return false
+        }
+    }
+    true
+}
+
+/// Allowlist of media file extensions permitted for `/media` streaming (matches `media_server.rs`).
+pub fn is_allowed_media_extension(file_path: str) -> bool {
+    let ext: str = path_extension_lower(file_path)
+    ext == "mp4"
+        || ext == "m4v"
+        || ext == "mov"
+        || ext == "webm"
+        || ext == "mkv"
+        || ext == "avi"
+        || ext == "mp3"
+        || ext == "wav"
+        || ext == "flac"
+        || ext == "m4a"
+        || ext == "aac"
+        || ext == "ogg"
+        || ext == "png"
+        || ext == "jpg"
+        || ext == "jpeg"
+        || ext == "webp"
+}
+
+/// Returns `true` when `file_path` has a video container extension.
+pub fn is_video_extension(file_path: str) -> bool {
+    let ext: str = path_extension_lower(file_path)
+    ext == "mp4"
+        || ext == "mov"
+        || ext == "m4v"
+        || ext == "webm"
+        || ext == "mkv"
+        || ext == "avi"
+}
+
+/// Returns accurate HTTP `Content-Type` for media and static asset extensions.
+pub fn mime_type_for_path(file_path: str) -> str {
+    let ext: str = path_extension_lower(file_path)
+    if ext == "mp4" || ext == "m4v" {
+        "video/mp4"
+    } else if ext == "mov" {
+        "video/quicktime"
+    } else if ext == "webm" {
+        "video/webm"
+    } else if ext == "mkv" {
+        "video/x-matroska"
+    } else if ext == "avi" {
+        "video/x-msvideo"
+    } else if ext == "mp3" {
+        "audio/mpeg"
+    } else if ext == "wav" {
+        "audio/wav"
+    } else if ext == "flac" {
+        "audio/flac"
+    } else if ext == "m4a" {
+        "audio/mp4"
+    } else if ext == "aac" {
+        "audio/aac"
+    } else if ext == "ogg" {
+        "audio/ogg"
+    } else if ext == "png" {
+        "image/png"
+    } else if ext == "jpg" || ext == "jpeg" {
+        "image/jpeg"
+    } else if ext == "webp" {
+        "image/webp"
+    } else if ext == "svg" {
+        "image/svg+xml"
+    } else if ext == "ico" {
+        "image/x-icon"
+    } else if ext == "html" || ext == "htm" {
+        "text/html; charset=utf-8"
+    } else if ext == "js" || ext == "mjs" {
+        "application/javascript; charset=utf-8"
+    } else if ext == "css" {
+        "text/css; charset=utf-8"
+    } else if ext == "json" || ext == "map" {
+        "application/json; charset=utf-8"
+    } else if ext == "woff2" {
+        "font/woff2"
+    } else if ext == "woff" {
+        "font/woff"
+    } else if ext == "ttf" {
+        "font/ttf"
+    } else if ext == "txt" {
+        "text/plain; charset=utf-8"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+/// Returns `true` if `path` exists and is a directory.
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    match (try std.sys.Fs.stat(path)) {
+        .Ok(st) => st.kind is .Dir,
+        .Err(_) => false,
+    }
+}
+
+/// Returns `true` if `path` exists and is a regular file.
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    match (try std.sys.Fs.stat(path)) {
+        .Ok(st) => st.kind is .File,
+        .Err(_) => false,
+    }
+}
+
+/// Best-effort directory creation (`mkdir -p`) ignoring already-exists or permission errors.
+pub fn ensure_dir_best_effort(path: str) needs { std.sys.Fs } {
+    match (try std.sys.Fs.make_dir_all(path)) {
+        .Ok(()) => {}
+        .Err(_) => {}
+    }
+}
+
+/// Best-effort file removal ignoring missing files or locked-file errors.
+pub fn remove_file_best_effort(path: str) needs { std.sys.Fs } {
+    match (try std.sys.Fs.remove(path)) {
+        .Ok(()) => {}
+        .Err(_) => {}
+    }
+}
+
+/// Best-effort recursive directory removal ignoring missing paths.
+pub fn remove_tree_best_effort(path: str) needs { std.sys.Fs } {
+    match (try std.sys.Fs.remove_tree(path)) {
+        .Ok(()) => {}
+        .Err(_) => {}
+    }
+}
+
+/// Returns deduplicated candidate VirtualDJ root folders that currently exist on disk.
+pub fn discover_vdj_folders() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let candidates: Vec<str> = []
+    if home_dir() is .Some(h) {
+        candidates.push(join_win_path(join_win_path(join_win_path(h, "OneDrive"), "Documents"), "VirtualDJ"))
+        candidates.push(join_win_path(join_win_path(h, "Documents"), "VirtualDJ"))
+        candidates.push(join_win_path(h, "VirtualDJ"))
+    }
+    candidates.push("D:\\VirtualDJ")
+    candidates.push("C:\\Program Files\\VirtualDJ")
+
+    let seen: Set<str> = Set.new()
+    let found: Vec<str> = []
+    for root in candidates {
+        if is_dir(root) {
+            let norm: str = normalize_path_str(root)
+            let key: str = std.text.ascii_lower_str(norm)
+            if seen.insert(move key) {
+                found.push(move norm)
+            }
+        }
+    }
+    found
+}
+
+/// Returns deduplicated existing VirtualDJ VideoEffect plugin directories
+/// (`Plugins64\VideoEffect` and `Plugins\VideoEffect`).
+pub fn discover_vdj_plugin_dirs() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let roots: Vec<str> = discover_vdj_folders()
+    let seen: Set<str> = Set.new()
+    let dirs: Vec<str> = []
+    for root in roots {
+        let p64: str = normalize_path_str(join_win_path(join_win_path(root, "Plugins64"), "VideoEffect"))
+        if is_dir(p64) {
+            let key: str = std.text.ascii_lower_str(p64)
+            if seen.insert(move key) {
+                dirs.push(move p64)
+            }
+        }
+        let p32: str = normalize_path_str(join_win_path(join_win_path(root, "Plugins"), "VideoEffect"))
+        if is_dir(p32) {
+            let key: str = std.text.ascii_lower_str(p32)
+            if seen.insert(move key) {
+                dirs.push(move p32)
+            }
+        }
+    }
+    dirs
+}
+
+/// Locates `ffmpeg` or `ffprobe` on Windows (WinGet Packages -> `where.exe` -> WindowsApps).
+pub fn find_ffmpeg_tool(tool_name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let exe: str = "${tool_name}.exe"
+    let exe_lower: str = std.text.ascii_lower_str(exe)
+    let lad_opt: Option<str> = if std.sys.Env.var("LOCALAPPDATA") is .Some(lad) && !lad.trim().is_empty() {
+        .Some(lad.trim())
+    } else if home_dir() is .Some(h) {
+        .Some(join_win_path(join_win_path(h, "AppData"), "Local"))
+    } else {
+        .None
+    }
+
+    // 1. Prefer WinGet FFmpeg packages first
+    if lad_opt is .Some(lad) {
+        let winget_pkgs: str = join_win_path(join_win_path(join_win_path(lad, "Microsoft"), "WinGet"), "Packages")
+        if (try std.sys.Fs.list(winget_pkgs)) is .Ok(entries) {
+            for entry in entries {
+                let lower: str = std.text.ascii_lower_str(entry.name)
+                if !lower.contains("ffmpeg") {
+                    continue
+                }
+                let pkg_dir: str = join_win_path(winget_pkgs, entry.name)
+                if (try std.sys.Fs.list(pkg_dir)) is .Ok(subs) {
+                    for sub in subs {
+                        let cand: str = normalize_path_str(join_win_path(join_win_path(join_win_path(pkg_dir, sub.name), "bin"), exe))
+                        if is_file(cand) {
+                            return .Some(move cand)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Check PATH via where.exe (preferring non-WindowsApps first)
+    let cmd: std.sys.Command = std.sys.command("where.exe")
+    std.sys.arg(mut cmd, tool_name)
+    if (try std.sys.Process.run_status(cmd)) is .Ok(out) {
+        if out.status is .Code(0u8) {
+            let text: str = std.text.from_utf8_slice(out.stdout) ?? ""
+            let fallback_first: Option<str> = .None
+            for raw_line in text.lines() {
+                let line: str = raw_line.trim()
+                let lower: str = std.text.ascii_lower_str(line)
+                if lower.ends_with(exe_lower) && is_file(line) {
+                    if !lower.contains("windowsapps") {
+                        return .Some(normalize_path_str(line))
+                    }
+                    if fallback_first.is_none() {
+                        fallback_first = .Some(normalize_path_str(line))
+                    }
+                }
+            }
+            if fallback_first.is_some() {
+                return fallback_first
+            }
+        }
+    }
+
+    // 3. Fallback to WindowsApps shim
+    if lad_opt is .Some(lad) {
+        let win_apps: str = normalize_path_str(join_win_path(join_win_path(join_win_path(lad, "Microsoft"), "WindowsApps"), exe))
+        if is_file(win_apps) {
+            return .Some(move win_apps)
+        }
+    }
+
+    .None
+}
+
+/// Writes a text file atomically via a same-directory temporary file + rename.
+/// Prevents VirtualDJ's live folder watcher from seeing a partial or 0-byte `.vdjedit`.
+pub fn write_text_file_atomic(target: str, content: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let norm: str = normalize_path_str(target)
+    let base: str = file_name_of(norm)
+    let safe_base: str = if base.is_empty() { "file" } else { base }
+    let now_ns: u64 = std.sys.Clock.now()
+    let tmp_name: str = ".${safe_base}.${now_ns}.tmp"
+    let tmp_path: str = match parent_dir_of(norm) {
+        .Some(parent) => {
+            if !parent.is_empty() {
+                std.sys.Fs.make_dir_all(parent)?
+            }
+            join_win_path(parent, tmp_name)
+        }
+        .None => tmp_name,
+    }
+
+    errdefer {
+        match (try std.sys.Fs.remove(tmp_path)) {
+            .Ok(()) => {}
+            .Err(_) => {}
+        }
+    }
+
+    let payload: Vec<u8> = std.bytes.of_str(content)
+    std.sys.Fs.write(tmp_path, payload)?
+
+    if (try std.sys.Fs.rename(tmp_path, norm)) is .Err(_) {
+        // Fallback when target already exists and OS rename refuses to overwrite
+        if (try std.sys.Fs.exists(norm)) is .Ok(true) {
+            match (try std.sys.Fs.remove(norm)) {
+                .Ok(()) => {}
+                .Err(_) => {}
+            }
+        }
+        std.sys.Fs.rename(tmp_path, norm)?
+    }
+}
+
+/// Extracts uppercase Windows drive letter tag (`"C"`, `"D"`, ...) or `"LOCAL"` for non-drive paths.
+pub fn drive_tag_for_path(path_str: str) -> str {
+    let trimmed: str = path_str.trim()
+    if trimmed.len() >= 2u64
+        && std.text.is_ascii_alpha(trimmed.byte(0u64))
+        && trimmed.byte(1u64) == ':' {
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1u64)
+        out.push_byte(std.text.ascii_upper(trimmed.byte(0u64)))
+        return out.to_str() ?? "LOCAL"
+    }
+    "LOCAL"
+}
+
+/// Extracts Windows drive prefix (`"D:\\"`, `"D:/"`, or `"D:"`) safely without splitting UTF-8 characters.
+pub fn extract_drive_prefix(path_str: str) -> Option<str> {
+    let n: u64 = path_str.len()
+    if n >= 3u64
+        && std.text.is_ascii_alpha(path_str.byte(0u64))
+        && path_str.byte(1u64) == ':'
+        && (path_str.byte(2u64) == '\\' || path_str.byte(2u64) == '/') {
+        return .Some(path_str[0u64..3u64].clone())
+    }
+    if n >= 2u64
+        && std.text.is_ascii_alpha(path_str.byte(0u64))
+        && path_str.byte(1u64) == ':' {
+        return .Some(path_str[0u64..2u64].clone())
+    }
+    .None
+}
+
+/// Returns file modification time in milliseconds since Unix epoch, or `0` if unavailable.
+pub fn file_mtime_ms(path: str) -> u64 needs { std.sys.Fs } {
+    match (try std.sys.Fs.stat(path)) {
+        .Ok(st) => {
+            if st.modified.ns > 0i64 {
+                (st.modified.ns / 1000000i64).to_u64()
+            } else {
+                0u64
+            }
+        }
+        .Err(_) => 0u64,
+    }
+}
+
+/// Returns current wall-clock time in milliseconds since Unix epoch.
+pub fn wall_time_ms() -> u64 needs { std.sys.Clock } {
+    let ns: i64 = std.time.wall_ns()
+    if ns > 0i64 {
+        (ns / 1000000i64).to_u64()
+    } else {
+        0u64
+    }
+}
+
+priv fn push_2digits(mut out: std.bytes.Bytes, v: u64) {
+    out.push_byte('0' + ((v / 10u64) % 10u64).to_u8())
+    out.push_byte('0' + (v % 10u64).to_u8())
+}
+
+priv fn push_4digits(mut out: std.bytes.Bytes, v: u64) {
+    out.push_byte('0' + ((v / 1000u64) % 10u64).to_u8())
+    out.push_byte('0' + ((v / 100u64) % 10u64).to_u8())
+    out.push_byte('0' + ((v / 10u64) % 10u64).to_u8())
+    out.push_byte('0' + (v % 10u64).to_u8())
+}
+
+/// Formats current local wall-clock time as `YYYYMMDD-HHMMSS` for backup filenames.
+pub fn local_backup_timestamp() -> str needs { std.sys.Clock } {
+    let ts: std.time.Timestamp = std.time.Timestamp { ns: std.time.wall_ns() }
+    let dt: std.time.DateTime = match (try std.time.local(ts)) {
+        .Ok(d) => d,
+        .Err(_) => std.time.utc(ts),
+    }
+    let year: u64 = if dt.date.year > 0i32 { dt.date.year.to_u64() } else { 1970u64 }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64)
+    push_4digits(mut out, year)
+    push_2digits(mut out, dt.date.month.to_u64())
+    push_2digits(mut out, dt.date.day.to_u64())
+    out.push_byte('-')
+    push_2digits(mut out, dt.time.hour.to_u64())
+    push_2digits(mut out, dt.time.minute.to_u64())
+    push_2digits(mut out, dt.time.second.to_u64())
+    out.to_str() ?? "19700101-000000"
+}
+
+/// Checks for a companion VirtualDJ `.vdjstems` file beside `source_path`.
+pub fn find_vdj_stems_file(source_path: str) -> Option<str> needs { std.sys.Fs } {
+    let trimmed: str = source_path.trim()
+    if trimmed.is_empty() { return .None }
+    let direct: str = "${trimmed}.vdjstems"
+    if is_file(direct) {
+        return .Some(move direct)
+    }
+    let alt: str = replace_extension(trimmed, "vdjstems")
+    if alt != trimmed && is_file(alt) {
+        return .Some(move alt)
+    }
+    .None
+}

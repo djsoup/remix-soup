@@ -21,6 +21,17 @@ import type {
   UpdateProgressEvent,
   VdjDesktopApi,
 } from './vite-env';
+import {
+  checkForBloodUpdate,
+  getBloodAppVersion,
+  installBloodUpdate,
+  IS_BLOOD,
+  notifyBloodAppReady,
+  onBloodCheckUpdatesRequested,
+  onBloodUpdateProgress,
+  openBloodExternalUrl,
+  syncBloodWindowTheme,
+} from './bloodBridge';
 
 export const IS_TAURI = Boolean(
   typeof window !== 'undefined' &&
@@ -250,39 +261,53 @@ export function installTauriVdjApi(): void {
 }
 
 export function notifyAppReady(): void {
+  if (IS_BLOOD) {
+    notifyBloodAppReady();
+    return;
+  }
   if (!IS_TAURI) return;
   void invokeTauri('app_ready').catch(() => {});
 }
 
 export function syncNativeWindowTheme(mode: 'system' | 'light' | 'dark'): void {
+  if (IS_BLOOD) {
+    syncBloodWindowTheme(mode);
+    return;
+  }
   if (!IS_TAURI) return;
   void invokeTauri('set_window_theme', { mode }).catch(() => {});
 }
 
 export function getAppVersion(): Promise<string> {
+  if (IS_BLOOD) return getBloodAppVersion();
   if (!IS_TAURI) return Promise.resolve('1.0.0');
   return invokeTauri<string>('get_app_version');
 }
 
 export function openExternalUrl(url: string): Promise<void> {
+  if (IS_BLOOD) return openBloodExternalUrl(url);
   if (!IS_TAURI) return Promise.resolve();
   return invokeTauri<void>('open_external_url', { url });
 }
 
 export function checkForDesktopUpdate(githubToken?: string): Promise<UpdateCheckResult> {
+  if (IS_BLOOD) return checkForBloodUpdate(githubToken);
   return invokeTauri<UpdateCheckResult>('check_for_update', {
     githubToken: githubToken?.trim() ? githubToken.trim() : null,
   });
 }
 
 export function installDesktopUpdate(): Promise<void> {
+  if (IS_BLOOD) return installBloodUpdate();
   return invokeTauri<void>('install_update');
 }
 
 export function onCheckUpdatesRequested(callback: () => void): () => void {
+  if (IS_BLOOD) return onBloodCheckUpdatesRequested(callback);
   return subscribeTauriEvent<void>('app://check-updates', callback);
 }
 
 export function onUpdateProgress(callback: (evt: UpdateProgressEvent) => void): () => void {
+  if (IS_BLOOD) return onBloodUpdateProgress(callback);
   return subscribeTauriEvent<UpdateProgressEvent>('app://update-progress', callback);
 }

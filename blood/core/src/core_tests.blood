@@ -1,0 +1,821 @@
+namespace remix_core
+
+const SAMPLE_AUDIO_XML: str = """
+<?xml version="1.0" encoding="UTF-8"?>
+<edit source="D:\\Pop\\Kehlani &amp; Justin Bieber - Up All Night.mp3" sourcesize="7687214">
+	<audio>
+		<cut pos="16.800432" length="64.800003" />
+		<mutevocal pos="112.800435" length="2.40" />
+		<loop pos="120.0" length="4.566168" loop="3" />
+		<reverse pos="130.5" length="1.25" />
+	</audio>
+	<dbi FilePath="D:\\Pop\\Up All Night.vdjedit" FileSize="313" Flag="318767104">
+		<Tags Author="Justin Bieber" Title="Up All Night" Genre="Pop" Bpm="0.60" Key="Cm" Flag="2" />
+		<Infos SongLength="192.0" />
+		<Scan Version="801" Bpm="0.60" Phase="0.022023" Volume="1.51" Key="G#" />
+		<Poi Name="Start" Pos="0.022021" Num="1" Type="cue" />
+		<Poi Pos="0.022023" Type="beatgrid" />
+	</dbi>
+</edit>
+"""
+
+const SAMPLE_VIDEO_FX_XML: str = """
+<?xml version="1.0" encoding="UTF-8"?>
+<edit source="D:\\Selena - Bidi Bidi Bom Bom.mp3" sourcesize="7319342">
+	<video>
+		<video pos="0.0" length="5.333336" source="D:\\Selena - Bidi Bidi Bom Bom.mp4" sourcesize="92518439" sourcepos="0.007374" sourcelen="5.337599" mode="stretch" />
+		<video pos="16.000008" length="4.119636" source="D:\\Selena - Bidi Bidi Bom Bom.mp4" sourcesize="92518439" sourcepos="1.341523" />
+	</video>
+	<dbi FilePath="D:\\Selena - Bidi Bidi Bom Bom (Video Edit).vdjedit" FileSize="900" Flag="80">
+		<Tags Author="Selena" Title="Bidi Bidi Bom Bom" Genre="Latin" Bpm="0.666667" Key="A#" />
+		<Infos SongLength="180.0" />
+		<Scan Version="801" Bpm="0.666667" Phase="0.036" />
+		<Poi Name="Intro" Pos="0.036" Color="4283074278" Type="remix" />
+		<Poi Pos="0.036" Type="automix" Point="realStart" />
+		<Poi Name="Colorize On" Pos="4.0" Num="-1" Type="action" Action="video_fx_select &apos;colorize&apos; &amp; video_fx on &amp; video_fx_slider 1 58%" />
+		<Poi Name="Colorize On" Pos="6.0" Num="-1" Type="action" Action="video_fx_select &apos;colorize&apos; &amp; video_fx on &amp; video_fx_slider 1 82%" />
+		<Poi Name="Colorize Off" Pos="12.0" Num="-1" Type="action" Action="video_fx_select &apos;colorize&apos; &amp; video_fx off" />
+		<Poi Name="Negative On" Pos="16.0" Num="-1" Type="action" Action="effect_active &apos;negative&apos; on" />
+		<Poi Name="Negative Off" Pos="20.0" Num="-1" Type="action" Action="effect_active &apos;negative&apos; off" />
+	</dbi>
+</edit>
+"""
+
+// --- paths.blood tests ---
+
+test "paths: normalize_path_str handles Windows drives, dotdot, and POSIX roots" {
+    assert normalize_path_str("c:/Music/Pop/../Rock/./song.mp3") == "C:\\Music\\Rock\\song.mp3"
+    assert normalize_path_str("D:\\VirtualDJ\\Plugins64\\VideoEffect\\") == "D:\\VirtualDJ\\Plugins64\\VideoEffect"
+    assert normalize_path_str("/edits/sub/../main.vdjedit") == "/edits/main.vdjedit"
+    assert file_name_of("C:\\Music\\Track.vdjedit") == "Track.vdjedit"
+    assert parent_dir_of("C:\\Music\\Track.vdjedit") == .Some("C:\\Music")
+    assert path_extension_lower("C:\\Clips\\CLIP.MP4") == "mp4"
+    assert ensure_extension("C:\\Edits\\MyMix", "vdjedit") == "C:\\Edits\\MyMix.vdjedit"
+    assert ensure_extension("C:\\Edits\\MyMix.VDJEDIT", "vdjedit") == "C:\\Edits\\MyMix.VDJEDIT"
+    assert replace_extension("C:\\Edits\\MyMix.vdjedit", "lrc") == "C:\\Edits\\MyMix.lrc"
+}
+
+test "paths: validation and media MIME types" {
+    assert (try validate_vdjedit_path("C:\\Edits\\Mix.vdjedit")) is .Ok("C:\\Edits\\Mix.vdjedit")
+    assert (try validate_vdjedit_path("")) is .Err(PathError.EmptyPath)
+    assert (try validate_vdjedit_path("C:\\Windows\\win.ini")) is .Err(PathError.InvalidExtension { .. })
+    assert validate_safe_filename("My Remix (2026)")
+    assert !validate_safe_filename("bad:name")
+    assert !validate_safe_filename("sub\\dir")
+    assert !validate_safe_filename("..")
+
+    assert is_allowed_media_extension("clip.MP4")
+    assert is_allowed_media_extension("song.mp3")
+    assert is_allowed_media_extension("cover.webp")
+    assert !is_allowed_media_extension("secret.txt")
+    assert !is_allowed_media_extension("script.ps1")
+
+    assert mime_type_for_path("clip.MP4") == "video/mp4"
+    assert mime_type_for_path("song.mp3") == "audio/mpeg"
+    assert mime_type_for_path("stem.m4a") == "audio/mp4"
+    assert mime_type_for_path("unknown.bin") == "application/octet-stream"
+}
+
+test "paths: MemFs write_text_file_atomic creates and replaces cleanly" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        write_text_file_atomic("/edits/sample.vdjedit", "<edit>v1</edit>")?
+        assert std.sys.Fs.read_text("/edits/sample.vdjedit")? == "<edit>v1</edit>"
+        write_text_file_atomic("/edits/sample.vdjedit", "<edit>v2</edit>")?
+        assert std.sys.Fs.read_text("/edits/sample.vdjedit")? == "<edit>v2</edit>"
+    }
+}
+
+// --- vdjedit.blood tests ---
+
+test "vdjedit: format_vdj_number and xml escaping" {
+    assert format_vdj_number(0.0) == "0.0"
+    assert format_vdj_number(-0.0) == "0.0"
+    assert format_vdj_number(4.5) == "4.5"
+    assert format_vdj_number(4.7557369) == "4.755737"
+    assert format_vdj_number(120.0) == "120.0"
+
+    let raw: str = "Kehlani & Justin \"Up\" 'All' <Night>"
+    let esc: str = escape_xml_attr(raw)
+    assert esc == "Kehlani &amp; Justin &quot;Up&quot; &apos;All&apos; &lt;Night&gt;"
+    assert unescape_xml_attr(esc) == raw
+}
+
+test "vdjedit: MemFs inspect_file, format_vdjedit_xml roundtrip, and sync_dbi_file_path_and_size" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/edits")?
+        std.sys.write_text("/edits/audio.vdjedit", SAMPLE_AUDIO_XML)?
+        let report = inspect_file("/edits/audio.vdjedit")?
+        assert report.valid
+        assert report.error_count == 0u64
+        assert report.warning_count == 0u64
+        assert report.counts.audio_edits == 4u64
+        assert report.counts.cuts == 1u64
+        assert std.f64.abs(report.edited_duration_cuts_only - 127.199997) < 0.001
+
+        // Parse -> format -> re-parse roundtrip
+        let doc = parse_vdjedit_xml(SAMPLE_VIDEO_FX_XML)?
+        let formatted: str = format_vdjedit_xml(doc)
+        let reparsed = parse_vdjedit_xml(formatted)?
+        assert reparsed.source == doc.source
+        assert reparsed.source_size == doc.source_size
+        assert reparsed.video_clips.len() == 2u64
+        assert reparsed.pois.len() == 7u64
+
+        // Rename DBI path + byte length convergence
+        let synced: str = sync_dbi_file_path_and_size(SAMPLE_AUDIO_XML, "D:\\Pop\\Renamed & Clean.vdjedit")
+        assert synced.contains("FilePath=\"D:\\Pop\\Renamed &amp; Clean.vdjedit\"")
+        assert synced.contains("FileSize=\"${synced.len()}\"")
+    }
+}
+
+// --- vdj_video_fx.blood tests ---
+
+test "vdj_video_fx: parses ini sliders and buttons with formats" {
+    let ini: str = """
+[autoparams]
+; comment line
+Slider Wet/Dry 1=4095
+Slider Target Hue 3=2048
+Slider Brightness 5=1024
+Switch Shockwave 9=1
+Radio Auto Beat 10=0
+"""
+    let (sliders, buttons) = parse_vdj_plugin_ini(ini)
+    assert sliders.len() == 3u64
+    assert sliders[0u64].index == 1u64
+    assert sliders[0u64].default_value == 100i64
+    assert sliders[0u64].format == "percent"
+    assert sliders[1u64].format == "degrees"
+    assert sliders[1u64].default_value == 50i64
+    assert sliders[2u64].format == "bipolar-percent"
+
+    assert buttons.len() == 2u64
+    assert buttons[0u64].index == 1u64
+    assert buttons[0u64].label == "Shockwave"
+    assert buttons[0u64].default_on
+    assert !buttons[1u64].default_on
+
+    assert slugify_plugin_id("Boombastic") == "plugin_boombastic"
+    assert slugify_plugin_id("LGM-XPANDER v2") == "plugin_lgm_xpander_v2"
+}
+
+test "vdj_video_fx: MemFs discovery and camelCase JSON encoding" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/vdj/Plugins64/VideoEffect")?
+        std.sys.Fs.write("/vdj/Plugins64/VideoEffect/Boombastic.dll", std.bytes.of_str("MZ"))?
+        std.sys.write_text("/vdj/Plugins64/VideoEffect/Boombastic.ini", "[autoparams]\nSlider Intensity 1=2048\nSwitch Pulse 2=1\n")?
+        std.sys.Fs.write("/vdj/Plugins64/VideoEffect/AlphaFX.dll", std.bytes.of_str("MZ"))?
+        std.sys.write_text("/vdj/Plugins64/VideoEffect/readme.txt", "ignore")?
+
+        let dirs: Vec<str> = ["/vdj/Plugins64/VideoEffect"]
+        let found: Vec<DiscoveredVdjVideoFx> = discover_vdj_video_fx_in_dirs(dirs)
+        assert found.len() == 2u64
+        // Sorted alphabetically case-insensitive
+        assert found[0u64].id == "plugin_alphafx"
+        assert found[0u64].ini_path.is_none()
+        assert found[1u64].id == "plugin_boombastic"
+        assert found[1u64].ini_path.is_some()
+        assert found[1u64].sliders.len() == 1u64
+        assert found[1u64].buttons.len() == 1u64
+
+        let json_str: str = encode_video_fx_list_json(found)
+        let parsed = std.json.Value.parse(json_str)?
+        assert parsed.is_array()
+        assert parsed.len() == 2u64
+    }
+}
+
+// --- Stage 1B: vdj_database.blood tests ---
+
+test "vdj_database: parses paired and self-closing Song blocks with Tags, Infos, Scan, and Pois" {
+    let xml: str = """
+<Song FilePath="D:\\Music\\Track.mp3" FileSize="12345" Flag="64">
+  <Tags Author="DJ Test" Title="Demo" Genre="Pop" Remix="Club Mix" Key="8A" Bpm="0.5" Flag="2" />
+  <Infos SongLength="180.5" FirstSeen="1700000000" LastPlay="1700001000" PlayCount="7" />
+  <Scan Bpm="0.48" BpmOffset="0.02" Phase="0.12" Volume="1.25" Key="9A" Flag="1" AudioSig="AQIDBAUGBwgJCgsMDQ4PEB-A" />
+  <Poi Name="Intro" Pos="0.12" Type="beatgrid" />
+  <Poi Name="Drop" Pos="32.0" Num="1" Type="cue" Color="4294901760" />
+  <Poi Pos="10.0" Type="automix" Point="fadeStart" />
+</Song>
+"""
+    let meta: VdjDatabaseTrackMeta = parse_song_block(xml, "D:\\Music\\Track.mp3")
+    assert meta.file_size == .Some(12345u64)
+    assert meta.flag == .Some(64u64)
+    assert meta.author == .Some("DJ Test")
+    assert meta.title == .Some("Demo")
+    assert meta.genre == .Some("Pop")
+    assert meta.remix == .Some("Club Mix")
+    assert meta.key == .Some("8A")
+    assert meta.tags_flag == .Some(2u64)
+    assert meta.first_seen == .Some(1700000000u64)
+    assert meta.last_play == .Some(1700001000u64)
+    assert meta.play_count == .Some(7u64)
+    assert meta.bpm_offset == .Some(0.02)
+    assert meta.volume == .Some(1.25)
+    assert meta.scan_flag == .Some(1u64)
+    assert meta.audio_sig == .Some("AQIDBAUGBwgJCgsMDQ4PEB-A")
+    assert meta.cues.len() == 3u64
+    assert std.f64.abs((meta.bpm ?? 0.0) - 125.0) < 0.01
+    assert meta.cues[1u64].cue_type == "cue"
+    assert meta.cues[2u64].point == .Some("fadeStart")
+
+    let encoded: str = encode_vdj_track_meta_json(meta)
+    let parsed_json = std.json.Value.parse(encoded)?
+    assert parsed_json.get_view("filePath").is_some()
+    assert parsed_json.get_view("audioSig").is_some()
+    assert parsed_json.get_view("playCount").is_some()
+
+    // Self-closing <Song .../> must not bleed into the following <Song>
+    let db_self: str = """
+<VirtualDJ_Database Version="2024">
+  <Song FilePath="D:\\Music\\Empty.mp3" FileSize="100" />
+  <Song FilePath="D:\\Music\\Next.mp3" FileSize="200">
+    <Tags Title="Wrong Track" />
+    <Scan AudioSig="AQIDBAUGBwgJCgsMDQ4PEB-A" />
+  </Song>
+  <Song FilePath="D:\\Music\\Don&apos;t Stop.mp3"><Tags Title="Don&apos;t Stop" /></Song>
+</VirtualDJ_Database>
+"""
+    let found_empty = lookup_in_xml_content(db_self, "D:\\Music\\Empty.mp3")
+    assert found_empty.is_some()
+    if found_empty is .Some(m) {
+        assert m.file_size == .Some(100u64)
+        assert m.title.is_none()
+        assert m.audio_sig.is_none()
+    }
+
+    // Case-insensitive + apostrophe entity lookup
+    let found_apos = lookup_in_xml_content(db_self, "d:\\music\\don't stop.mp3")
+    assert found_apos.is_some()
+    if found_apos is .Some(m) {
+        assert m.title == .Some("Don't Stop")
+    }
+}
+
+test "vdj_database: bulk song extraction, vdjedit extraction, and path allowlisting in MemFs" {
+    provide { std.sys.MemFs, std.sys.SystemProcess } {
+        std.sys.Fs.make_dir_all("/vdj")?
+        std.sys.Fs.make_dir_all("/edits")?
+        let edit_xml: str = "<edit source=\"/media/base.mp3\" sourcesize=\"500\"><video><video pos=\"0\" length=\"5\" source=\"/media/clip.mp4\" sourcesize=\"900\" sourcepos=\"0\" /></video></edit>"
+        std.sys.write_text("/edits/My Mix.vdjedit", edit_xml)?
+
+        let db_xml: str = """
+<VirtualDJ_Database Version="2024">
+  <Song FilePath="/edits/My Mix.vdjedit" FileSize="999">
+    <Tags Author="Soup" Title="My Mix" />
+    <Infos SongLength="200" />
+  </Song>
+  <Song FilePath="/edits/Missing.vdjedit" FileSize="55" />
+  <Song FilePath="/music/Artist - Hit.mp3" FileSize="1234" Flag="0">
+    <Tags Author="Artist" Title="Hit" Remix="Intro Clean" Genre="Pop" Key="8A" />
+    <Infos SongLength="210.5" />
+    <Scan Bpm="0.5" Phase="0.2" AudioSig="AQIDBAUGBwgJCgsMDQ4PEB-A" />
+  </Song>
+  <Song FilePath="/music/Bare.mp3" FileSize="444" />
+  <Song FilePath="netsearch://track123" FileSize="0" />
+</VirtualDJ_Database>
+"""
+        std.sys.write_text("/vdj/database.xml", db_xml)?
+
+        let songs: Vec<VdjLibrarySongEntry> = extract_all_songs_from_database_xml(db_xml)
+        assert songs.len() == 2u64
+        assert songs[0u64].author == .Some("Artist")
+        assert songs[0u64].remix == .Some("Intro Clean")
+        assert std.f64.abs((songs[0u64].bpm ?? 0.0) - 120.0) < 0.01
+        assert songs[1u64].file_name == "Bare.mp3"
+
+        let cache: VdjLibraryCache = VdjLibraryCache.with_db_paths(["/vdj/database.xml"])
+        let edits: Vec<VdjLibraryEditEntry> = list_vdj_library_edits(mut cache, true)
+        assert edits.len() == 2u64
+        // Existing edit sorts first
+        assert edits[0u64].file_name == "My Mix.vdjedit"
+        assert edits[0u64].exists
+        assert !edits[1u64].exists
+        // Discovered .vdjedit and its media sources are allowlisted
+        assert cache.is_path_allowed("/edits/My Mix.vdjedit")
+        assert cache.is_path_allowed("/media/base.mp3")
+        assert cache.is_path_allowed("/media/clip.mp4")
+
+        let edits_json: str = encode_vdj_library_edits_json(edits)
+        let parsed_edits = std.json.Value.parse(edits_json)?
+        assert parsed_edits.is_array()
+        assert parsed_edits.len() == 2u64
+    }
+}
+
+// --- Stage 1B: vdj_lyrics.blood unit tests ---
+
+test "vdj_lyrics: audio_sig base64 decode, draft stem hash, tasklist parser, and status classifier" {
+    let sig: str = "AQIDBAUGBwgJCgsMDQ4PEB-A"
+    let lid_opt: Option<Vec<u8>> = decode_vdj_audio_sig_to_lid(sig)
+    assert lid_opt.is_some()
+    let .Some(lid) = lid_opt else { return }
+    assert lid.len() == 18u64
+    assert lid[0u64] == 1u8
+    assert lid[17u64] == 0x80u8
+    assert decode_vdj_audio_sig_to_lid("short").is_none()
+
+    let stem1: str = draft_stem_for_key("sig:ABC")
+    let stem2: str = draft_stem_for_key("sig:abc")
+    assert stem1 == stem2
+    assert stem1.len() == 20u64
+
+    assert parse_tasklist_vdj_running("\"explorer.exe\",\"1234\",\"Console\",\"1\",\"100 K\"\r\n\"VirtualDJ.exe\",\"5678\",\"Console\",\"1\",\"500 K\"\r\n")
+    assert parse_tasklist_vdj_running("\"virtualdj_pro.exe\",\"999\",\"Console\",\"1\",\"10 K\"\n")
+    assert !parse_tasklist_vdj_running("\"notepad.exe\",\"100\",\"Console\",\"1\",\"10 K\"\n")
+
+    assert drive_tag_for_path("D:\\VirtualDJ\\extra.db") == "D"
+    assert drive_tag_for_path("/home/user/extra.db") == "LOCAL"
+    assert extract_drive_prefix("D:\\Track.mp3") == .Some("D:\\")
+    assert extract_drive_prefix("C:é.mp3") == .Some("C:")
+    assert extract_drive_prefix("/home/track.mp3").is_none()
+
+    let idx: LyricsStatusIndex = LyricsStatusIndex.new()
+    assert classify_song_lyrics_status(idx, .None, "/a.mp3") == "no-sig"
+    assert classify_song_lyrics_status(idx, .Some(sig.clone()), "/a.mp3") == "missing"
+    let lid_hex: str = bytes_to_hex_lower(lid)
+    idx.extra_db_lids.insert(lid_hex.clone(), false)
+    assert classify_song_lyrics_status(idx, .Some(sig.clone()), "/a.mp3") == "vdj"
+    idx.extra_db_lids.insert(move lid_hex, true)
+    assert classify_song_lyrics_status(idx, .Some(sig.clone()), "/a.mp3") == "custom"
+    let _ = idx.draft_stems.insert(draft_stem_for_key("sig:${sig}"))
+    assert classify_song_lyrics_status(idx, .Some(sig.clone()), "/a.mp3") == "draft"
+}
+
+test "vdj_lyrics: isolated TempDir SQLite extra.db read/write, VDJ-running draft guard, backups, and batch sync" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("remix_soup_1b_")?
+        defer {
+            match (try tmp.close()) {
+                .Ok(()) => {}
+                .Err(_) => {}
+            }
+        }
+
+        let vdj_dir: str = tmp.join("vdj")?
+        let app_dir: str = tmp.join("appdata")?
+        let music_dir: str = tmp.join("music")?
+        std.sys.Fs.make_dir_all(vdj_dir)?
+        std.sys.Fs.make_dir_all(app_dir)?
+        std.sys.Fs.make_dir_all(music_dir)?
+
+        let sig1: str = "AQIDBAUGBwgJCgsMDQ4PEB-A"
+        let sig2: str = "ESIzRFVmd4iZqrvM3e7_ABI0"
+        let .Some(lid1) = decode_vdj_audio_sig_to_lid(sig1) else { assert false; return }
+        let .Some(lid2) = decode_vdj_audio_sig_to_lid(sig2) else { assert false; return }
+
+        let track1: str = join_win_path(music_dir, "Alpha - One.mp3")
+        let track2: str = join_win_path(music_dir, "Beta - Two.mp3")
+        let track3: str = join_win_path(music_dir, "Gamma - NoSig.mp3")
+        std.sys.write_text(track1, "mp3")?
+        std.sys.write_text(track2, "mp3")?
+        std.sys.write_text(track3, "mp3")?
+
+        // Create isolated temp extra.db matching VirtualDJ's exact schema
+        let extra_db: str = join_win_path(vdj_dir, "extra.db")
+        {
+            let db: bsqlite.Database = bsqlite.Database.open_rw(extra_db)?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec("CREATE TABLE lyrics (lid BLOB NOT NULL PRIMARY KEY, xml TEXT NOT NULL)")?
+            let p1: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.blob(lid1),
+                bsqlite.OwnedVal.text("[1.00-1.50] Original\n"),
+            ]
+            let _ = db.exec_params("INSERT INTO lyrics (lid, xml) VALUES (?1, ?2)", p1)?
+        }
+
+        // Create isolated temp database.xml (track1 has Karaoke flag 32 set to verify clearing on sync)
+        let db_xml_path: str = join_win_path(vdj_dir, "database.xml")
+        let db_xml: str = """
+<VirtualDJ_Database Version="2024">
+  <Song FilePath="${escape_xml_attr(track1)}" FileSize="100" Flag="32">
+    <Tags Author="Alpha" Title="One" Genre="Pop" />
+    <Infos SongLength="180.0" />
+    <Scan Bpm="0.5" Phase="0.1" AudioSig="${sig1}" />
+  </Song>
+  <Song FilePath="${escape_xml_attr(track2)}" FileSize="200" Flag="0">
+    <Tags Author="Beta" Title="Two" Genre="Rock" />
+    <Infos SongLength="240.0" />
+    <Scan Bpm="0.48" AudioSig="${sig2}" />
+  </Song>
+  <Song FilePath="${escape_xml_attr(track3)}" FileSize="300" />
+</VirtualDJ_Database>
+"""
+        std.sys.write_text(db_xml_path, db_xml)?
+
+        let cache: VdjLibraryCache = VdjLibraryCache.with_db_paths([db_xml_path.clone()])
+
+        // 1. Search songs & verify lyrics status counts
+        let s_all: SearchVdjSongsResult = search_vdj_songs_with_options(
+            mut cache,
+            app_dir,
+            SearchVdjSongsArgs { filter: .Some("all"), sort: .Some("artist"), limit: .Some(50u64) },
+            false,
+        )
+        assert s_all.total_matched == 3u64
+        assert s_all.counts.all == 3u64
+        assert s_all.counts.has_lyrics == 1u64
+        assert s_all.counts.missing == 1u64
+        assert s_all.counts.no_sig == 1u64
+        assert s_all.songs[0u64].lyrics_status == "vdj"
+        assert s_all.songs[1u64].lyrics_status == "missing"
+        assert s_all.songs[2u64].lyrics_status == "no-sig"
+
+        // Filter query & pagination
+        let s_q: SearchVdjSongsResult = search_vdj_songs_with_options(
+            mut cache,
+            app_dir,
+            SearchVdjSongsArgs { query: .Some("beta rock"), filter: .Some("missing"), limit: .Some(10u64) },
+            false,
+        )
+        assert s_q.total_matched == 1u64
+        assert s_q.songs[0u64].title == .Some("Two")
+
+        // 2. lookup_vdj_lyrics reads from extra.db
+        let lyr1 = lookup_vdj_lyrics(mut cache, app_dir, LookupLyricsArgs { file_path: .Some(track1.clone()) })
+        assert lyr1.is_some()
+        if lyr1 is .Some(r) {
+            assert r.source == "vdj-extra-db"
+            assert r.raw_text.contains("Original")
+        }
+
+        // 3. When VirtualDJ is running, sync MUST refuse direct extra.db write and save pending draft instead
+        let blocked_res: SyncLyricsToVdjResult = sync_lyrics_to_vdj_extra_db_with_options(
+            mut cache,
+            app_dir,
+            SyncLyricsArgs {
+                file_path: .Some(track1.clone())
+                audio_sig: .Some(sig1.clone())
+                vdj_words_text: "[1.00-1.50] Edited\n[1.60-2.00] Line"
+            },
+            true,
+        )
+        assert !blocked_res.ok
+        assert blocked_res.reason == .Some("vdj-running")
+        assert count_pending_lyric_drafts(app_dir) == 1u64
+        // Verify extra.db was NOT mutated
+        let still_orig: Option<str> = query_lyrics_from_extra_db(extra_db, lid1)
+        assert (still_orig ?? "").contains("Original")
+
+        // 4. Write a Remix Soup sidecar .lrc and test direct sync when VDJ is closed
+        let sidecar_lrc: str = replace_extension(track1, "lrc")
+        std.sys.write_text(sidecar_lrc, "[by:Remix Soup]\n[00:01.00] Edited\n")?
+
+        let ok_res: SyncLyricsToVdjResult = sync_lyrics_to_vdj_extra_db_with_options(
+            mut cache,
+            app_dir,
+            SyncLyricsArgs {
+                file_path: .Some(track1.clone())
+                audio_sig: .Some(sig1.clone())
+                vdj_words_text: "[1.00-1.50] Edited\n[1.60-2.00] Line"
+            },
+            false,
+        )
+        assert ok_res.ok
+        assert ok_res.backup_path.is_some()
+        assert ok_res.word_count == .Some(2u64)
+        assert ok_res.removed_sidecar_lrc_count == .Some(1u64)
+        assert count_pending_lyric_drafts(app_dir) == 0u64
+        assert !is_file(sidecar_lrc)
+        if ok_res.backup_path is .Some(bp) {
+            assert is_file(bp)
+        }
+
+        // Verify extra.db now holds #CUSTOM lyrics and database.xml cleared Karaoke bit 32
+        let updated_xml_opt: Option<str> = query_lyrics_from_extra_db(extra_db, lid1)
+        assert (updated_xml_opt ?? "").starts_with("#CUSTOM")
+        assert (updated_xml_opt ?? "").contains("Edited")
+        let updated_db_xml: str = std.sys.Fs.read_text(db_xml_path)?
+        assert updated_db_xml.contains("Flag=\"0\"")
+
+        // 5. Test draft_only + batch sync_all_pending_lyric_drafts (1 valid sig + 1 no-sig)
+        let d1: SyncLyricsToVdjResult = sync_lyrics_to_vdj_extra_db_with_options(
+            mut cache,
+            app_dir,
+            SyncLyricsArgs {
+                file_path: .Some(track2.clone())
+                audio_sig: .Some(sig2.clone())
+                vdj_words_text: "[2.00-2.50] BatchWord"
+                draft_only: true
+            },
+            false,
+        )
+        assert d1.ok
+        assert d1.reason == .Some("draft-saved")
+        let d2: SyncLyricsToVdjResult = sync_lyrics_to_vdj_extra_db_with_options(
+            mut cache,
+            app_dir,
+            SyncLyricsArgs {
+                file_path: .Some(track3.clone())
+                vdj_words_text: "[3.00-3.50] NoSigWord"
+                draft_only: true
+            },
+            false,
+        )
+        assert d2.ok
+        assert count_pending_lyric_drafts(app_dir) == 2u64
+
+        // Batch sync refuses when VDJ is running
+        let batch_blocked: BatchSyncDraftsResult = sync_all_pending_lyric_drafts_with_options(mut cache, app_dir, true)
+        assert !batch_blocked.ok
+        assert batch_blocked.reason == .Some("vdj-running")
+
+        // Batch sync succeeds when VDJ is closed
+        let batch_ok: BatchSyncDraftsResult = sync_all_pending_lyric_drafts_with_options(mut cache, app_dir, false)
+        assert batch_ok.ok
+        assert batch_ok.synced_count == 1u64
+        assert batch_ok.skipped_no_sig_count == 1u64
+        assert batch_ok.failed_count == 0u64
+        assert batch_ok.backup_paths.len() == 1u64
+        assert count_pending_lyric_drafts(app_dir) == 1u64
+        let synced2: Option<str> = query_lyrics_from_extra_db(extra_db, lid2)
+        assert (synced2 ?? "").contains("BatchWord")
+
+        // 6. Active -wal guard refuses direct extra.db write with db-busy
+        let wal_file: str = "${extra_db}-wal"
+        std.sys.write_text(wal_file, "active-wal-bytes")?
+        let busy_res: SyncLyricsToVdjResult = sync_lyrics_to_vdj_extra_db_with_options(
+            mut cache,
+            app_dir,
+            SyncLyricsArgs {
+                file_path: .Some(track2.clone())
+                audio_sig: .Some(sig2.clone())
+                vdj_words_text: "[4.00-4.50] Busy"
+            },
+            false,
+        )
+        assert !busy_res.ok
+        assert busy_res.reason == .Some("db-busy")
+    }
+}
+
+// --- Stage 1C: video_cache.blood tests ---
+
+test "video_cache: quality presets, ffmpeg time/duration parsing, and 4 GiB LRU eviction" {
+    assert VIDEO_CACHE_MAX_BYTES == 4294967296u64
+    assert parse_cache_quality("low") == .Some("540p")
+    assert parse_cache_quality("540p") == .Some("540p")
+    assert parse_cache_quality("MEDIUM") == .Some("720p")
+    assert parse_cache_quality("720p") == .Some("720p")
+    assert parse_cache_quality("high") == .Some("1080p")
+    assert parse_cache_quality("1080p") == .Some("1080p")
+    assert parse_cache_quality("4k").is_none()
+    assert cache_quality_height("540p") == 540u32
+    assert cache_quality_height("720p") == 720u32
+    assert cache_quality_height("1080p") == 1080u32
+
+    let dur_opt: Option<f64> = parse_ffmpeg_duration_to_seconds("  Duration: 00:03:25.50, start: 0.000000")
+    assert dur_opt.is_some()
+    assert std.f64.abs((dur_opt ?? 0.0) - 205.5) < 0.01
+    let time_opt: Option<f64> = parse_ffmpeg_time_to_seconds("frame=120 fps=60 time=00:01:02.25 bitrate=1200k")
+    assert time_opt.is_some()
+    assert std.f64.abs((time_opt ?? 0.0) - 62.25) < 0.01
+    assert parse_ffmpeg_time_to_seconds("no time here").is_none()
+
+    provide { std.sys.MemFs } {
+        let dir: str = "/appdata/video-cache"
+        std.sys.Fs.make_dir_all(dir)?
+        let payload60: Vec<u8> = std.bytes.of_str("012345678901234567890123456789012345678901234567890123456789")
+
+        let p_prot: str = "${dir}/proxy_720p_protected.mp4"
+        let p_old: str = "${dir}/proxy_720p_oldest.mp4"
+        let p_mid: str = "${dir}/proxy_720p_middle.mp4"
+        let p_new: str = "${dir}/proxy_720p_newest.mp4"
+        let p_tmp: str = "${dir}/proxy_720p_wip.mp4.tmp.mp4"
+
+        std.sys.Fs.write(p_prot, payload60)?
+        std.sys.Fs.set_times(p_prot, .Omit, .At { value: std.time.Timestamp { ns: 100000000000i64 } })?
+        std.sys.Fs.write(p_old, payload60)?
+        std.sys.Fs.set_times(p_old, .Omit, .At { value: std.time.Timestamp { ns: 200000000000i64 } })?
+        std.sys.Fs.write(p_mid, payload60)?
+        std.sys.Fs.set_times(p_mid, .Omit, .At { value: std.time.Timestamp { ns: 300000000000i64 } })?
+        std.sys.Fs.write(p_new, payload60)?
+        std.sys.Fs.set_times(p_new, .Omit, .At { value: std.time.Timestamp { ns: 400000000000i64 } })?
+        std.sys.Fs.write(p_tmp, payload60)?
+
+        let removed: u64 = prune_video_cache_dir(dir, 120u64, .Some(p_prot.clone()))
+        assert removed == 2u64
+        assert is_file(p_prot)
+        assert !is_file(p_old)
+        assert !is_file(p_mid)
+        assert is_file(p_new)
+        assert is_file(p_tmp)
+    }
+}
+
+// --- Stage 1C: vdj_stems.blood tests ---
+
+test "vdj_stems: paired bundle group keys, ffprobe JSON parsing, and 2 GiB paired LRU eviction" {
+    assert STEMS_CACHE_MAX_BYTES == 2147483648u64
+    assert stem_bundle_group_key("stems_abc123_acapella.m4a") == .Some("stems_abc123")
+    assert stem_bundle_group_key("stems_abc123_instrumental.m4a") == .Some("stems_abc123")
+    assert stem_bundle_group_key("stems_abc123_acapella.m4a.tmp.m4a").is_none()
+    assert stem_bundle_group_key("other.m4a").is_none()
+
+    let ffprobe_json: str = """
+{
+  "streams": [
+    { "index": 0, "tags": { "title": "Vocals" } },
+    { "index": 1, "tags": { "title": "Drums" } },
+    { "index": 2, "tags": {} }
+  ]
+}
+"""
+    let probed = parse_ffprobe_stems_json(ffprobe_json)
+    assert probed.is_some()
+    if probed is .Some(streams) {
+        assert streams.len() == 3u64
+        assert streams[0u64].title == "vocals"
+        assert streams[1u64].title == "drums"
+        assert streams[2u64].title == "stem_2"
+    }
+
+    provide { std.sys.MemFs } {
+        let dir: str = "/appdata/stems-cache"
+        std.sys.Fs.make_dir_all(dir)?
+        let payload40: Vec<u8> = std.bytes.of_str("0123456789012345678901234567890123456789")
+
+        let prot_a: str = "${dir}/stems_prot_acapella.m4a"
+        let prot_i: str = "${dir}/stems_prot_instrumental.m4a"
+        let old_a: str = "${dir}/stems_old_acapella.m4a"
+        let old_i: str = "${dir}/stems_old_instrumental.m4a"
+        let new_a: str = "${dir}/stems_new_acapella.m4a"
+        let new_i: str = "${dir}/stems_new_instrumental.m4a"
+
+        std.sys.Fs.write(prot_a, payload40)?
+        std.sys.Fs.set_times(prot_a, .Omit, .At { value: std.time.Timestamp { ns: 100000000000i64 } })?
+        std.sys.Fs.write(prot_i, payload40)?
+        std.sys.Fs.set_times(prot_i, .Omit, .At { value: std.time.Timestamp { ns: 100000000000i64 } })?
+        std.sys.Fs.write(old_a, payload40)?
+        std.sys.Fs.set_times(old_a, .Omit, .At { value: std.time.Timestamp { ns: 200000000000i64 } })?
+        std.sys.Fs.write(old_i, payload40)?
+        std.sys.Fs.set_times(old_i, .Omit, .At { value: std.time.Timestamp { ns: 205000000000i64 } })?
+        std.sys.Fs.write(new_a, payload40)?
+        std.sys.Fs.set_times(new_a, .Omit, .At { value: std.time.Timestamp { ns: 300000000000i64 } })?
+        std.sys.Fs.write(new_i, payload40)?
+        std.sys.Fs.set_times(new_i, .Omit, .At { value: std.time.Timestamp { ns: 305000000000i64 } })?
+
+        let removed: u64 = prune_stems_cache_dir(dir, 160u64, [prot_a.clone(), prot_i.clone()])
+        assert removed == 2u64
+        assert is_file(prot_a) && is_file(prot_i)
+        assert !is_file(old_a) && !is_file(old_i)
+        assert is_file(new_a) && is_file(new_i)
+    }
+}
+
+// --- Stage 1C: lyrics_online.blood tests ---
+
+test "lyrics_online: DJ query cleaning, artist/title derivation, and LRCLIB ranking" {
+    assert clean_dj_query("Blinding Lights (Intro Clean) [128 BPM] (8A).mp3") == "Blinding Lights"
+    assert clean_dj_query("Sicko Mode feat. Drake (Dirty Extended Mix)") == "Sicko Mode"
+    assert clean_dj_query("One_More_Time (Live At Coachella) [Quick Hit].mp4") == "One More Time Live At Coachella"
+
+    let (a, t) = derive_artist_title(.None, .None, .Some("Daft Punk - One More Time (Clean).mp3"))
+    assert a == "Daft Punk"
+    assert t == "One More Time (Clean)"
+
+    let items: Vec<OnlineLyricsCandidate> = [
+        OnlineLyricsCandidate {
+            id: 1i64
+            track_name: "Track"
+            artist_name: "Artist"
+            duration: .Some(200.0)
+            instrumental: false
+            has_synced: false
+            has_plain: true
+            plain_lyrics: .Some("la la")
+            duration_diff_sec: .Some(0.0)
+        },
+        OnlineLyricsCandidate {
+            id: 2i64
+            track_name: "Track"
+            artist_name: "Artist"
+            duration: .Some(215.0)
+            instrumental: false
+            has_synced: true
+            has_plain: true
+            synced_lyrics: .Some("[00:01.00] hi")
+            plain_lyrics: .Some("hi")
+            duration_diff_sec: .Some(15.0)
+        },
+        OnlineLyricsCandidate {
+            id: 3i64
+            track_name: "Track"
+            artist_name: "Artist"
+            duration: .Some(202.0)
+            instrumental: false
+            has_synced: true
+            has_plain: true
+            synced_lyrics: .Some("[00:01.00] hi")
+            plain_lyrics: .Some("hi")
+            duration_diff_sec: .Some(2.0)
+        },
+        OnlineLyricsCandidate {
+            id: 4i64
+            track_name: "Track (Inst)"
+            artist_name: "Artist"
+            duration: .Some(200.0)
+            instrumental: true
+            has_synced: true
+            has_plain: false
+            synced_lyrics: .Some("[00:01.00] inst")
+            duration_diff_sec: .Some(0.0)
+        },
+    ]
+    rank_online_candidates(mut items)
+    assert items[0u64].id == 3i64
+    assert items[1u64].id == 2i64
+    assert items[2u64].id == 1i64
+    assert items[3u64].id == 4i64
+
+    let json_s: str = encode_online_lyrics_candidates_json(items)
+    let parsed = std.json.Value.parse(json_s)?
+    assert parsed.is_array()
+    assert parsed.len() == 4u64
+}
+
+// --- Stage 1C: ai_lyrics.blood tests ---
+
+test "ai_lyrics: pinned SHA-256 model specs, streaming file SHA-256 verification, and Whisper/LRC parsers" {
+    let specs: Vec<AiModelSpec> = ai_model_specs()
+    assert specs.len() == 3u64
+    for s in specs {
+        assert s.sha256.len() == 64u64
+    }
+    assert find_model_spec("base-q5_1") is .Some(AiModelSpec { sha256: "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898", .. })
+    assert find_model_spec("small-q5_1") is .Some(AiModelSpec { sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb", .. })
+    assert find_model_spec("large-v3-turbo-q5_0") is .Some(AiModelSpec { sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2", .. })
+
+    let empty_digest: str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert verify_sha256_hex(empty_digest, .None) is .Ok(())
+    assert verify_sha256_hex(empty_digest, .Some(empty_digest.clone())) is .Ok(())
+    assert verify_sha256_hex(empty_digest, .Some(std.text.ascii_upper_str(empty_digest))) is .Ok(())
+    assert verify_sha256_hex(empty_digest, .Some("0000")) is .Err(_)
+
+    // Streaming file SHA-256 verification on a tiny MemFs fixture (no large downloads)
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/models")?
+        let fixture_path: str = "/models/fixture.bin"
+        std.sys.Fs.write(fixture_path, std.bytes.of_str("remix-soup-blood"))?
+        let expected_hex: str = sha256_hex_str("remix-soup-blood")
+        assert verify_file_sha256(fixture_path, .Some(expected_hex.clone())) is .Ok(_)
+        assert verify_file_sha256(fixture_path, .Some("deadbeef")) is .Err(_)
+    }
+
+    // Whisper.cpp -ojf JSON token merging
+    let whisper_json: str = """
+{
+  "transcription": [
+    {
+      "offsets": { "from": 1000, "to": 3000 },
+      "text": " Hello world!",
+      "tokens": [
+        { "text": "[_BEG_]", "offsets": { "from": 1000, "to": 1000 } },
+        { "text": " Hel", "offsets": { "from": 1100, "to": 1400 } },
+        { "text": "lo", "offsets": { "from": 1400, "to": 1700 } },
+        { "text": " world", "offsets": { "from": 1800, "to": 2500 } },
+        { "text": "!", "offsets": { "from": 2500, "to": 2600 } }
+      ]
+    }
+  ]
+}
+"""
+    let w_res = parse_whisper_cpp_json_to_vdj_words(whisper_json)
+    assert w_res is .Ok(_)
+    if w_res is .Ok((txt, cnt)) {
+        assert cnt == 2u64
+        assert txt.starts_with("#CUSTOM\n")
+        assert txt.contains("[1.10-1.70] Hello")
+        assert txt.contains("[1.80-2.60] world!")
+    }
+
+    // OpenAI/Groq verbose_json word parsing
+    let cloud_json: str = """
+{
+  "words": [
+    { "word": "Turn", "start": 2.1, "end": 2.4 },
+    { "word": "up", "start": 2.5, "end": 2.9 }
+  ]
+}
+"""
+    let c_res = parse_openai_verbose_json_to_vdj_words(cloud_json)
+    assert c_res is .Ok(_)
+    if c_res is .Ok((txt, cnt)) {
+        assert cnt == 2u64
+        assert txt.contains("[2.10-2.40] Turn")
+        assert txt.contains("[2.50-2.90] up")
+    }
+
+    // LRC -> VDJ words & progress parser
+    let lrc_res = lrc_to_vdj_words_text("[00:10.00] Hello world\n[00:12.00]\n[00:15.00] Next line\n")
+    assert lrc_res is .Some(_)
+    if lrc_res is .Some((txt, cnt)) {
+        assert cnt == 4u64
+        assert txt.contains("Hello")
+        assert txt.contains("line")
+    }
+
+    assert parse_whisper_progress_percent("whisper_print_progress_callback: progress =  42%") == .Some(42u32)
+    assert parse_whisper_progress_percent("progress = 100%") == .Some(100u32)
+    assert parse_whisper_progress_percent("no progress here").is_none()
+}

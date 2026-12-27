@@ -1,0 +1,646 @@
+namespace remix_core
+
+pub const STEMS_CACHE_MAX_BYTES: u64 = 2147483648u64 // 2 GiB
+
+@derive(Eq, Show)
+pub struct StemBundleEntry {
+    pub source_path: str = ""
+    pub stems_file_path: Option<str> = .None
+    pub status: str = "none"
+    pub available_tracks: Vec<str> = []
+    pub acapella_path: Option<str> = .None
+    pub instrumental_path: Option<str> = .None
+    pub error: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub struct ProbedAudioStream {
+    pub audio_index: u64
+    pub title: str
+}
+
+@derive(Eq, Show)
+pub struct StemsOutputInfo {
+    pub acapella_path: str
+    pub instrumental_path: str
+    pub both_exist: bool
+}
+
+priv struct StemFileItem {
+    pub path: str
+    pub size: u64
+}
+
+priv struct StemGroupRecord {
+    pub key: str
+    pub files: Vec<StemFileItem>
+    pub max_modified_ns: i64
+}
+
+/// Extracts the paired bundle key (`stems_<hash>`) from a stem cache filename,
+/// ignoring temporary `.tmp.m4a` files and unrelated filenames.
+pub fn stem_bundle_group_key(file_name: str) -> Option<str> {
+    if !file_name.starts_with("stems_") || file_name.ends_with(".tmp.m4a") {
+        return .None
+    }
+    let aca_suf: str = "_acapella.m4a"
+    let inst_suf: str = "_instrumental.m4a"
+    if file_name.ends_with(aca_suf) && file_name.len() > aca_suf.len() {
+        return .Some(file_name[0u64..(file_name.len() - aca_suf.len())].clone())
+    }
+    if file_name.ends_with(inst_suf) && file_name.len() > inst_suf.len() {
+        return .Some(file_name[0u64..(file_name.len() - inst_suf.len())].clone())
+    }
+    .None
+}
+
+/// Enforces `max_bytes` disk cap on `cache_dir` by evicting oldest paired stem bundles
+/// (both `_acapella.m4a` and `_instrumental.m4a` together), skipping bundles matching `protect`.
+pub fn prune_stems_cache_dir(
+    cache_dir: str,
+    max_bytes: u64,
+    protect: [str],
+) -> u64 needs { std.sys.Fs } {
+    let Ok(entries) = (try std.sys.Fs.list(cache_dir)) else {
+        return 0u64
+    }
+
+    let groups_map: Map<str, StemGroupRecord> = Map.new()
+    let total_bytes: u64 = 0u64
+
+    for entry in entries {
+        let .Some(group_key) = stem_bundle_group_key(entry.name) else {
+            continue
+        }
+        let full: str = normalize_path_str(join_win_path(cache_dir, entry.name))
+        let Ok(st) = (try std.sys.Fs.stat(full)) else { continue }
+        if !(st.kind is .File) { continue }
+        total_bytes += st.len
+
+        let existing: Option<StemGroupRecord> = match groups_map.get_view(group_key) {
+            .Some(g) => .Some(g.to_owned()),
+            .None => .None,
+        }
+        let rec: StemGroupRecord = match existing {
+            .Some(g) => {
+                if st.modified.ns > g.max_modified_ns {
+                    g.max_modified_ns = st.modified.ns
+                }
+                g.files.push(StemFileItem { path: move full, size: st.len })
+                move g
+            }
+            .None => StemGroupRecord {
+                key: group_key.clone()
+                files: [StemFileItem { path: move full, size: st.len }]
+                max_modified_ns: st.modified.ns
+            },
+        }
+        groups_map.insert(move group_key, move rec)
+    }
+
+    if total_bytes <= max_bytes {
+        return 0u64
+    }
+
+    let sorted_groups: Vec<StemGroupRecord> = []
+    groups_map.for_each { _, g =>
+        sorted_groups.push(g.clone())
+    }
+
+    sorted_groups.sort_by { a, b =>
+        match cmp_i64_val(a.max_modified_ns, b.max_modified_ns) {
+            .Equal => cmp_str_lex(a.key, b.key),
+            ord => ord,
+        }
+    }
+
+    let removed: u64 = 0u64
+    for grp in sorted_groups {
+        if total_bytes <= max_bytes { break }
+        let is_protected: bool = for item in grp.files {
+            let hit: bool = for p in protect {
+                if paths_equal_ci(item.path, p) { break true }
+            } else {
+                false
+            }
+            if hit { break true }
+        } else {
+            false
+        }
+        if is_protected { continue }
+
+        for item in grp.files {
+            if (try std.sys.Fs.remove(item.path)) is .Ok(()) {
+                if total_bytes >= item.size {
+                    total_bytes -= item.size
+                } else {
+                    total_bytes = 0u64
+                }
+                removed += 1u64
+            }
+        }
+    }
+    removed
+}
+
+/// Default VirtualDJ 5-stem layout fallback when ffprobe is unavailable or unlabelled.
+pub fn default_five_stem_layout() -> Vec<ProbedAudioStream> {
+    [
+        ProbedAudioStream { audio_index: 0u64, title: "vocal" },
+        ProbedAudioStream { audio_index: 1u64, title: "hihat" },
+        ProbedAudioStream { audio_index: 2u64, title: "bass" },
+        ProbedAudioStream { audio_index: 3u64, title: "instruments" },
+        ProbedAudioStream { audio_index: 4u64, title: "kick" },
+    ]
+}
+
+/// Parses `ffprobe -of json` audio stream output into `ProbedAudioStream` entries.
+pub fn parse_ffprobe_stems_json(json_str: str) -> Option<Vec<ProbedAudioStream>> {
+    let Ok(val) = (try std.json.Value.parse(json_str)) else {
+        return .None
+    }
+    let .Some(streams) = val.get_view("streams") else {
+        return .None
+    }
+    if !streams.is_array() || streams.len() == 0u64 {
+        return .None
+    }
+
+    let out: Vec<ProbedAudioStream> = []
+    for i in 0u64..streams.len() {
+        let title: str = ""
+        if streams.at_view(i) is .Some(s) {
+            if s.get_view("tags") is .Some(tags) {
+                if tags.get_view("title") is .Some(tv) {
+                    if tv.as_str_view() is .Some(ts) {
+                        title = std.text.ascii_lower_str(ts.to_owned().trim())
+                    }
+                }
+            }
+        }
+        let final_title: str = if title.is_empty() { "stem_${i}" } else { move title }
+        out.push(ProbedAudioStream { audio_index: i, title: move final_title })
+    }
+    .Some(move out)
+}
+
+/// Probes audio stream indices and titles inside a `.vdjstems` container using `ffprobe`.
+pub fn probe_vdj_stems_streams(
+    ffprobe_path: Option<str>,
+    stems_file_path: str,
+) -> Vec<ProbedAudioStream> needs { std.sys.Process } {
+    let .Some(ffprobe) = ffprobe_path else {
+        return default_five_stem_layout()
+    }
+    let cmd: std.sys.Command = std.sys.command(ffprobe)
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-select_streams")
+    std.sys.arg(mut cmd, "a")
+    std.sys.arg(mut cmd, "-show_entries")
+    std.sys.arg(mut cmd, "stream=index:stream_tags=title")
+    std.sys.arg(mut cmd, "-of")
+    std.sys.arg(mut cmd, "json")
+    std.sys.arg(mut cmd, stems_file_path)
+
+    let Ok(out) = (try std.sys.Process.run_status(cmd)) else {
+        return default_five_stem_layout()
+    }
+    if !(out.status is .Code { code: 0u8 }) {
+        return default_five_stem_layout()
+    }
+    let json_text: str = std.text.from_utf8_slice(out.stdout) ?? ""
+    match parse_ffprobe_stems_json(json_text) {
+        .Some(streams) if !streams.is_empty() => move streams,
+        _ => default_five_stem_layout(),
+    }
+}
+
+/// Computes deterministic output paths for a `.vdjstems` file's extracted acapella and instrumental tracks.
+pub fn compute_stems_output_paths(
+    cache_dir: str,
+    stems_file_path: str,
+) -> Option<StemsOutputInfo> needs { std.sys.Fs } {
+    let Ok(st) = (try std.sys.Fs.stat(stems_file_path)) else {
+        return .None
+    }
+    if !(st.kind is .File) { return .None }
+    let mt_ms: u64 = if st.modified.ns > 0i64 { (st.modified.ns / 1000000i64).to_u64() } else { 0u64 }
+    let norm_low: str = std.text.ascii_lower_str(normalize_path_str(stems_file_path))
+    let key: str = "${norm_low}|${st.len}|${mt_ms}|v1"
+    let full_hex: str = sha256_hex_str(key)
+    let hash20: str = if full_hex.len() >= 20u64 { full_hex[0u64..20u64].clone() } else { full_hex }
+    let aca: str = normalize_path_str(join_win_path(cache_dir, "stems_${hash20}_acapella.m4a"))
+    let inst: str = normalize_path_str(join_win_path(cache_dir, "stems_${hash20}_instrumental.m4a"))
+    let aca_ok: bool = match (try std.sys.Fs.stat(aca)) {
+        .Ok(m) => m.kind is .File && m.len > 2048u64,
+        .Err(_) => false,
+    }
+    let inst_ok: bool = match (try std.sys.Fs.stat(inst)) {
+        .Ok(m) => m.kind is .File && m.len > 2048u64,
+        .Err(_) => false,
+    }
+    .Some(StemsOutputInfo {
+        acapella_path: move aca
+        instrumental_path: move inst
+        both_exist: aca_ok && inst_ok
+    })
+}
+
+/// Mutable in-memory state for VirtualDJ stems discovery and extraction.
+pub struct VdjStemsState {
+    pub ffmpeg_path: Option<str> = .None
+    pub ffprobe_path: Option<str> = .None
+    pub cache_dir: str = ""
+    pub entries: Map<str, StemBundleEntry> = Map.new()
+    pub inflight: Set<str> = Set.new()
+}
+
+pub fn VdjStemsState.new(
+    app_data_dir: str,
+    ffmpeg_path: Option<str>,
+    ffprobe_path: Option<str>,
+) -> VdjStemsState needs { std.sys.Fs } {
+    let dir: str = normalize_path_str(join_win_path(app_data_dir, "stems-cache"))
+    ensure_dir_best_effort(dir)
+    let _ = prune_stems_cache_dir(dir, STEMS_CACHE_MAX_BYTES, [])
+    VdjStemsState {
+        ffmpeg_path: ffmpeg_path.clone()
+        ffprobe_path: ffprobe_path.clone()
+        cache_dir: move dir
+    }
+}
+
+/// Returns a cloned snapshot of all stem entries.
+pub fn stems_snapshot_entries(state: VdjStemsState) -> Map<str, StemBundleEntry> {
+    let out: Map<str, StemBundleEntry> = Map.new()
+    state.entries.for_each { k, v =>
+        out.insert(k.clone(), v.clone())
+    }
+    out
+}
+
+priv fn register_stem_pid(active_pids: std.sync.Shared<std.sync.Mutex<Vec<u64>>>, pid: u64) {
+    if pid == 0u64 { return }
+    std.sync.Shared.with_mutex<Vec<u64>, ()>(active_pids, |mut pids: Vec<u64>| {
+        pids.push(pid)
+    })
+}
+
+priv fn unregister_stem_pid(active_pids: std.sync.Shared<std.sync.Mutex<Vec<u64>>>, pid: u64) {
+    if pid == 0u64 { return }
+    std.sync.Shared.with_mutex<Vec<u64>, ()>(active_pids, |mut pids: Vec<u64>| {
+        let kept: Vec<u64> = []
+        for p in pids {
+            if p != pid {
+                kept.push(p)
+            }
+        }
+        pids.clear()
+        for p in kept {
+            pids.push(p)
+        }
+    })
+}
+
+/// Cancels all active stem extraction FFmpeg child processes cleanly (called on server shutdown).
+pub fn cancel_all_stems_workers(
+    shutting_down: std.sync.Shared<std.sync.Atomic<bool>>,
+    active_pids: std.sync.Shared<std.sync.Mutex<Vec<u64>>>,
+) needs { std.sys.Process } {
+    std.sync.Shared.with<std.sync.Atomic<bool>, ()>(shutting_down, |a: std.sync.Atomic<bool>| {
+        a.store(true, std.sync.Ordering.Release)
+    })
+    let to_kill: Vec<u64> = std.sync.Shared.with_mutex<Vec<u64>, Vec<u64>>(active_pids, |mut pids: Vec<u64>| -> Vec<u64> {
+        std.mem.take(mut pids)
+    })
+    for pid in to_kill {
+        kill_process_tree(pid)
+    }
+}
+
+priv fn is_stems_shutting_down(shutting_down: std.sync.Shared<std.sync.Atomic<bool>>) -> bool {
+    std.sync.Shared.with<std.sync.Atomic<bool>, bool>(shutting_down, |a: std.sync.Atomic<bool>| -> bool {
+        a.load(std.sync.Ordering.Acquire)
+    })
+}
+
+priv fn run_stems_ffmpeg(
+    ffmpeg_bin: str,
+    args: [str],
+    shutting_down: std.sync.Shared<std.sync.Atomic<bool>>,
+    active_pids: std.sync.Shared<std.sync.Mutex<Vec<u64>>>,
+) -> Result<(), str> needs { std.sys.Process } {
+    if is_stems_shutting_down(shutting_down) {
+        return .Err("Cancelled during app exit")
+    }
+    let cmd: std.sys.Command = std.sys.command(ffmpeg_bin)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Capture,
+        own_group: false,
+        reset_sigpipe: false,
+        detached: false,
+    }
+    let child: std.sys.IoChild = match (try std.sys.spawn_io(cmd, opts)) {
+        .Ok(c) => move c,
+        .Err(err) => return .Err("Failed to launch FFmpeg: ${err.kind}"),
+    }
+
+    let pid: u64 = child.pid().to_u64()
+    register_stem_pid(active_pids, pid)
+
+    // Race-free shutdown check right after registering PID
+    if is_stems_shutting_down(shutting_down) {
+        unregister_stem_pid(active_pids, pid)
+        std.sys.IoChild.abort(move child)
+        return .Err("Cancelled during app exit")
+    }
+
+    let stderr_tail: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+    let tmp_chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2048u64)
+
+    let exit_opt: Option<std.sys.Exit> = loop {
+        if is_stems_shutting_down(shutting_down) {
+            unregister_stem_pid(active_pids, pid)
+            std.sys.IoChild.abort(move child)
+            return .Err("Cancelled during app exit")
+        }
+        tmp_chunk.clear()
+        if (try child.read_stderr_within(mut tmp_chunk, 60000000u64)) is .Ok(n) {
+            if n > 0u64 {
+                stderr_tail.push_str(std.text.from_utf8_lossy(tmp_chunk.view_of()))
+                if stderr_tail.len() > 4096u64 {
+                    let s: str = std.text.from_utf8_lossy(stderr_tail.view_of())
+                    let keep_from: u64 = if s.len() > 2048u64 { s.len() - 2048u64 } else { 0u64 }
+                    stderr_tail.clear()
+                    stderr_tail.push_str(s[keep_from..])
+                }
+            }
+        }
+        if (try child.try_wait()) is .Ok(.Some(ex)) {
+            std.sys.IoChild.abort(move child)
+            break .Some(ex)
+        }
+    }
+
+    unregister_stem_pid(active_pids, pid)
+
+    if is_stems_shutting_down(shutting_down) {
+        return .Err("Cancelled during app exit")
+    }
+
+    match exit_opt {
+        .Some(.Code { code }) if code == 0u8 => .Ok(()),
+        _ => {
+            let txt: str = std.text.from_utf8_lossy(stderr_tail.view_of()).trim()
+            if txt.is_empty() {
+                .Err("FFmpeg stem extraction failed")
+            } else {
+                let tail_start: u64 = if txt.len() > 400u64 { txt.len() - 400u64 } else { 0u64 }
+                .Err(txt[tail_start..].clone())
+            }
+        }
+    }
+}
+
+/// Extracts acapella + instrumental `.m4a` files for `(source_path, stems_file)` into `cache_dir`.
+pub fn extract_stems_bundle(
+    cache_dir: str,
+    ffmpeg_path: Option<str>,
+    ffprobe_path: Option<str>,
+    source_path: str,
+    stems_file: str,
+    shutting_down: std.sync.Shared<std.sync.Atomic<bool>>,
+    active_pids: std.sync.Shared<std.sync.Mutex<Vec<u64>>>,
+    on_extracting: |StemBundleEntry| -> (),
+) -> StemBundleEntry needs { std.sys.Fs, std.sys.Process } {
+    let .Some(out_info) = compute_stems_output_paths(cache_dir, stems_file) else {
+        return StemBundleEntry {
+            source_path: source_path.clone()
+            stems_file_path: .Some(stems_file.clone())
+            status: "error"
+            error: .Some("Could not read .vdjstems file")
+        }
+    }
+
+    let streams: Vec<ProbedAudioStream> = probe_vdj_stems_streams(ffprobe_path, stems_file)
+    let track_names: Vec<str> = []
+    for s in streams {
+        track_names.push(s.title.clone())
+    }
+
+    if out_info.both_exist {
+        return StemBundleEntry {
+            source_path: source_path.clone()
+            stems_file_path: .Some(stems_file.clone())
+            status: "ready"
+            available_tracks: move track_names
+            acapella_path: .Some(out_info.acapella_path)
+            instrumental_path: .Some(out_info.instrumental_path)
+            error: .None
+        }
+    }
+
+    let .Some(ffmpeg_bin) = ffmpeg_path else {
+        return StemBundleEntry {
+            source_path: source_path.clone()
+            stems_file_path: .Some(stems_file.clone())
+            status: "error"
+            available_tracks: move track_names
+            error: .Some("FFmpeg is required to extract VirtualDJ .vdjstems")
+        }
+    }
+
+    on_extracting(StemBundleEntry {
+        source_path: source_path.clone()
+        stems_file_path: .Some(stems_file.clone())
+        status: "extracting"
+        available_tracks: track_names.clone()
+    })
+
+    let vocal_idx: u64 = streams[0u64].audio_index
+    for s in streams {
+        if s.title.contains("vocal") || s.title.contains("vox") {
+            vocal_idx = s.audio_index
+            break
+        }
+    }
+    let inst_indices: Vec<u64> = []
+    for s in streams {
+        if s.audio_index != vocal_idx {
+            inst_indices.push(s.audio_index)
+        }
+    }
+
+    let tmp_aca: str = "${out_info.acapella_path}.tmp.m4a"
+    let tmp_inst: str = "${out_info.instrumental_path}.tmp.m4a"
+    remove_file_best_effort(tmp_aca)
+    remove_file_best_effort(tmp_inst)
+
+    let aca_args: Vec<str> = [
+        "-y", "-hide_banner", "-i", stems_file.clone(),
+        "-map", "0:a:${vocal_idx}",
+        "-c:a", "copy",
+        "-movflags", "+faststart",
+        tmp_aca.clone(),
+    ]
+
+    let aca_res: Result<(), str> = run_stems_ffmpeg(ffmpeg_bin, aca_args, shutting_down, active_pids)
+    if aca_res is .Err(err) {
+        remove_file_best_effort(tmp_aca)
+        remove_file_best_effort(tmp_inst)
+        return StemBundleEntry {
+            source_path: source_path.clone()
+            stems_file_path: .Some(stems_file.clone())
+            status: "error"
+            available_tracks: move track_names
+            error: .Some(move err)
+        }
+    }
+
+    let inst_res: Result<(), str> = if inst_indices.len() == 1u64 {
+        let args: Vec<str> = [
+            "-y", "-hide_banner", "-i", stems_file.clone(),
+            "-map", "0:a:${inst_indices[0u64]}",
+            "-c:a", "copy",
+            "-movflags", "+faststart",
+            tmp_inst.clone(),
+        ]
+        run_stems_ffmpeg(ffmpeg_bin, args, shutting_down, active_pids)
+    } else if inst_indices.is_empty() {
+        let args: Vec<str> = [
+            "-y", "-hide_banner", "-i", stems_file.clone(),
+            "-map", "0:a:${vocal_idx}",
+            "-c:a", "copy",
+            "-movflags", "+faststart",
+            tmp_inst.clone(),
+        ]
+        run_stems_ffmpeg(ffmpeg_bin, args, shutting_down, active_pids)
+    } else {
+        let inputs_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+        for idx in inst_indices {
+            inputs_buf.push_str("[0:a:${idx}]")
+        }
+        let inputs_s: str = inputs_buf.to_str() ?? ""
+        let filter: str = "${inputs_s}amix=inputs=${inst_indices.len()}:duration=longest:dropout_transition=0:normalize=0[inst]"
+        let args: Vec<str> = [
+            "-y", "-hide_banner", "-i", stems_file.clone(),
+            "-filter_complex", move filter,
+            "-map", "[inst]",
+            "-c:a", "aac", "-b:a", "192k",
+            "-movflags", "+faststart",
+            tmp_inst.clone(),
+        ]
+        run_stems_ffmpeg(ffmpeg_bin, args, shutting_down, active_pids)
+    }
+
+    if inst_res is .Err(err) {
+        remove_file_best_effort(tmp_aca)
+        remove_file_best_effort(tmp_inst)
+        return StemBundleEntry {
+            source_path: source_path.clone()
+            stems_file_path: .Some(stems_file.clone())
+            status: "error"
+            available_tracks: move track_names
+            error: .Some(move err)
+        }
+    }
+
+    let rename_aca_ok: bool = if (try std.sys.Fs.rename(tmp_aca, out_info.acapella_path)) is .Ok(()) {
+        true
+    } else {
+        remove_file_best_effort(out_info.acapella_path)
+        (try std.sys.Fs.rename(tmp_aca, out_info.acapella_path)) is .Ok(())
+    }
+    let rename_inst_ok: bool = if rename_aca_ok {
+        if (try std.sys.Fs.rename(tmp_inst, out_info.instrumental_path)) is .Ok(()) {
+            true
+        } else {
+            remove_file_best_effort(out_info.instrumental_path)
+            (try std.sys.Fs.rename(tmp_inst, out_info.instrumental_path)) is .Ok(())
+        }
+    } else {
+        false
+    }
+
+    if !rename_aca_ok || !rename_inst_ok {
+        remove_file_best_effort(tmp_aca)
+        remove_file_best_effort(tmp_inst)
+        return StemBundleEntry {
+            source_path: source_path.clone()
+            stems_file_path: .Some(stems_file.clone())
+            status: "error"
+            available_tracks: move track_names
+            error: .Some("Failed to finalize extracted stem files")
+        }
+    }
+
+    let _ = prune_stems_cache_dir(
+        cache_dir,
+        STEMS_CACHE_MAX_BYTES,
+        [out_info.acapella_path.clone(), out_info.instrumental_path.clone()],
+    )
+
+    StemBundleEntry {
+        source_path: source_path.clone()
+        stems_file_path: .Some(stems_file.clone())
+        status: "ready"
+        available_tracks: move track_names
+        acapella_path: .Some(out_info.acapella_path)
+        instrumental_path: .Some(out_info.instrumental_path)
+        error: .None
+    }
+}
+
+/// Encodes a `StemBundleEntry` into camelCase JSON on an open writer.
+pub fn write_stem_bundle_entry_json(mut w: std.json.Writer, entry: StemBundleEntry) {
+    w.begin_object()
+    w.field_str("sourcePath", entry.source_path)
+    match entry.stems_file_path {
+        .Some(sp) => w.field_str("stemsFilePath", sp),
+        .None => w.field_null("stemsFilePath"),
+    }
+    w.field_str("status", entry.status)
+    w.key("availableTracks")
+    w.begin_array()
+    for t in entry.available_tracks {
+        w.str(t)
+    }
+    w.end_array()
+    match entry.acapella_path {
+        .Some(ap) => w.field_str("acapellaPath", ap),
+        .None => w.field_null("acapellaPath"),
+    }
+    match entry.instrumental_path {
+        .Some(ip) => w.field_str("instrumentalPath", ip),
+        .None => w.field_null("instrumentalPath"),
+    }
+    if entry.error is .Some(err) {
+        w.field_str("error", err)
+    }
+    w.end_object()
+}
+
+/// Encodes a single `StemBundleEntry` as JSON.
+pub fn encode_stem_bundle_entry_json(entry: StemBundleEntry) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    write_stem_bundle_entry_json(mut w, entry)
+    w.finish()
+}
+
+/// Encodes `Record<string, StemBundleEntry>` as JSON matching `types.ts`.
+pub fn encode_stems_map_json(entries: Map<str, StemBundleEntry>) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    entries.for_each { k, v =>
+        w.key(k)
+        write_stem_bundle_entry_json(mut w, v)
+    }
+    w.end_object()
+    w.finish()
+}

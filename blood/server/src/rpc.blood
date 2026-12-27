@@ -1,0 +1,1400 @@
+namespace remix_server
+
+/// One active SSE subscriber stored inside `SseBus`.
+priv struct SseSub {
+    pub id: u64
+    pub sink: std.sync.Sink<str>
+}
+
+priv struct SseBusInner {
+    pub next_id: u64 = 1u64
+    pub subs: Vec<SseSub> = []
+}
+
+/// Shareable Server-Sent Events broadcast bus ready for Stage 1A window events
+/// and Stage 1B/1C progress events (`cache:updated`, `stems:updated`, `ai-lyrics:*`, `lyrics-batch:*`).
+pub struct SseBus {
+    priv inner: std.sync.Shared<std.sync.Mutex<SseBusInner>>
+}
+
+pub fn SseBus.new() -> SseBus {
+    SseBus {
+        inner: std.sync.Shared.new_mutex<SseBusInner>(SseBusInner {})
+    }
+}
+
+pub fn SseBus.share(bus: SseBus) -> SseBus {
+    SseBus { inner: std.sync.Shared.share<std.sync.Mutex<SseBusInner>>(bus.inner) }
+}
+
+pub fn SseBus.release(move bus: SseBus) {
+    let SseBus { inner } = move bus
+    std.sync.Shared.release_with<std.sync.Mutex<SseBusInner>>(move inner, |move m: std.sync.Mutex<SseBusInner>| {
+        let state: SseBusInner = std.sync.Mutex.into_inner<SseBusInner>(move m)
+        let SseBusInner { next_id: _, subs } = move state
+        for sub in move subs {
+            let SseSub { id: _, sink } = move sub
+            std.sync.Sink.close(sink)
+            std.sync.Sink.release(move sink)
+        }
+    })
+}
+
+pub fn SseBus.subscribe(bus: SseBus) -> (u64, std.sync.Channel<str>) {
+    let ch: std.sync.Channel<str> = std.sync.Channel.new<str>(64u64)
+    let sink: std.sync.Sink<str> = ch.sink()
+    let id: u64 = std.sync.Shared.with_mutex<SseBusInner, u64>(bus.inner, |mut st: SseBusInner| -> u64 {
+        let assigned: u64 = st.next_id
+        st.next_id += 1u64
+        st.subs.push(SseSub { id: assigned, sink: move sink })
+        assigned
+    })
+    (id, move ch)
+}
+
+pub fn SseBus.unsubscribe(bus: SseBus, id: u64) {
+    std.sync.Shared.with_mutex<SseBusInner, ()>(bus.inner, |mut st: SseBusInner| {
+        let kept: Vec<SseSub> = []
+        loop {
+            match (try st.subs.pop()) {
+                .Ok(sub) => {
+                    if sub.id == id {
+                        let SseSub { id: _, sink } = move sub
+                        std.sync.Sink.close(sink)
+                        std.sync.Sink.release(move sink)
+                    } else {
+                        kept.push(move sub)
+                    }
+                }
+                .Err(_) => break,
+            }
+        }
+        for sub in move kept {
+            st.subs.push(move sub)
+        }
+    })
+}
+
+/// Broadcasts a formatted SSE frame (`event: <name>\ndata: <json>\n\n`) to all subscribers.
+pub fn SseBus.publish(bus: SseBus, event_name: str, data_json: str) {
+    let frame_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(event_name.len() + data_json.len() + 32u64)
+    http.sse_event(mut frame_buf, event_name, "", data_json)
+    let frame: str = frame_buf.to_str() ?? ""
+    if frame.is_empty() { return }
+    std.sync.Shared.with_mutex<SseBusInner, ()>(bus.inner, |mut st: SseBusInner| {
+        for sub in st.subs {
+            match sub.sink.try_send(frame.clone()) {
+                .Ok(()) => {}
+                .Err(_) => {}
+            }
+        }
+    })
+}
+
+pub fn SseBus.close_all(bus: SseBus) {
+    std.sync.Shared.with_mutex<SseBusInner, ()>(bus.inner, |mut st: SseBusInner| {
+        loop {
+            match (try st.subs.pop()) {
+                .Ok(sub) => {
+                    let SseSub { id: _, sink } = move sub
+                    std.sync.Sink.close(sink)
+                    std.sync.Sink.release(move sink)
+                }
+                .Err(_) => break,
+            }
+        }
+    })
+}
+
+/// Work item dispatched to background VirtualDJ stem extraction workers.
+pub struct StemsWorkItem {
+    pub source_path: str
+    pub explicit_stems_path: Option<str>
+}
+
+/// Shared runtime state passed across worker tasks.
+pub struct ServerState {
+    pub token: str
+    pub port: u16
+    pub dist_dir: str
+    pub app_data_dir: str
+    pub vdj_plugin_dirs: Vec<str>
+    pub ffmpeg_available: bool
+    pub ffmpeg_path: Option<str>
+    pub ffprobe_path: Option<str>
+    pub fullscreen: std.sync.Shared<std.sync.Atomic<bool>>
+    pub shutdown: std.sync.Shared<std.sync.Atomic<bool>>
+    pub sse_bus: SseBus
+    pub vdj_cache: std.sync.Shared<std.sync.Mutex<remix_core.VdjLibraryCache>>
+    pub video_cache: std.sync.Shared<std.sync.Mutex<remix_core.VideoCacheState>>
+    pub video_cache_pid: std.sync.Shared<std.sync.Atomic<u64>>
+    pub video_cache_wake: Option<std.sync.Sink<bool>>
+    pub vdj_stems: std.sync.Shared<std.sync.Mutex<remix_core.VdjStemsState>>
+    pub vdj_stems_pids: std.sync.Shared<std.sync.Mutex<Vec<u64>>>
+    pub vdj_stems_shutdown: std.sync.Shared<std.sync.Atomic<bool>>
+    pub stems_jobs: Option<std.sync.Sink<StemsWorkItem>>
+    pub ai_lyrics: remix_core.AiLyricsRuntime
+}
+
+pub fn ServerState.share(st: ServerState) -> ServerState {
+    let wake_copy: Option<std.sync.Sink<bool>> = match st.video_cache_wake {
+        .Some(s) => .Some(std.sync.Sink.share<bool>(s)),
+        .None => .None,
+    }
+    let stems_copy: Option<std.sync.Sink<StemsWorkItem>> = match st.stems_jobs {
+        .Some(s) => .Some(std.sync.Sink.share<StemsWorkItem>(s)),
+        .None => .None,
+    }
+    ServerState {
+        token: st.token.clone()
+        port: st.port
+        dist_dir: st.dist_dir.clone()
+        app_data_dir: st.app_data_dir.clone()
+        vdj_plugin_dirs: st.vdj_plugin_dirs.clone()
+        ffmpeg_available: st.ffmpeg_available
+        ffmpeg_path: st.ffmpeg_path.clone()
+        ffprobe_path: st.ffprobe_path.clone()
+        fullscreen: std.sync.Shared.share<std.sync.Atomic<bool>>(st.fullscreen)
+        shutdown: std.sync.Shared.share<std.sync.Atomic<bool>>(st.shutdown)
+        sse_bus: st.sse_bus.share()
+        vdj_cache: std.sync.Shared.share<std.sync.Mutex<remix_core.VdjLibraryCache>>(st.vdj_cache)
+        video_cache: std.sync.Shared.share<std.sync.Mutex<remix_core.VideoCacheState>>(st.video_cache)
+        video_cache_pid: std.sync.Shared.share<std.sync.Atomic<u64>>(st.video_cache_pid)
+        video_cache_wake: move wake_copy
+        vdj_stems: std.sync.Shared.share<std.sync.Mutex<remix_core.VdjStemsState>>(st.vdj_stems)
+        vdj_stems_pids: std.sync.Shared.share<std.sync.Mutex<Vec<u64>>>(st.vdj_stems_pids)
+        vdj_stems_shutdown: std.sync.Shared.share<std.sync.Atomic<bool>>(st.vdj_stems_shutdown)
+        stems_jobs: move stems_copy
+        ai_lyrics: st.ai_lyrics.share()
+    }
+}
+
+pub fn ServerState.release(move st: ServerState) {
+    let ServerState {
+        token: _,
+        port: _,
+        dist_dir: _,
+        app_data_dir: _,
+        vdj_plugin_dirs: _,
+        ffmpeg_available: _,
+        ffmpeg_path: _,
+        ffprobe_path: _,
+        fullscreen,
+        shutdown,
+        sse_bus,
+        vdj_cache,
+        video_cache,
+        video_cache_pid,
+        video_cache_wake,
+        vdj_stems,
+        vdj_stems_pids,
+        vdj_stems_shutdown,
+        stems_jobs,
+        ai_lyrics,
+    } = move st
+    std.sync.Shared.release_atomic<bool>(move fullscreen)
+    std.sync.Shared.release_atomic<bool>(move shutdown)
+    sse_bus.release()
+    std.sync.Shared.release_mutex<remix_core.VdjLibraryCache>(move vdj_cache)
+    std.sync.Shared.release_mutex<remix_core.VideoCacheState>(move video_cache)
+    std.sync.Shared.release_atomic<u64>(move video_cache_pid)
+    match (move video_cache_wake) {
+        .Some(s) => std.sync.Sink.release(move s),
+        .None => {}
+    }
+    std.sync.Shared.release_mutex<remix_core.VdjStemsState>(move vdj_stems)
+    std.sync.Shared.release_mutex<Vec<u64>>(move vdj_stems_pids)
+    std.sync.Shared.release_atomic<bool>(move vdj_stems_shutdown)
+    match (move stems_jobs) {
+        .Some(s) => std.sync.Sink.release(move s),
+        .None => {}
+    }
+    ai_lyrics.release()
+}
+
+pub fn ServerState.is_shutdown(st: ServerState) -> bool {
+    std.sync.Shared.with<std.sync.Atomic<bool>, bool>(st.shutdown, |a: std.sync.Atomic<bool>| -> bool {
+        a.load(std.sync.Ordering.Acquire)
+    })
+}
+
+priv fn kill_active_video_cache_pid(state: ServerState) needs { std.sys.Process } {
+    let pid: u64 = std.sync.Shared.with<std.sync.Atomic<u64>, u64>(state.video_cache_pid, |a: std.sync.Atomic<u64>| -> u64 {
+        a.swap(0u64, std.sync.Ordering.SeqCst)
+    })
+    if pid > 0u64 {
+        remix_core.kill_process_tree(pid)
+    }
+}
+
+pub fn ServerState.request_shutdown(st: ServerState) needs { std.sys.Process } {
+    std.sync.Shared.with<std.sync.Atomic<bool>, ()>(st.shutdown, |a: std.sync.Atomic<bool>| {
+        a.store(true, std.sync.Ordering.Release)
+    })
+    kill_active_video_cache_pid(st)
+    remix_core.cancel_all_stems_workers(st.vdj_stems_shutdown, st.vdj_stems_pids)
+    st.ai_lyrics.cancel_batch()
+    st.sse_bus.close_all()
+}
+
+priv fn json_error(message: str) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("error", message)
+    w.end_object()
+    w.finish()
+}
+
+priv fn json_string(value: str) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.str(value)
+    w.finish()
+}
+
+priv fn json_get_str(obj: std.json.Value, key: str) -> Option<str> {
+    if obj.get_view(key) is .Some(v) {
+        if v.as_str_view() is .Some(s) {
+            return .Some(s.to_owned())
+        }
+    }
+    .None
+}
+
+priv fn json_get_bool(obj: std.json.Value, key: str) -> Option<bool> {
+    if obj.get_view(key) is .Some(v) {
+        return v.as_bool()
+    }
+    .None
+}
+
+priv fn json_get_u64(obj: std.json.Value, key: str) -> Option<u64> {
+    if obj.get_view(key) is .Some(v) {
+        return v.as_u64()
+    }
+    .None
+}
+
+priv fn rpc_arg_str(body: std.json.Value, key: str) -> Option<str> {
+    if body.get_view("args") is .Some(a) && a.is_object() {
+        if a.get_view(key) is .Some(v) {
+            if v.as_str_view() is .Some(s) {
+                return .Some(s.to_owned())
+            }
+        }
+    }
+    json_get_str(body, key)
+}
+
+priv fn rpc_arg_bool(body: std.json.Value, key: str) -> Option<bool> {
+    if body.get_view("args") is .Some(a) && a.is_object() {
+        if a.get_view(key) is .Some(v) {
+            if v.as_bool() is .Some(b) {
+                return .Some(b)
+            }
+        }
+    }
+    json_get_bool(body, key)
+}
+
+priv fn rpc_arg_u64(body: std.json.Value, key: str) -> Option<u64> {
+    if body.get_view("args") is .Some(a) && a.is_object() {
+        if a.get_view(key) is .Some(v) {
+            if v.as_u64() is .Some(n) {
+                return .Some(n)
+            }
+        }
+    }
+    json_get_u64(body, key)
+}
+
+priv fn parse_rpc_body(body_bytes: [u8]) -> std.json.Value fails { std.json.Bad } {
+    if body_bytes.len() == 0u64 {
+        return std.json.Value.parse("{}")?
+    }
+    std.json.Value.parse_bytes(body_bytes)?
+}
+
+priv fn encode_file_content(file_path: str, content: str) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("filePath", file_path)
+    w.field_str("content", content)
+    w.end_object()
+    w.finish()
+}
+
+priv fn encode_file_path(file_path: str) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("filePath", file_path)
+    w.end_object()
+    w.finish()
+}
+
+priv fn json_get_f64(obj: std.json.Value, key: str) -> Option<f64> {
+    if obj.get_view(key) is .Some(v) {
+        if v.as_f64() is .Some(f) { return .Some(f) }
+        if v.as_i64() is .Some(i) { return .Some(i.to_f64()) }
+        if v.as_u64() is .Some(u) { return .Some(u.to_f64()) }
+    }
+    .None
+}
+
+priv fn json_get_str_array(obj: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if obj.get_view(key) is .Some(arr) && arr.is_array() {
+        for i in 0u64..arr.len() {
+            if arr.at_view(i) is .Some(item) {
+                if item.as_str_view() is .Some(sv) {
+                    let s: str = sv.to_owned()
+                    if !s.is_empty() {
+                        out.push(move s)
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn rpc_arg_f64(body: std.json.Value, key: str) -> Option<f64> {
+    if body.get_view("args") is .Some(a) && a.is_object() {
+        if json_get_f64(a.to_owned(), key) is .Some(f) {
+            return .Some(f)
+        }
+    }
+    json_get_f64(body, key)
+}
+
+priv fn rpc_arg_str_array(body: std.json.Value, key: str) -> Vec<str> {
+    if body.get_view("args") is .Some(a) && a.is_object() {
+        let from_args: Vec<str> = json_get_str_array(a.to_owned(), key)
+        if !from_args.is_empty() {
+            return from_args
+        }
+    }
+    json_get_str_array(body, key)
+}
+
+priv fn allowlist_media_paths(state: ServerState, paths: [str]) {
+    if paths.is_empty() { return }
+    std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, ()>(state.vdj_cache, |mut cache: remix_core.VdjLibraryCache| {
+        for p in paths {
+            cache.allow_path(p)
+        }
+    })
+}
+
+priv fn allowlist_stem_entry(state: ServerState, entry: remix_core.StemBundleEntry) {
+    let to_allow: Vec<str> = []
+    if entry.stems_file_path is .Some(p) { to_allow.push(p.clone()) }
+    if entry.acapella_path is .Some(p) { to_allow.push(p.clone()) }
+    if entry.instrumental_path is .Some(p) { to_allow.push(p.clone()) }
+    allowlist_media_paths(state, to_allow)
+}
+
+priv fn publish_cache_summary(state: ServerState, summary: remix_core.VideoCacheSummary) -> str {
+    let json_s: str = remix_core.encode_video_cache_summary_json(summary)
+    state.sse_bus.publish("cache:updated", json_s)
+    json_s
+}
+
+priv fn publish_stems_snapshot(state: ServerState) -> str {
+    let snap: Map<str, remix_core.StemBundleEntry> = std.sync.Shared.with_mutex<remix_core.VdjStemsState, Map<str, remix_core.StemBundleEntry>>(
+        state.vdj_stems,
+        |mut st: remix_core.VdjStemsState| -> Map<str, remix_core.StemBundleEntry> {
+            remix_core.stems_snapshot_entries(st)
+        },
+    )
+    let json_s: str = remix_core.encode_stems_map_json(snap)
+    state.sse_bus.publish("stems:updated", json_s)
+    json_s
+}
+
+/// Synchronously prepares (or returns cached) stems for a single source track, updating state,
+/// allowlisting extracted stem paths, and emitting `stems:updated` SSE.
+pub fn prepare_one_stem_sync(
+    state: ServerState,
+    source_path: str,
+    explicit_stems_path: Option<str>,
+) -> remix_core.StemBundleEntry needs { std.sys.Fs, std.sys.Process } {
+    if source_path.trim().is_empty() {
+        return remix_core.StemBundleEntry {}
+    }
+
+    let stems_file_opt: Option<str> = match explicit_stems_path {
+        .Some(ep) if !ep.trim().is_empty() => .Some(remix_core.normalize_path_str(ep)),
+        _ => remix_core.find_vdj_stems_file(source_path),
+    }
+    let .Some(stems_file) = stems_file_opt else {
+        let none_entry: remix_core.StemBundleEntry = remix_core.StemBundleEntry {
+            source_path: source_path.clone()
+            stems_file_path: .None
+            status: "none"
+        }
+        std.sync.Shared.with_mutex<remix_core.VdjStemsState, ()>(state.vdj_stems, |mut st: remix_core.VdjStemsState| {
+            st.entries.insert(source_path.clone(), none_entry.clone())
+        })
+        let _ = publish_stems_snapshot(state)
+        return none_entry
+    }
+
+    // Check existing ready or inflight status under mutex
+    let pre_check: Option<remix_core.StemBundleEntry> = std.sync.Shared.with_mutex<remix_core.VdjStemsState, Option<remix_core.StemBundleEntry>>(
+        state.vdj_stems,
+        |mut st: remix_core.VdjStemsState| -> Option<remix_core.StemBundleEntry> {
+            if st.entries.get_view(source_path) is .Some(existing) {
+                if existing.status == "ready"
+                    && existing.stems_file_path == .Some(stems_file.clone())
+                    && existing.acapella_path is .Some(ap) && remix_core.is_file(ap)
+                    && existing.instrumental_path is .Some(ip) && remix_core.is_file(ip) {
+                    return .Some(existing.to_owned())
+                }
+            }
+            if explicit_stems_path.is_none() && st.inflight.contains(source_path) {
+                if st.entries.get_view(source_path) is .Some(existing) {
+                    return .Some(existing.to_owned())
+                }
+                return .Some(remix_core.StemBundleEntry {
+                    source_path: source_path.clone()
+                    stems_file_path: .Some(stems_file.clone())
+                    status: "extracting"
+                })
+            }
+            let _ = st.inflight.insert(source_path.clone())
+            .None
+        },
+    )
+    if pre_check is .Some(entry) {
+        allowlist_stem_entry(state, entry)
+        return entry
+    }
+
+    let (cache_dir, ff_path, fp_path): (str, Option<str>, Option<str>) = std.sync.Shared.with_mutex<remix_core.VdjStemsState, (str, Option<str>, Option<str>)>(
+        state.vdj_stems,
+        |mut st: remix_core.VdjStemsState| -> (str, Option<str>, Option<str>) {
+            (st.cache_dir.clone(), st.ffmpeg_path.clone(), st.ffprobe_path.clone())
+        },
+    )
+
+    let result: remix_core.StemBundleEntry = remix_core.extract_stems_bundle(
+        cache_dir,
+        ff_path,
+        fp_path,
+        source_path,
+        stems_file,
+        state.vdj_stems_shutdown,
+        state.vdj_stems_pids,
+        |extracting: remix_core.StemBundleEntry| {
+            std.sync.Shared.with_mutex<remix_core.VdjStemsState, ()>(state.vdj_stems, |mut st: remix_core.VdjStemsState| {
+                st.entries.insert(source_path.clone(), extracting.clone())
+            })
+            let _ = publish_stems_snapshot(state)
+        },
+    )
+
+    std.sync.Shared.with_mutex<remix_core.VdjStemsState, ()>(state.vdj_stems, |mut st: remix_core.VdjStemsState| {
+        let _ = st.inflight.remove(source_path)
+        st.entries.insert(source_path.clone(), result.clone())
+    })
+    allowlist_stem_entry(state, result)
+    let _ = publish_stems_snapshot(state)
+    result
+}
+
+/// Background worker loop for FFmpeg video proxy cache jobs.
+pub fn run_video_cache_worker(
+    state: ServerState,
+    wake_ch: std.sync.Channel<bool>,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    loop {
+        if state.is_shutdown() { break }
+        match (try wake_ch.recv()) {
+            .Ok(_) => {}
+            .Err(_) => break,
+        }
+        loop {
+            if state.is_shutdown() { break }
+            let job_opt: Option<remix_core.VideoCacheJob> = std.sync.Shared.with_mutex<remix_core.VideoCacheState, Option<remix_core.VideoCacheJob>>(
+                state.video_cache,
+                |mut st: remix_core.VideoCacheState| -> Option<remix_core.VideoCacheJob> {
+                    remix_core.video_cache_pop_next_job(mut st)
+                },
+            )
+            let .Some(job) = job_opt else { break }
+
+            let start_sum: remix_core.VideoCacheSummary = std.sync.Shared.with_mutex<remix_core.VideoCacheState, remix_core.VideoCacheSummary>(
+                state.video_cache,
+                |mut st: remix_core.VideoCacheState| -> remix_core.VideoCacheSummary {
+                    remix_core.video_cache_get_summary(st)
+                },
+            )
+            let _ = publish_cache_summary(state, start_sum)
+
+            let job_src: str = job.source_path.clone()
+            let job_gen: u64 = job.generation
+            let job_quality: str = job.quality.clone()
+
+            let res: Result<remix_core.VideoProxyInfo, str> = remix_core.run_video_cache_transcode(
+                job,
+                state.video_cache_pid,
+                || -> bool {
+                    if state.is_shutdown() { return true }
+                    std.sync.Shared.with_mutex<remix_core.VideoCacheState, bool>(
+                        state.video_cache,
+                        |mut st: remix_core.VideoCacheState| -> bool {
+                            st.generation != job_gen
+                        },
+                    )
+                },
+                |pct: u32| {
+                    let sum_opt: Option<remix_core.VideoCacheSummary> = std.sync.Shared.with_mutex<remix_core.VideoCacheState, Option<remix_core.VideoCacheSummary>>(
+                        state.video_cache,
+                        |mut st: remix_core.VideoCacheState| -> Option<remix_core.VideoCacheSummary> {
+                            if st.generation != job_gen { return .None }
+                            if st.entries.get_view(job_src) is .Some(e) {
+                                if e.status == "caching" && e.progress != pct {
+                                    let upd: remix_core.VideoCacheEntry = e.to_owned()
+                                    upd.progress = pct
+                                    st.entries.insert(job_src.clone(), move upd)
+                                    return .Some(remix_core.video_cache_get_summary(st))
+                                }
+                            }
+                            .None
+                        },
+                    )
+                    if sum_opt is .Some(s) {
+                        let _ = publish_cache_summary(state, s)
+                    }
+                },
+            )
+
+            let ready_to_allow: Option<str> = .None
+            let final_sum: remix_core.VideoCacheSummary = std.sync.Shared.with_mutex<remix_core.VideoCacheState, remix_core.VideoCacheSummary>(
+                state.video_cache,
+                |mut st: remix_core.VideoCacheState| -> remix_core.VideoCacheSummary {
+                    st.active_source = .None
+                    if st.generation == job_gen {
+                        match res {
+                            .Ok(info) => {
+                                ready_to_allow = .Some(info.proxy_path.clone())
+                                st.entries.insert(job_src.clone(), remix_core.VideoCacheEntry {
+                                    source_path: job_src.clone()
+                                    proxy_path: .Some(info.proxy_path)
+                                    status: "ready"
+                                    progress: 100u32
+                                    proxy_size_bytes: info.size
+                                    quality: job_quality.clone()
+                                    error: .None
+                                })
+                            }
+                            .Err(err) => {
+                                if st.entries.get_view(job_src) is .Some(e) && e.status == "caching" {
+                                    st.entries.insert(job_src.clone(), remix_core.VideoCacheEntry {
+                                        source_path: job_src.clone()
+                                        proxy_path: .None
+                                        status: "error"
+                                        progress: 0u32
+                                        proxy_size_bytes: 0u64
+                                        quality: job_quality.clone()
+                                        error: .Some(move err)
+                                    })
+                                }
+                            }
+                        }
+                    }
+                    remix_core.video_cache_get_summary(st)
+                },
+            )
+            if ready_to_allow is .Some(pp) {
+                allowlist_media_paths(state, [pp])
+            }
+            let _ = publish_cache_summary(state, final_sum)
+        }
+    }
+}
+
+/// Background worker loop for VirtualDJ `.vdjstems` extraction jobs.
+pub fn run_stems_worker(
+    state: ServerState,
+    job_ch: std.sync.Channel<StemsWorkItem>,
+) needs { std.sys.Fs, std.sys.Process } {
+    loop {
+        if state.is_shutdown() { break }
+        match (try job_ch.recv()) {
+            .Ok(item) => {
+                if state.is_shutdown() { break }
+                let _ = prepare_one_stem_sync(state, item.source_path, item.explicit_stems_path)
+            }
+            .Err(_) => break,
+        }
+    }
+}
+
+/// Dispatches `POST /api/<command>` JSON RPC requests, returning `(http_status, json_body)`.
+pub fn handle_rpc(
+    cmd: str,
+    body_bytes: [u8],
+    state: ServerState,
+) -> (u16, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let body_res = try parse_rpc_body(body_bytes)
+    let .Ok(body) = body_res else {
+        return (400u16, json_error("Invalid JSON request body."))
+    }
+
+    // --- Stage 1A Shell & Window Commands ---
+    if cmd == "get_app_version" {
+        return (200u16, json_string(remix_core.version()))
+    }
+    if cmd == "app_ready" {
+        return (200u16, "null")
+    }
+    if cmd == "set_window_theme" {
+        return (200u16, "null")
+    }
+    if cmd == "open_external_url" {
+        let .Some(url) = json_get_str(body, "url") else {
+            return (400u16, json_error("Missing url parameter."))
+        }
+        if !win_open_external_url(url) {
+            return (400u16, json_error("Only http:// and https:// URLs can be opened externally."))
+        }
+        return (200u16, "null")
+    }
+    if cmd == "window_get_fullscreen" {
+        let is_fs: bool = std.sync.Shared.with<std.sync.Atomic<bool>, bool>(state.fullscreen, |a: std.sync.Atomic<bool>| -> bool {
+            a.load(std.sync.Ordering.Acquire)
+        })
+        return (200u16, if is_fs { "true" } else { "false" })
+    }
+    if cmd == "window_toggle_fullscreen" {
+        let next: bool = std.sync.Shared.with<std.sync.Atomic<bool>, bool>(state.fullscreen, |a: std.sync.Atomic<bool>| -> bool {
+            let cur: bool = a.load(std.sync.Ordering.Acquire)
+            let flipped: bool = !cur
+            a.store(flipped, std.sync.Ordering.Release)
+            flipped
+        })
+        let next_json: str = if next { "true" } else { "false" }
+        state.sse_bus.publish("window:fullscreenChanged", next_json)
+        return (200u16, next_json)
+    }
+    if cmd == "window_minimize" {
+        return (200u16, "null")
+    }
+    if cmd == "window_confirm_close" {
+        state.request_shutdown()
+        return (200u16, "null")
+    }
+
+    // --- Stage 1A File & Dialog Commands ---
+    if cmd == "open_vdj_edit_dialog" {
+        let .Some(picked) = win_open_vdj_edit_dialog() else {
+            return (200u16, "null")
+        }
+        let norm: str = remix_core.normalize_path_str(picked)
+        let content_opt: Option<str> = try std.sys.Fs.read_text(norm)
+        let .Some(content) = content_opt else {
+            return (500u16, json_error("Failed to read selected .vdjedit file."))
+        }
+        std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, ()>(state.vdj_cache, |mut cache: remix_core.VdjLibraryCache| {
+            remix_core.remember_vdj_edit_file(mut cache, norm, .Some(content.clone()))
+        })
+        return (200u16, encode_file_content(norm, content))
+    }
+
+    if cmd == "pick_save_vdj_edit_path" {
+        let default_path: Option<str> = json_get_str(body, "defaultPath")
+        let .Some(picked) = win_save_file_dialog(
+            "Save VirtualDJ Edit File",
+            "VirtualDJ Edit Files (*.vdjedit)|*.vdjedit",
+            default_path,
+        ) else {
+            return (200u16, "null")
+        }
+        let target: str = remix_core.ensure_extension(remix_core.normalize_path_str(picked), "vdjedit")
+        return (200u16, encode_file_path(target))
+    }
+
+    if cmd == "pick_media" {
+        // Accept either { args: { multi, title, kind } } (Tauri shape) or flat { multi, title, kind }
+        let multi: bool = if body.get_view("args") is .Some(a) && a.is_object() {
+            if a.get_view("multi") is .Some(m) { m.as_bool() ?? false } else { false }
+        } else {
+            json_get_bool(body, "multi") ?? false
+        }
+        let title: str = if body.get_view("args") is .Some(a) && a.is_object() {
+            if a.get_view("title") is .Some(t) {
+                if t.as_str_view() is .Some(sv) { sv.to_owned() } else { "Select Media File" }
+            } else {
+                "Select Media File"
+            }
+        } else {
+            json_get_str(body, "title") ?? "Select Media File"
+        }
+        let kind: str = if body.get_view("args") is .Some(a) && a.is_object() {
+            if a.get_view("kind") is .Some(k) {
+                if k.as_str_view() is .Some(sv) { sv.to_owned() } else { "all" }
+            } else {
+                "all"
+            }
+        } else {
+            json_get_str(body, "kind") ?? "all"
+        }
+
+        let picked_paths: Vec<str> = win_pick_media_dialog(title, kind, multi)
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_array()
+        for raw_p in picked_paths {
+            let norm: str = remix_core.normalize_path_str(raw_p)
+            if (try std.sys.Fs.stat(norm)) is .Ok(st) {
+                if st.kind is .File {
+                    let name: str = remix_core.file_name_of(norm)
+                    let media_kind: str = if remix_core.is_video_extension(norm) { "video" } else { "audio" }
+                    let meta_opt: Option<remix_core.VdjDatabaseTrackMeta> = std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, Option<remix_core.VdjDatabaseTrackMeta>>(state.vdj_cache, |mut cache: remix_core.VdjLibraryCache| -> Option<remix_core.VdjDatabaseTrackMeta> {
+                        cache.allow_path(norm)
+                        remix_core.lookup_vdj_track_meta(mut cache, norm)
+                    })
+                    w.begin_object()
+                    w.field_str("path", norm)
+                    w.field_str("name", if name.is_empty() { norm } else { name })
+                    w.field_u64("size", st.len)
+                    w.field_str("kind", media_kind)
+                    match meta_opt {
+                        .Some(m) => {
+                            w.key("meta")
+                            remix_core.write_vdj_track_meta_json(mut w, m)
+                        }
+                        .None => w.field_null("meta"),
+                    }
+                    w.end_object()
+                }
+            }
+        }
+        w.end_array()
+        return (200u16, w.finish())
+    }
+
+    if cmd == "read_text_file" {
+        let .Some(raw_path) = json_get_str(body, "filePath") else {
+            return (400u16, json_error("Missing filePath parameter."))
+        }
+        let path: str = remix_core.validate_vdjedit_path(raw_path) catch {
+            remix_core.PathError.EmptyPath => return (400u16, json_error("File path is empty."))
+            remix_core.PathError.InvalidExtension { .. } => return (403u16, json_error("Only .vdjedit files are permitted for direct text read/write."))
+            remix_core.PathError.InvalidFileName { detail } => return (400u16, json_error(detail))
+        }
+        let st = match (try std.sys.Fs.stat(path)) {
+            .Ok(s) => s,
+            .Err(_) => return (404u16, json_error("File not found: ${path}")),
+        }
+        if !(st.kind is .File) {
+            return (404u16, json_error("Path is not a file: ${path}"))
+        }
+        if st.len > remix_core.MAX_VDJEDIT_BYTES {
+            return (413u16, json_error("Refusing to read .vdjedit larger than 16 MB."))
+        }
+        let content_opt: Option<str> = try std.sys.Fs.read_text(path)
+        let .Some(content) = content_opt else {
+            return (500u16, json_error("Failed to read UTF-8 text from ${path}."))
+        }
+        std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, ()>(state.vdj_cache, |mut cache: remix_core.VdjLibraryCache| {
+            remix_core.remember_vdj_edit_file(mut cache, path, .Some(content.clone()))
+        })
+        return (200u16, encode_file_content(path, content))
+    }
+
+    if cmd == "write_text_file" {
+        let .Some(raw_path) = json_get_str(body, "filePath") else {
+            return (400u16, json_error("Missing filePath parameter."))
+        }
+        let .Some(content) = json_get_str(body, "content") else {
+            return (400u16, json_error("Missing content parameter."))
+        }
+        let path: str = remix_core.validate_vdjedit_path(raw_path) catch {
+            remix_core.PathError.EmptyPath => return (400u16, json_error("File path is empty."))
+            remix_core.PathError.InvalidExtension { .. } => return (403u16, json_error("Only .vdjedit files are permitted for direct text read/write."))
+            remix_core.PathError.InvalidFileName { detail } => return (400u16, json_error(detail))
+        }
+        if content.len() > remix_core.MAX_VDJEDIT_BYTES {
+            return (413u16, json_error("Refusing to write .vdjedit larger than 16 MB."))
+        }
+        match (try remix_core.write_text_file_atomic(path, content)) {
+            .Ok(()) => {
+                std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, ()>(state.vdj_cache, |mut cache: remix_core.VdjLibraryCache| {
+                    remix_core.remember_vdj_edit_file(mut cache, path, .Some(content.clone()))
+                })
+                return (200u16, encode_file_path(path))
+            }
+            .Err(err) => return (500u16, json_error("Failed to write .vdjedit atomically: ${err.kind}")),
+        }
+    }
+
+    if cmd == "stat_file" {
+        let .Some(raw_path) = json_get_str(body, "filePath") else {
+            return (400u16, json_error("Missing filePath parameter."))
+        }
+        let norm: str = remix_core.normalize_path_str(raw_path)
+        let name: str = remix_core.file_name_of(norm)
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        match (try std.sys.Fs.stat(norm)) {
+            .Ok(st) => {
+                w.field_bool("exists", st.kind is .File)
+                w.field_u64("size", st.len)
+                w.field_str("name", name)
+            }
+            .Err(_) => {
+                w.field_bool("exists", false)
+                w.field_u64("size", 0u64)
+                w.field_str("name", name)
+            }
+        }
+        w.end_object()
+        return (200u16, w.finish())
+    }
+
+    if cmd == "delete_vdj_edit_file" {
+        let .Some(raw_path) = json_get_str(body, "filePath") else {
+            return (400u16, json_error("Missing filePath parameter."))
+        }
+        let norm: str = remix_core.validate_vdjedit_path(raw_path) catch {
+            remix_core.PathError.EmptyPath => return (400u16, json_error("Safety guard: only .vdjedit files can be deleted."))
+            remix_core.PathError.InvalidExtension { .. } => return (403u16, json_error("Safety guard: only .vdjedit files can be deleted."))
+            remix_core.PathError.InvalidFileName { detail } => return (400u16, json_error(detail))
+        }
+        let existed: bool = remix_core.is_file(norm)
+        let trashed: bool = false
+        if existed {
+            if win_send_to_recycle_bin(norm) {
+                trashed = true
+            } else {
+                match (try std.sys.Fs.remove(norm)) {
+                    .Ok(()) => trashed = false,
+                    .Err(err) => return (500u16, json_error("Failed to delete .vdjedit file: ${err.kind}")),
+                }
+            }
+        }
+        std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, ()>(state.vdj_cache, |mut cache: remix_core.VdjLibraryCache| {
+            remix_core.forget_vdj_edit_file(mut cache, norm)
+        })
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        w.field_bool("deleted", true)
+        w.field_bool("existed", existed)
+        w.field_bool("trashed", trashed)
+        w.field_str("filePath", norm)
+        w.end_object()
+        return (200u16, w.finish())
+    }
+
+    if cmd == "rename_vdj_edit_file" {
+        let .Some(raw_path) = json_get_str(body, "filePath") else {
+            return (400u16, json_error("Missing filePath parameter."))
+        }
+        let .Some(raw_base) = json_get_str(body, "newBaseName") else {
+            return (400u16, json_error("Missing newBaseName parameter."))
+        }
+        let old_path: str = remix_core.validate_vdjedit_path(raw_path) catch {
+            remix_core.PathError.EmptyPath => return (400u16, json_error("Safety guard: only .vdjedit files can be renamed."))
+            remix_core.PathError.InvalidExtension { .. } => return (403u16, json_error("Safety guard: only .vdjedit files can be renamed."))
+            remix_core.PathError.InvalidFileName { detail } => return (400u16, json_error(detail))
+        }
+        let trimmed_base: str = raw_base.trim()
+        let lower_base: str = std.text.ascii_lower_str(trimmed_base)
+        let stripped: str = if lower_base.ends_with(".vdjedit") && trimmed_base.len() > 8u64 {
+            trimmed_base[0u64..(trimmed_base.len() - 8u64)].trim()
+        } else {
+            trimmed_base
+        }
+        if stripped.is_empty() {
+            return (400u16, json_error("Please enter a non-empty file name."))
+        }
+        if !remix_core.validate_safe_filename(stripped) {
+            return (400u16, json_error("File name contains invalid Windows filename characters."))
+        }
+        let final_name: str = "${stripped}.vdjedit"
+        let .Some(parent) = remix_core.parent_dir_of(old_path) else {
+            return (400u16, json_error("Invalid .vdjedit parent folder."))
+        }
+        let new_path: str = remix_core.normalize_path_str(remix_core.join_win_path(parent, final_name))
+
+        if new_path != old_path {
+            let is_case_only: bool = std.text.ascii_lower_str(new_path) == std.text.ascii_lower_str(old_path)
+            if !is_case_only && remix_core.is_file(new_path) {
+                return (409u16, json_error("A file named \"${final_name}\" already exists."))
+            }
+            match (try std.sys.Fs.rename(old_path, new_path)) {
+                .Ok(()) => {}
+                .Err(err) => return (500u16, json_error("Failed to rename file: ${err.kind}")),
+            }
+
+            // Rename companion .lrc if present
+            let old_lrc: str = remix_core.replace_extension(old_path, "lrc")
+            let new_lrc: str = remix_core.replace_extension(new_path, "lrc")
+            if old_lrc != old_path && remix_core.is_file(old_lrc) && !remix_core.is_file(new_lrc) {
+                match (try std.sys.Fs.rename(old_lrc, new_lrc)) {
+                    .Ok(()) => {}
+                    .Err(_) => {}
+                }
+            }
+
+            // Sync embedded <dbi FilePath="..." FileSize="..."> atomically
+            let updated_xml_opt: Option<str> = .None
+            let xml_opt: Option<str> = try std.sys.Fs.read_text(new_path)
+            if xml_opt is .Some(xml) {
+                let updated: str = remix_core.sync_dbi_file_path_and_size(xml, new_path)
+                if updated != xml {
+                    match (try remix_core.write_text_file_atomic(new_path, updated)) {
+                        .Ok(()) => {}
+                        .Err(err) => return (500u16, json_error("Failed to update <dbi> metadata: ${err.kind}")),
+                    }
+                }
+                updated_xml_opt = .Some(move updated)
+            }
+            std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, ()>(state.vdj_cache, |mut cache: remix_core.VdjLibraryCache| {
+                remix_core.rename_vdj_edit_in_cache(mut cache, old_path, new_path, updated_xml_opt.clone())
+            })
+        }
+
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("oldPath", old_path)
+        w.field_str("newPath", new_path)
+        w.field_str("fileName", final_name)
+        w.end_object()
+        return (200u16, w.finish())
+    }
+
+    if cmd == "list_installed_video_fx" {
+        let plugins: Vec<remix_core.DiscoveredVdjVideoFx> = remix_core.discover_vdj_video_fx_in_dirs(state.vdj_plugin_dirs)
+        return (200u16, remix_core.encode_video_fx_list_json(plugins))
+    }
+
+    if cmd == "save_lrc_file" {
+        let content: str = if body.get_view("args") is .Some(a) && a.is_object() {
+            if a.get_view("content") is .Some(c) {
+                if c.as_str_view() is .Some(sv) { sv.to_owned() } else { "" }
+            } else {
+                ""
+            }
+        } else {
+            json_get_str(body, "content") ?? ""
+        }
+        let explicit_opt: Option<str> = if body.get_view("args") is .Some(a) && a.is_object() {
+            if a.get_view("filePath") is .Some(p) {
+                if p.as_str_view() is .Some(sv) { .Some(sv.to_owned()) } else { .None }
+            } else {
+                .None
+            }
+        } else {
+            json_get_str(body, "filePath")
+        }
+        let default_opt: Option<str> = if body.get_view("args") is .Some(a) && a.is_object() {
+            if a.get_view("defaultPath") is .Some(p) {
+                if p.as_str_view() is .Some(sv) { .Some(sv.to_owned()) } else { .None }
+            } else {
+                .None
+            }
+        } else {
+            json_get_str(body, "defaultPath")
+        }
+
+        let target: str = match explicit_opt {
+            .Some(ep) if !ep.trim().is_empty() => {
+                let norm: str = remix_core.normalize_path_str(ep)
+                if !std.text.ascii_lower_str(norm).ends_with(".lrc") {
+                    return (403u16, json_error("Safety guard: lyrics export can only write .lrc files."))
+                }
+                move norm
+            }
+            _ => {
+                let .Some(picked) = win_save_file_dialog(
+                    "Save Synced Lyrics (.lrc)",
+                    "Synced Lyrics (*.lrc)|*.lrc|All Files (*.*)|*.*",
+                    default_opt,
+                ) else {
+                    return (200u16, "null")
+                }
+                remix_core.ensure_extension(remix_core.normalize_path_str(picked), "lrc")
+            }
+        }
+
+        match (try remix_core.write_text_file_atomic(target, content)) {
+            .Ok(()) => return (200u16, encode_file_path(target)),
+            .Err(err) => return (500u16, json_error("Failed to save .lrc file: ${err.kind}")),
+        }
+    }
+
+    // --- Stage 1B VirtualDJ Library & Lyrics Commands ---
+    if cmd == "list_vdj_library_edits" {
+        let force_refresh: bool = rpc_arg_bool(body, "forceRefresh") ?? false
+        let edits: Vec<remix_core.VdjLibraryEditEntry> = std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, Vec<remix_core.VdjLibraryEditEntry>>(state.vdj_cache, |mut cache: remix_core.VdjLibraryCache| -> Vec<remix_core.VdjLibraryEditEntry> {
+            remix_core.list_vdj_library_edits(mut cache, force_refresh)
+        })
+        return (200u16, remix_core.encode_vdj_library_edits_json(edits))
+    }
+
+    if cmd == "search_vdj_songs" {
+        let filter_opt: Option<str> = rpc_arg_str(body, "filter")
+        let effective_filter: Option<str> = match filter_opt {
+            .Some(f) if !f.trim().is_empty() => .Some(move f),
+            _ => match rpc_arg_bool(body, "filterHasLyrics") {
+                .Some(true) => .Some("has-lyrics"),
+                .Some(false) => .Some("missing"),
+                .None => .None,
+            },
+        }
+        let search_args: remix_core.SearchVdjSongsArgs = remix_core.SearchVdjSongsArgs {
+            query: rpc_arg_str(body, "query")
+            filter: move effective_filter
+            sort: rpc_arg_str(body, "sort")
+            offset: rpc_arg_u64(body, "offset")
+            limit: rpc_arg_u64(body, "limit")
+            force_refresh: rpc_arg_bool(body, "forceRefresh")
+        }
+        let res: remix_core.SearchVdjSongsResult = std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, remix_core.SearchVdjSongsResult>(state.vdj_cache, |mut cache: remix_core.VdjLibraryCache| -> remix_core.SearchVdjSongsResult {
+            remix_core.search_vdj_songs(mut cache, state.app_data_dir, search_args)
+        })
+        return (200u16, remix_core.encode_search_vdj_songs_result_json(res))
+    }
+
+    if cmd == "lookup_vdj_track_meta" {
+        let file_path: str = rpc_arg_str(body, "filePath") ?? ""
+        if file_path.trim().is_empty() {
+            return (200u16, "null")
+        }
+        let meta_opt: Option<remix_core.VdjDatabaseTrackMeta> = std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, Option<remix_core.VdjDatabaseTrackMeta>>(state.vdj_cache, |mut cache: remix_core.VdjLibraryCache| -> Option<remix_core.VdjDatabaseTrackMeta> {
+            remix_core.lookup_vdj_track_meta(mut cache, file_path)
+        })
+        return match meta_opt {
+            .Some(meta) => (200u16, remix_core.encode_vdj_track_meta_json(meta)),
+            .None => (200u16, "null"),
+        }
+    }
+
+    if cmd == "lookup_vdj_lyrics" {
+        let lyr_args: remix_core.LookupLyricsArgs = remix_core.LookupLyricsArgs {
+            file_path: rpc_arg_str(body, "filePath")
+            audio_sig: rpc_arg_str(body, "audioSig")
+            edit_file_path: rpc_arg_str(body, "editFilePath")
+        }
+        let res_opt: Option<remix_core.VdjRawLyricsResult> = std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, Option<remix_core.VdjRawLyricsResult>>(state.vdj_cache, |mut cache: remix_core.VdjLibraryCache| -> Option<remix_core.VdjRawLyricsResult> {
+            remix_core.lookup_vdj_lyrics(mut cache, state.app_data_dir, lyr_args)
+        })
+        return match res_opt {
+            .Some(res) => (200u16, remix_core.encode_vdj_raw_lyrics_result_json(res)),
+            .None => (200u16, "null"),
+        }
+    }
+
+    if cmd == "sync_lyrics_to_extra_db" {
+        let sync_args: remix_core.SyncLyricsArgs = remix_core.SyncLyricsArgs {
+            file_path: rpc_arg_str(body, "filePath")
+            edit_file_path: rpc_arg_str(body, "editFilePath")
+            audio_sig: rpc_arg_str(body, "audioSig")
+            existing_db_path: rpc_arg_str(body, "existingDbPath")
+            vdj_words_text: rpc_arg_str(body, "vdjWordsText") ?? ""
+            draft_only: rpc_arg_bool(body, "draftOnly") ?? false
+        }
+        let res: remix_core.SyncLyricsToVdjResult = std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, remix_core.SyncLyricsToVdjResult>(state.vdj_cache, |mut cache: remix_core.VdjLibraryCache| -> remix_core.SyncLyricsToVdjResult {
+            remix_core.sync_lyrics_to_vdj_extra_db(mut cache, state.app_data_dir, sync_args)
+        })
+        return (200u16, remix_core.encode_sync_lyrics_result_json(res))
+    }
+
+    if cmd == "sync_all_pending_lyric_drafts" {
+        let res: remix_core.BatchSyncDraftsResult = std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, remix_core.BatchSyncDraftsResult>(state.vdj_cache, |mut cache: remix_core.VdjLibraryCache| -> remix_core.BatchSyncDraftsResult {
+            remix_core.sync_all_pending_lyric_drafts(mut cache, state.app_data_dir)
+        })
+        return (200u16, remix_core.encode_batch_sync_drafts_result_json(res))
+    }
+
+    if cmd == "count_pending_lyric_drafts" {
+        let count: u64 = remix_core.count_pending_lyric_drafts(state.app_data_dir)
+        return (200u16, "${count}")
+    }
+
+    // --- Stage 1C Online Lyrics, AI Whisper Lyrics, Video Cache & Stems Commands ---
+    if cmd == "search_online_lyrics" {
+        let search_args: remix_core.SearchOnlineLyricsArgs = remix_core.SearchOnlineLyricsArgs {
+            artist: rpc_arg_str(body, "artist")
+            title: rpc_arg_str(body, "title")
+            file_name: rpc_arg_str(body, "fileName")
+            duration: rpc_arg_f64(body, "duration")
+        }
+        return match remix_core.search_online_lyrics(search_args) {
+            .Ok(cands) => (200u16, remix_core.encode_online_lyrics_candidates_json(cands)),
+            .Err(err) => (400u16, json_error(err)),
+        }
+    }
+
+    if cmd == "ai_lyrics_get_status" {
+        let st: remix_core.AiLyricsStatus = remix_core.ai_lyrics_get_status(state.app_data_dir, state.ffmpeg_available)
+        return (200u16, remix_core.encode_ai_lyrics_status_json(st))
+    }
+
+    if cmd == "ai_lyrics_download_engine" {
+        let variant: str = rpc_arg_str(body, "variant") ?? ""
+        return match remix_core.ai_lyrics_download_engine(
+            state.ai_lyrics,
+            state.app_data_dir,
+            state.ffmpeg_available,
+            variant,
+            |ev: str, payload: str| { state.sse_bus.publish(ev, payload) },
+        ) {
+            .Ok(st) => (200u16, remix_core.encode_ai_lyrics_status_json(st)),
+            .Err(err) => (400u16, json_error(err)),
+        }
+    }
+
+    if cmd == "ai_lyrics_download_model" {
+        let model_id: str = rpc_arg_str(body, "modelId") ?? ""
+        return match remix_core.ai_lyrics_download_model(
+            state.ai_lyrics,
+            state.app_data_dir,
+            state.ffmpeg_available,
+            model_id,
+            |ev: str, payload: str| { state.sse_bus.publish(ev, payload) },
+        ) {
+            .Ok(st) => (200u16, remix_core.encode_ai_lyrics_status_json(st)),
+            .Err(err) => (400u16, json_error(err)),
+        }
+    }
+
+    if cmd == "ai_lyrics_transcribe_track" {
+        let t_args: remix_core.TranscribeTrackArgs = remix_core.TranscribeTrackArgs {
+            file_path: rpc_arg_str(body, "filePath") ?? ""
+            provider: rpc_arg_str(body, "provider") ?? "local"
+            model_id: rpc_arg_str(body, "modelId")
+            use_gpu: rpc_arg_bool(body, "useGpu")
+            language: rpc_arg_str(body, "language")
+            prefer_vocal_stem: rpc_arg_bool(body, "preferVocalStem")
+            explicit_stems_path: rpc_arg_str(body, "explicitStemsPath")
+            prompt_hint: rpc_arg_str(body, "promptHint")
+            cloud_endpoint: rpc_arg_str(body, "cloudEndpoint")
+            cloud_model: rpc_arg_str(body, "cloudModel")
+            cloud_api_key: rpc_arg_str(body, "cloudApiKey")
+        }
+        return match remix_core.ai_lyrics_transcribe_track(
+            state.ai_lyrics,
+            state.app_data_dir,
+            state.ffmpeg_path,
+            state.ffprobe_path,
+            t_args,
+            |ev: str, payload: str| { state.sse_bus.publish(ev, payload) },
+        ) {
+            .Ok(res) => (200u16, remix_core.encode_ai_transcribe_result_json(res)),
+            .Err(err) => (400u16, json_error(err)),
+        }
+    }
+
+    if cmd == "ai_lyrics_cancel" {
+        state.ai_lyrics.cancel_active()
+        return (200u16, "null")
+    }
+
+    if cmd == "batch_populate_lyrics" {
+        let root_obj: std.json.Value = if body.get_view("args") is .Some(a) && a.is_object() {
+            a.to_owned()
+        } else {
+            body.clone()
+        }
+        let songs: Vec<remix_core.BatchSongInput> = []
+        if root_obj.get_view("songs") is .Some(arr) && arr.is_array() {
+            for i in 0u64..arr.len() {
+                if arr.at_view(i) is .Some(sv) {
+                    let s_obj: std.json.Value = sv.to_owned()
+                    songs.push(remix_core.BatchSongInput {
+                        file_path: json_get_str(s_obj, "filePath") ?? ""
+                        file_name: json_get_str(s_obj, "fileName") ?? ""
+                        author: json_get_str(s_obj, "author")
+                        title: json_get_str(s_obj, "title")
+                        duration: json_get_f64(s_obj, "duration")
+                        audio_sig: json_get_str(s_obj, "audioSig")
+                    })
+                }
+            }
+        }
+        let b_args: remix_core.BatchPopulateLyricsArgs = remix_core.BatchPopulateLyricsArgs {
+            songs: move songs
+            mode: json_get_str(root_obj, "mode") ?? "online-only"
+            provider: json_get_str(root_obj, "provider")
+            model_id: json_get_str(root_obj, "modelId")
+            use_gpu: json_get_bool(root_obj, "useGpu")
+            language: json_get_str(root_obj, "language")
+            prefer_vocal_stem: json_get_bool(root_obj, "preferVocalStem")
+            cloud_endpoint: json_get_str(root_obj, "cloudEndpoint")
+            cloud_model: json_get_str(root_obj, "cloudModel")
+            cloud_api_key: json_get_str(root_obj, "cloudApiKey")
+            auto_sync_after: json_get_bool(root_obj, "autoSyncAfter")
+        }
+        let res: remix_core.BatchPopulateLyricsResult = remix_core.batch_populate_lyrics(
+            state.ai_lyrics,
+            state.vdj_cache,
+            state.app_data_dir,
+            state.ffmpeg_path,
+            state.ffprobe_path,
+            b_args,
+            |ev: str, payload: str| { state.sse_bus.publish(ev, payload) },
+        )
+        return (200u16, remix_core.encode_batch_populate_result_json(res))
+    }
+
+    if cmd == "batch_populate_lyrics_cancel" {
+        state.ai_lyrics.cancel_batch()
+        return (200u16, "null")
+    }
+
+    if cmd == "cache_get_summary" {
+        let sum: remix_core.VideoCacheSummary = std.sync.Shared.with_mutex<remix_core.VideoCacheState, remix_core.VideoCacheSummary>(
+            state.video_cache,
+            |mut st: remix_core.VideoCacheState| -> remix_core.VideoCacheSummary {
+                remix_core.video_cache_get_summary(st)
+            },
+        )
+        return (200u16, remix_core.encode_video_cache_summary_json(sum))
+    }
+
+    if cmd == "cache_inspect" {
+        let paths: Vec<str> = rpc_arg_str_array(body, "sourcePaths")
+        let (sum, ready_paths) = std.sync.Shared.with_mutex<remix_core.VideoCacheState, (remix_core.VideoCacheSummary, Vec<str>)>(
+            state.video_cache,
+            |mut st: remix_core.VideoCacheState| -> (remix_core.VideoCacheSummary, Vec<str>) {
+                remix_core.video_cache_inspect(mut st, paths)
+            },
+        )
+        allowlist_media_paths(state, ready_paths)
+        return (200u16, publish_cache_summary(state, sum))
+    }
+
+    if cmd == "cache_request" {
+        let paths: Vec<str> = rpc_arg_str_array(body, "sourcePaths")
+        let (sum, ready_paths, should_wake) = std.sync.Shared.with_mutex<remix_core.VideoCacheState, (remix_core.VideoCacheSummary, Vec<str>, bool)>(
+            state.video_cache,
+            |mut st: remix_core.VideoCacheState| -> (remix_core.VideoCacheSummary, Vec<str>, bool) {
+                remix_core.video_cache_request(mut st, paths)
+            },
+        )
+        allowlist_media_paths(state, ready_paths)
+        let json_out: str = publish_cache_summary(state, sum)
+        if should_wake {
+            if state.video_cache_wake is .Some(sink) {
+                let _ = sink.try_send(true)
+            }
+        }
+        return (200u16, json_out)
+    }
+
+    if cmd == "cache_set_quality" {
+        let raw_q: str = rpc_arg_str(body, "quality") ?? ""
+        if remix_core.parse_cache_quality(raw_q).is_none() {
+            return (400u16, json_error("Invalid cache quality preset (expected 540p/low, 720p/medium, or 1080p/high)."))
+        }
+        let (sum, ready_paths, changed) = std.sync.Shared.with_mutex<remix_core.VideoCacheState, (remix_core.VideoCacheSummary, Vec<str>, bool)>(
+            state.video_cache,
+            |mut st: remix_core.VideoCacheState| -> (remix_core.VideoCacheSummary, Vec<str>, bool) {
+                remix_core.video_cache_set_quality(mut st, raw_q)
+            },
+        )
+        if changed {
+            kill_active_video_cache_pid(state)
+            allowlist_media_paths(state, ready_paths)
+            return (200u16, publish_cache_summary(state, sum))
+        }
+        return (200u16, remix_core.encode_video_cache_summary_json(sum))
+    }
+
+    if cmd == "cache_cancel" {
+        let sum: remix_core.VideoCacheSummary = std.sync.Shared.with_mutex<remix_core.VideoCacheState, remix_core.VideoCacheSummary>(
+            state.video_cache,
+            |mut st: remix_core.VideoCacheState| -> remix_core.VideoCacheSummary {
+                remix_core.video_cache_cancel_state(mut st)
+            },
+        )
+        kill_active_video_cache_pid(state)
+        return (200u16, publish_cache_summary(state, sum))
+    }
+
+    if cmd == "cache_clear" {
+        kill_active_video_cache_pid(state)
+        let sum: remix_core.VideoCacheSummary = std.sync.Shared.with_mutex<remix_core.VideoCacheState, remix_core.VideoCacheSummary>(
+            state.video_cache,
+            |mut st: remix_core.VideoCacheState| -> remix_core.VideoCacheSummary {
+                remix_core.video_cache_clear_state(mut st)
+            },
+        )
+        return (200u16, publish_cache_summary(state, sum))
+    }
+
+    if cmd == "stems_get_all" {
+        let snap: Map<str, remix_core.StemBundleEntry> = std.sync.Shared.with_mutex<remix_core.VdjStemsState, Map<str, remix_core.StemBundleEntry>>(
+            state.vdj_stems,
+            |mut st: remix_core.VdjStemsState| -> Map<str, remix_core.StemBundleEntry> {
+                remix_core.stems_snapshot_entries(st)
+            },
+        )
+        return (200u16, remix_core.encode_stems_map_json(snap))
+    }
+
+    if cmd == "stems_prepare" {
+        let paths: Vec<str> = rpc_arg_str_array(body, "sourcePaths")
+        if state.stems_jobs is .Some(sink) {
+            for p in paths {
+                if !p.trim().is_empty() {
+                    let _ = sink.try_send(StemsWorkItem {
+                        source_path: p.clone()
+                        explicit_stems_path: .None
+                    })
+                }
+            }
+        } else {
+            for p in paths {
+                if !p.trim().is_empty() {
+                    let _ = prepare_one_stem_sync(state, p, .None)
+                }
+            }
+        }
+        let snap: Map<str, remix_core.StemBundleEntry> = std.sync.Shared.with_mutex<remix_core.VdjStemsState, Map<str, remix_core.StemBundleEntry>>(
+            state.vdj_stems,
+            |mut st: remix_core.VdjStemsState| -> Map<str, remix_core.StemBundleEntry> {
+                remix_core.stems_snapshot_entries(st)
+            },
+        )
+        return (200u16, remix_core.encode_stems_map_json(snap))
+    }
+
+    if cmd == "stems_pick_and_link" {
+        let source_path: str = rpc_arg_str(body, "sourcePath") ?? ""
+        if source_path.trim().is_empty() {
+            return (200u16, "null")
+        }
+        let explicit_opt: Option<str> = match rpc_arg_str(body, "stemsFilePath") {
+            .Some(p) if !p.trim().is_empty() => .Some(move p),
+            _ => win_pick_vdj_stems_dialog(),
+        }
+        let .Some(picked) = explicit_opt else {
+            return (200u16, "null")
+        }
+        let entry: remix_core.StemBundleEntry = prepare_one_stem_sync(state, source_path, .Some(move picked))
+        return (200u16, remix_core.encode_stem_bundle_entry_json(entry))
+    }
+
+    if cmd == "check_for_update" {
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        w.field_bool("available", false)
+        w.field_str("currentVersion", remix_core.version())
+        w.field_null("latestVersion")
+        w.field_null("notes")
+        w.field_str("releaseUrl", "https://github.com/djsoup/remix-soup/releases")
+        w.field_bool("canInstall", false)
+        w.field_str("message", "Running Remix Soup Blood Edition (${remix_core.version()}) — local build, manual GitHub updates.")
+        w.end_object()
+        return (200u16, w.finish())
+    }
+    if cmd == "install_update" {
+        return (200u16, "{\"ok\":false,\"message\":\"In-app auto-updater is disabled in Remix Soup Blood local edition.\"}")
+    }
+
+    (404u16, json_error("Unknown API command: ${cmd}"))
+}

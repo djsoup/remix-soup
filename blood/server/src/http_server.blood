@@ -1,0 +1,723 @@
+namespace remix_server
+
+const MEDIA_CHUNK_SIZE: u64 = 65536u64
+const MAX_RPC_BODY_BYTES: u64 = 20971520u64
+const MAX_REQ_BUFFER_BYTES: u64 = 21000000u64
+const WORKER_COUNT: u64 = 16u64
+
+priv fn hex_nibble(n: u8) -> u8 {
+    if n < 10u8 { '0' + n } else { 'a' + (n - 10u8) }
+}
+
+/// Generates a 128-bit (32 lowercase hex chars) per-launch session token.
+pub fn generate_session_token() -> str needs { std.sys.Random } {
+    let raw: Vec<u8> = match (try std.sys.Random.bytes(16u64)) {
+        .Ok(b) => move b,
+        .Err(_) => [0x72u8, 0x65u8, 0x6du8, 0x69u8, 0x78u8, 0x73u8, 0x6fu8, 0x75u8, 0x70u8, 0x62u8, 0x6cu8, 0x6fu8, 0x6fu8, 0x64u8, 0x31u8, 0x61u8],
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(32u64)
+    for b in raw {
+        out.push_byte(hex_nibble((b >> 4u8) & 0x0fu8))
+        out.push_byte(hex_nibble(b & 0x0fu8))
+    }
+    out.to_str() ?? "00000000000000000000000000000000"
+}
+
+/// Constant-time token check to avoid timing side channels.
+pub fn verify_token(expected: str, provided: str) -> bool {
+    if expected.is_empty() || provided.is_empty() {
+        return false
+    }
+    let a: [u8] = expected
+    let b: [u8] = provided
+    if a.len() != b.len() {
+        return false
+    }
+    std.crypto.ct_eq(a, b)
+}
+
+pub struct BootstrapConfig {
+    pub api_base: str
+    pub media_base: str
+    pub token: str
+    pub version: str
+}
+
+/// Injects `window.__REMIX_SOUP_BLOOD__ = { apiBase, mediaBase, token, version }` into `index.html`.
+pub fn inject_blood_bootstrap(html: str, cfg: BootstrapConfig) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("apiBase", cfg.api_base)
+    w.field_str("mediaBase", cfg.media_base)
+    w.field_str("token", cfg.token)
+    w.field_str("version", cfg.version)
+    w.end_object()
+    let cfg_json: str = w.finish()
+    let snippet: str = "<script>window.__REMIX_SOUP_BLOOD__ = ${cfg_json};</script>\n"
+
+    let lower: str = std.text.ascii_lower_str(html)
+    if (try lower.find("</head>")) is .Ok(pos) {
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(html.len() + snippet.len())
+        out.push_str(html[0u64..pos])
+        out.push_str(snippet)
+        out.push_str(html[pos..])
+        return out.to_str() ?? html.clone()
+    }
+    "${snippet}${html}"
+}
+
+priv fn is_allowed_origin(origin: str, port: u16) -> bool {
+    let trimmed: str = origin.trim()
+    if trimmed.is_empty() { return true }
+    let allowed1: str = "http://127.0.0.1:${port}"
+    let allowed2: str = "http://localhost:${port}"
+    let allowed3: str = "http://127.0.0.1:5173"
+    let allowed4: str = "http://localhost:5173"
+    trimmed == allowed1 || trimmed == allowed2 || trimmed == allowed3 || trimmed == allowed4
+}
+
+priv fn extract_header_str(rx: [u8], headers: std.bytes.Span, name: str) -> Option<str> {
+    match (try http.header_in(rx, headers, name)) {
+        .Ok(span) => {
+            let off: u64 = span.off.to_u64()
+            let end: u64 = off + span.len.to_u64()
+            if end <= rx.len() {
+                let s: Option<str> = try std.text.from_utf8_slice(rx[off..end])
+                if s is .Some(v) { .Some(v.trim()) } else { .None }
+            } else {
+                .None
+            }
+        }
+        .Err(_) => .None,
+    }
+}
+
+priv fn send_all_bytes(fd: std.os.Fd, data: [u8]) -> bool needs { std.sys.Net } {
+    if data.len() == 0u64 { return true }
+    match (try std.sys.Net.send(fd, data)) {
+        .Ok(()) => true,
+        .Err(_) => false,
+    }
+}
+
+priv fn send_response(
+    fd: std.os.Fd,
+    status: u16,
+    content_type: str,
+    body: [u8],
+    extra_headers: str,
+    head_only: bool,
+) needs { std.sys.Net } {
+    let sline: str = http.status_line(status)
+    let status_hdr: str = if sline.is_empty() { "HTTP/1.1 ${status} Error\r\n" } else { sline }
+    let hdr: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64 + extra_headers.len())
+    hdr.push_str(status_hdr)
+    hdr.push_str("Content-Type: ")
+    hdr.push_str(content_type)
+    hdr.push_str("\r\nContent-Length: ")
+    hdr.push_u64(body.len())
+    hdr.push_str("\r\nCache-Control: no-store\r\n")
+    if !extra_headers.is_empty() {
+        hdr.push_str(extra_headers)
+    }
+    hdr.push_str("Connection: close\r\n\r\n")
+    if !send_all_bytes(fd, hdr.view_of()) { return }
+    if !head_only && body.len() > 0u64 {
+        let _ = send_all_bytes(fd, body)
+    }
+}
+
+priv fn send_text(fd: std.os.Fd, status: u16, body: str, extra_headers: str) needs { std.sys.Net } {
+    let bytes: [u8] = body
+    send_response(fd, status, "text/plain; charset=utf-8", bytes, extra_headers, false)
+}
+
+priv fn send_json(fd: std.os.Fd, status: u16, body: str, extra_headers: str) needs { std.sys.Net } {
+    let bytes: [u8] = body
+    send_response(fd, status, "application/json; charset=utf-8", bytes, extra_headers, false)
+}
+
+priv fn cors_headers_for(origin_opt: Option<str>) -> str {
+    match origin_opt {
+        .Some(o) if !o.is_empty() => "Access-Control-Allow-Origin: ${o}\r\nVary: Origin\r\nAccess-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n",
+        _ => "Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n",
+    }
+}
+
+/// Validates a relative static URL path (rejecting traversal segments, backslashes, or null bytes).
+pub fn sanitize_static_rel_path(raw_path: str) -> Option<str> {
+    let p: str = raw_path
+    if p.is_empty() || p == "/" || p == "/index.html" {
+        return .Some("index.html")
+    }
+    let stripped: str = if p.byte(0u64) == '/' { p[1u64..].clone() } else { p.clone() }
+    if stripped.is_empty() { return .Some("index.html") }
+    let n: u64 = stripped.len()
+    for i in 0u64..n {
+        let b: u8 = stripped.byte(i)
+        if b == 0u8 || b == '\\' || b == ':' {
+            return .None
+        }
+    }
+    for seg in stripped.split("/") {
+        if seg == ".." || seg == "." {
+            return .None
+        }
+    }
+    .Some(move stripped)
+}
+
+priv fn serve_static(
+    fd: std.os.Fd,
+    req_path: str,
+    query_token: Option<str>,
+    head_only: bool,
+    cors_hdr: str,
+    state: ServerState,
+) needs { std.sys.Fs, std.sys.Net } {
+    let .Some(rel) = sanitize_static_rel_path(req_path) else {
+        send_text(fd, 403u16, "Forbidden static path", cors_hdr)
+        return
+    }
+
+    // If a token query parameter was explicitly provided on `/`, reject invalid ones with 401
+    let inject_token: str = ""
+    if rel == "index.html" {
+        if query_token is .Some(qt) && !qt.is_empty() {
+            if !verify_token(state.token, qt) {
+                send_text(fd, 401u16, "Unauthorized", cors_hdr)
+                return
+            }
+            inject_token = qt.clone()
+        }
+    }
+
+    let full_path: str = remix_core.normalize_path_str(remix_core.join_win_path(state.dist_dir, rel))
+    if !remix_core.is_file(full_path) {
+        if rel == "index.html" {
+            let fallback: str = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Remix Soup Blood</title></head><body><h1>Remix Soup Blood</h1><p>Frontend dist not built yet. Run npm run build in frontend/.</p></body></html>"
+            let base_url: str = "http://127.0.0.1:${state.port}"
+            let injected: str = inject_blood_bootstrap(fallback, BootstrapConfig {
+                api_base: base_url.clone()
+                media_base: base_url
+                token: inject_token
+                version: remix_core.version()
+            })
+            let bytes: [u8] = injected
+            send_response(fd, 200u16, "text/html; charset=utf-8", bytes, cors_hdr, head_only)
+            return
+        }
+        send_text(fd, 404u16, "Not Found", cors_hdr)
+        return
+    }
+
+    if rel == "index.html" {
+        let html_opt: Option<str> = try std.sys.Fs.read_text(full_path)
+        let .Some(html) = html_opt else {
+            send_text(fd, 500u16, "Failed to read index.html", cors_hdr)
+            return
+        }
+        let base_url: str = "http://127.0.0.1:${state.port}"
+        let injected: str = inject_blood_bootstrap(html, BootstrapConfig {
+            api_base: base_url.clone()
+            media_base: base_url
+            token: inject_token
+            version: remix_core.version()
+        })
+        let bytes: [u8] = injected
+        send_response(fd, 200u16, "text/html; charset=utf-8", bytes, cors_hdr, head_only)
+        return
+    }
+
+    match (try std.sys.Fs.read(full_path)) {
+        .Ok(raw_bytes) => {
+            let mime: str = remix_core.mime_type_for_path(full_path)
+            send_response(fd, 200u16, mime, raw_bytes.view_of(), cors_hdr, head_only)
+        }
+        .Err(_) => send_text(fd, 500u16, "Failed to read static asset", cors_hdr),
+    }
+}
+
+priv fn serve_media_stream(
+    fd: std.os.Fd,
+    query_pairs: [(str, str)],
+    range_hdr: Option<str>,
+    head_only: bool,
+    cors_hdr: str,
+) needs { std.sys.Fs, std.sys.Net } {
+    let path_opt: Option<str> = http.Form.get_cloned(query_pairs, "path")
+    let .Some(raw_path) = path_opt else {
+        send_text(fd, 400u16, "Missing path parameter", cors_hdr)
+        return
+    }
+    let trimmed: str = raw_path.trim()
+    if trimmed.is_empty() {
+        send_text(fd, 400u16, "Missing path parameter", cors_hdr)
+        return
+    }
+    if !remix_core.is_allowed_media_extension(trimmed) {
+        send_text(fd, 403u16, "File type not allowed", cors_hdr)
+        return
+    }
+
+    let canonical: str = match (try std.sys.Fs.resolve(trimmed)) {
+        .Ok(c) => move c,
+        .Err(_) => {
+            send_text(fd, 404u16, "Media file not found", cors_hdr)
+            return
+        }
+    }
+    if !remix_core.is_allowed_media_extension(canonical) {
+        send_text(fd, 403u16, "Target media file not allowed", cors_hdr)
+        return
+    }
+
+    let st = match (try std.sys.Fs.stat(canonical)) {
+        .Ok(s) => s,
+        .Err(_) => {
+            send_text(fd, 404u16, "Media file not found", cors_hdr)
+            return
+        }
+    }
+    if !(st.kind is .File) {
+        send_text(fd, 404u16, "Media file not found", cors_hdr)
+        return
+    }
+
+    let total_size: u64 = st.len
+    let mime: str = remix_core.mime_type_for_path(canonical)
+
+    let status: u16 = 200u16
+    let start: u64 = 0u64
+    let end_excl: u64 = total_size
+    let has_range: bool = false
+
+    if range_hdr is .Some(rh) {
+        match http.parse_byte_range(rh, total_size) {
+            .Satisfied(br) => {
+                status = 206u16
+                start = br.start
+                end_excl = br.end
+                has_range = true
+            }
+            .Unsatisfiable => {
+                let extra: str = "Content-Range: bytes */${total_size}\r\nAccept-Ranges: bytes\r\n${cors_hdr}"
+                let empty: [u8] = ""
+                send_response(fd, 416u16, "text/plain; charset=utf-8", empty, extra, true)
+                return
+            }
+            .None | .Ignore => {}
+        }
+    }
+
+    let content_len: u64 = if end_excl > start { end_excl - start } else { 0u64 }
+
+    let hdr: std.bytes.Bytes = std.bytes.Bytes.with_capacity(384u64)
+    hdr.push_str(http.status_line(status))
+    hdr.push_str("Content-Type: ")
+    hdr.push_str(mime)
+    hdr.push_str("\r\nContent-Length: ")
+    hdr.push_u64(content_len)
+    hdr.push_str("\r\n")
+    if has_range && content_len > 0u64 {
+        hdr.push_str("Content-Range: bytes ")
+        hdr.push_u64(start)
+        hdr.push_byte('-')
+        hdr.push_u64(end_excl - 1u64)
+        hdr.push_byte('/')
+        hdr.push_u64(total_size)
+        hdr.push_str("\r\n")
+    }
+    hdr.push_str("Accept-Ranges: bytes\r\nCache-Control: no-store\r\n")
+    hdr.push_str(cors_hdr)
+    hdr.push_str("Connection: close\r\n\r\n")
+
+    if !send_all_bytes(fd, hdr.view_of()) {
+        return
+    }
+    if head_only || content_len == 0u64 {
+        return
+    }
+
+    let file_fd: std.os.Fd = match (try std.sys.Fs.open(canonical, .Read)) {
+        .Ok(f) => move f,
+        .Err(_) => return,
+    }
+    defer {
+        match (try std.sys.Fs.close(move file_fd)) {
+            .Ok(()) => {}
+            .Err(_) => {}
+        }
+    }
+
+    let chunk_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(MEDIA_CHUNK_SIZE)
+    loop (offset: u64 = start, remaining: u64 = content_len) {
+        if remaining == 0u64 { break }
+        let to_read: u64 = std.num.min<u64>(remaining, MEDIA_CHUNK_SIZE)
+        chunk_buf.clear()
+        let got: u64 = match (try std.sys.Fs.read_at(file_fd, offset, to_read, mut chunk_buf)) {
+            .Ok(n) => n,
+            .Err(_) => break,
+        }
+        if got == 0u64 { break }
+        if !send_all_bytes(fd, chunk_buf.view_of()) {
+            break
+        }
+        continue(offset + got, remaining - got)
+    }
+}
+
+priv fn serve_sse_stream(
+    fd: std.os.Fd,
+    cors_hdr: str,
+    state: ServerState,
+) needs { std.sys.Net } {
+    let hdr: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+    hdr.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache, no-transform\r\nX-Accel-Buffering: no\r\n")
+    hdr.push_str(cors_hdr)
+    hdr.push_str("Connection: keep-alive\r\n\r\n")
+    if !send_all_bytes(fd, hdr.view_of()) {
+        return
+    }
+
+    // Initial ready event so EventSource transitions cleanly to OPEN
+    let ready_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(96u64)
+    http.sse_event(mut ready_buf, "ready", "", "{\"version\":\"${remix_core.version()}\"}")
+    if !send_all_bytes(fd, ready_buf.view_of()) {
+        return
+    }
+
+    let (sub_id, ch): (u64, std.sync.Channel<str>) = state.sse_bus.subscribe()
+    defer {
+        state.sse_bus.unsubscribe(sub_id)
+        std.sync.Channel.release<str>(move ch)
+    }
+
+    let keepalive_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(32u64)
+    http.sse_keepalive(mut keepalive_buf)
+
+    loop {
+        if state.is_shutdown() { break }
+        match ch.recv_timeout(15000000000u64) {
+            .Ok(frame) => {
+                let bytes: [u8] = frame
+                if !send_all_bytes(fd, bytes) { break }
+            }
+            .Err(.Timeout) => {
+                if !send_all_bytes(fd, keepalive_buf.view_of()) { break }
+            }
+            .Err(.Closed) => break,
+        }
+    }
+}
+
+/// Reads and handles a single HTTP/1.1 connection cleanly.
+pub fn handle_connection(
+    move conn: std.os.Fd,
+    state: ServerState,
+) needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    defer {
+        match (try std.sys.Net.close(move conn)) {
+            .Ok(()) => {}
+            .Err(_) => {}
+        }
+    }
+
+    let rx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+    let scan: u64 = 0u64
+
+    let wire: http.WireRequest = loop {
+        match http.next_request(rx.view_of(), mut scan, MAX_RPC_BODY_BYTES) {
+            .Whole { req } => break req,
+            .Refused { status, at: _ } => {
+                send_text(conn, status, "Bad HTTP request", "")
+                return
+            }
+            .More => {
+                if rx.len() >= MAX_REQ_BUFFER_BYTES {
+                    send_text(conn, 413u16, "Request entity too large", "")
+                    return
+                }
+                let got: u64 = match (try std.sys.Net.recv_upto(conn, mut rx, 65536u64)) {
+                    .Ok(n) => n,
+                    .Err(_) => return,
+                }
+                if got == 0u64 { return }
+            }
+        }
+    }
+
+    let rx_view: [u8] = rx.view_of()
+    let origin_opt: Option<str> = extract_header_str(rx_view, wire.head.headers, "Origin")
+    if origin_opt is .Some(origin) {
+        if !is_allowed_origin(origin, state.port) {
+            send_text(conn, 403u16, "Forbidden origin", "")
+            return
+        }
+    }
+    let cors_hdr: str = cors_headers_for(origin_opt)
+
+    // Extract target path and query string
+    let t_off: u64 = wire.head.target.off.to_u64()
+    let t_len: u64 = wire.head.target.len.to_u64()
+    let p_len: u64 = wire.head.path_len.to_u64()
+    if t_off + t_len > rx_view.len() || p_len > t_len {
+        send_text(conn, 400u16, "Malformed request target", cors_hdr)
+        return
+    }
+    let req_path_opt: Option<str> = try std.text.from_utf8_slice(rx_view[t_off..(t_off + p_len)])
+    let .Some(req_path) = req_path_opt else {
+        send_text(conn, 400u16, "Invalid UTF-8 path", cors_hdr)
+        return
+    }
+    let query_str: str = if t_len > p_len + 1u64 {
+        let q_opt: Option<str> = try std.text.from_utf8_slice(rx_view[(t_off + p_len + 1u64)..(t_off + t_len)])
+        q_opt ?? ""
+    } else {
+        ""
+    }
+    let query_pairs: Vec<(str, str)> = http.Form.parse(query_str)
+
+    let hdr_token: Option<str> = extract_header_str(rx_view, wire.head.headers, "X-Remix-Token")
+    let qry_token: Option<str> = http.Form.get_cloned(query_pairs, "token")
+    let supplied_token: str = match hdr_token {
+        .Some(t) if !t.is_empty() => move t,
+        _ => match qry_token {
+            .Some(q) => q.clone(),
+            .None => "",
+        },
+    }
+    let authed: bool = verify_token(state.token, supplied_token)
+
+    // CORS preflight
+    if wire.head.method is .Options {
+        let preflight_hdr: str = "${cors_hdr}Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-Remix-Token, Range\r\n"
+        let empty: [u8] = ""
+        send_response(conn, 204u16, "text/plain; charset=utf-8", empty, preflight_hdr, true)
+        return
+    }
+
+    // Route: POST /api/<command>
+    if req_path.starts_with("/api/") {
+        if !authed {
+            send_json(conn, 401u16, "{\"error\":\"Unauthorized\"}", cors_hdr)
+            return
+        }
+        if !(wire.head.method is .Post) {
+            send_json(conn, 405u16, "{\"error\":\"Method Not Allowed\"}", cors_hdr)
+            return
+        }
+        let cmd: str = req_path[5u64..].clone()
+        let b_off: u64 = wire.body.off.to_u64()
+        let b_len: u64 = wire.body.len.to_u64()
+        if b_off + b_len > rx_view.len() {
+            send_json(conn, 400u16, "{\"error\":\"Invalid request body span\"}", cors_hdr)
+            return
+        }
+        let (status, json_body) = handle_rpc(cmd, rx_view[b_off..(b_off + b_len)], state)
+        send_json(conn, status, json_body, cors_hdr)
+        return
+    }
+
+    // Route: GET/HEAD /media?path=...&token=...
+    if req_path == "/media" {
+        if !authed {
+            send_text(conn, 401u16, "Unauthorized", cors_hdr)
+            return
+        }
+        let is_head: bool = wire.head.method is .Head
+        if !(wire.head.method is .Get) && !is_head {
+            send_text(conn, 405u16, "Method Not Allowed", cors_hdr)
+            return
+        }
+        let range_hdr: Option<str> = extract_header_str(rx_view, wire.head.headers, "Range")
+        serve_media_stream(conn, query_pairs, range_hdr, is_head, cors_hdr)
+        return
+    }
+
+    // Route: GET /events?token=... (SSE)
+    if req_path == "/events" {
+        if !authed {
+            send_text(conn, 401u16, "Unauthorized", cors_hdr)
+            return
+        }
+        if !(wire.head.method is .Get) {
+            send_text(conn, 405u16, "Method Not Allowed", cors_hdr)
+            return
+        }
+        serve_sse_stream(conn, cors_hdr, state)
+        return
+    }
+
+    // Route: GET/HEAD static frontend assets from dist_dir
+    let is_head: bool = wire.head.method is .Head
+    if !(wire.head.method is .Get) && !is_head {
+        send_text(conn, 405u16, "Method Not Allowed", cors_hdr)
+        return
+    }
+    serve_static(conn, req_path, qry_token, is_head, cors_hdr, state)
+}
+
+/// Runs the loopback HTTP/1.1 server until shutdown is requested (`window_confirm_close` or signal).
+pub fn run_server(
+    requested_port: u16,
+    dist_dir: str,
+    launch_edge: bool,
+) needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let bind_addr: std.sys.SocketAddr = std.sys.SocketAddr.V4 {
+        ip: std.sys.Ipv4Addr.from_bits(0x7f00_0001u32)
+        port: requested_port
+    }
+    let listener: std.os.Fd = std.sys.Net.listen(bind_addr, std.sys.ListenOptions { reuse_addr: true, backlog: 128i32 })?
+    defer {
+        match (try std.sys.Net.close(move listener)) {
+            .Ok(()) => {}
+            .Err(_) => {}
+        }
+    }
+
+    let bound_port: u16 = std.sys.Net.local_port(listener)?
+    let token: str = generate_session_token()
+    let home: Option<str> = remix_core.home_dir()
+    let data_dir: str = remix_core.app_data_dir()
+    let vdj_plugin_dirs: Vec<str> = remix_core.discover_vdj_plugin_dirs()
+    let ffmpeg_path: Option<str> = remix_core.find_ffmpeg_tool("ffmpeg")
+    let ffprobe_path: Option<str> = remix_core.find_ffmpeg_tool("ffprobe")
+    let ffmpeg_avail: bool = ffmpeg_path.is_some()
+
+    let cache_wake_ch: std.sync.Channel<bool> = std.sync.Channel.new<bool>(16u64)
+    let stems_job_ch: std.sync.Channel<StemsWorkItem> = std.sync.Channel.new<StemsWorkItem>(64u64)
+
+    let state: ServerState = ServerState {
+        token: token.clone()
+        port: bound_port
+        dist_dir: remix_core.normalize_path_str(dist_dir)
+        app_data_dir: data_dir.clone()
+        vdj_plugin_dirs: move vdj_plugin_dirs
+        ffmpeg_available: ffmpeg_avail
+        ffmpeg_path: ffmpeg_path.clone()
+        ffprobe_path: ffprobe_path.clone()
+        fullscreen: std.sync.Shared.new_atomic<bool>(false)
+        shutdown: std.sync.Shared.new_atomic<bool>(false)
+        sse_bus: SseBus.new()
+        vdj_cache: std.sync.Shared.new_mutex<remix_core.VdjLibraryCache>(remix_core.VdjLibraryCache.with_home_dir(home))
+        video_cache: std.sync.Shared.new_mutex<remix_core.VideoCacheState>(remix_core.VideoCacheState.new(data_dir, ffmpeg_path))
+        video_cache_pid: std.sync.Shared.new_atomic<u64>(0u64)
+        video_cache_wake: .Some(cache_wake_ch.sink())
+        vdj_stems: std.sync.Shared.new_mutex<remix_core.VdjStemsState>(remix_core.VdjStemsState.new(data_dir, ffmpeg_path, ffprobe_path))
+        vdj_stems_pids: std.sync.Shared.new_mutex<Vec<u64>>([])
+        vdj_stems_shutdown: std.sync.Shared.new_atomic<bool>(false)
+        stems_jobs: .Some(stems_job_ch.sink())
+        ai_lyrics: remix_core.AiLyricsRuntime.new()
+    }
+    defer {
+        state.request_shutdown()
+        state.release()
+    }
+
+    let app_url: str = "http://127.0.0.1:${bound_port}/?token=${token}"
+    let ready_line: str = "REMIX_SOUP_BLOOD_READY port=${bound_port} url=http://127.0.0.1:${bound_port} token=${token}\n"
+    match (try std.sys.Stdio.write_out(ready_line)) {
+        .Ok(()) => {}
+        .Err(_) => {}
+    }
+
+    if launch_edge {
+        let profile_dir: str = remix_core.join_win_path(data_dir, "edge-profile")
+        if !launch_edge_app_window(app_url, profile_dir) {
+            std.sys.Stdio.eprintln("Warning: Microsoft Edge not found; open ${app_url} in your browser.")
+        }
+    }
+
+    // Bounded worker pool pulling accepted FDs from a channel, plus dedicated Stage 1C background workers.
+    let conn_ch: std.sync.Channel<std.os.Fd> = std.sync.Channel.new<std.os.Fd>(64u64)
+
+    scope {
+        let cache_worker = fork {
+            let cw_state: ServerState = state.share()
+            defer cw_state.release()
+            run_video_cache_worker(cw_state, cache_wake_ch)
+        }
+        let stems_workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for _ in 0u64..2u64 {
+            let st_t = fork {
+                let sw_state: ServerState = state.share()
+                defer sw_state.release()
+                run_stems_worker(sw_state, stems_job_ch)
+            }
+            stems_workers.push(move st_t)
+        }
+
+        let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for _ in 0u64..WORKER_COUNT {
+            let t = fork {
+                let w_state: ServerState = state.share()
+                defer w_state.release()
+                loop {
+                    match (try conn_ch.recv()) {
+                        .Ok(conn_fd) => handle_connection(move conn_fd, w_state),
+                        .Err(_) => break,
+                    }
+                }
+            }
+            workers.push(move t)
+        }
+
+        // Accept loop on current thread until shutdown
+        loop {
+            if state.is_shutdown() { break }
+            match (try std.sys.Net.accept(listener)) {
+                .Ok(client_fd) => {
+                    if state.is_shutdown() {
+                        match (try std.sys.Net.close(move client_fd)) {
+                            .Ok(()) => {}
+                            .Err(_) => {}
+                        }
+                        break
+                    }
+                    match conn_ch.try_send(move client_fd) {
+                        .Ok(()) => {}
+                        .Err(.Full { item }) => {
+                            send_text(item, 503u16, "Server busy", "")
+                            match (try std.sys.Net.close(move item)) {
+                                .Ok(()) => {}
+                                .Err(_) => {}
+                            }
+                        }
+                        .Err(.Closed { item }) => {
+                            match (try std.sys.Net.close(move item)) {
+                                .Ok(()) => {}
+                                .Err(_) => {}
+                            }
+                            break
+                        }
+                    }
+                }
+                .Err(_) => {
+                    if state.is_shutdown() { break }
+                }
+            }
+        }
+
+        state.request_shutdown()
+        std.sync.Channel.close<std.os.Fd>(conn_ch)
+        std.sync.Channel.close<bool>(cache_wake_ch)
+        std.sync.Channel.close<StemsWorkItem>(stems_job_ch)
+        for w in move workers {
+            std.tasks.Task.join_ok(move w)
+        }
+        std.tasks.Task.join_ok(move cache_worker)
+        for sw in move stems_workers {
+            std.tasks.Task.join_ok(move sw)
+        }
+    }
+
+    std.sync.Channel.close_drain<std.os.Fd>(move conn_ch) { move fd =>
+        match (try std.sys.Net.close(move fd)) {
+            .Ok(()) => {}
+            .Err(_) => {}
+        }
+    }
+    std.sync.Channel.release<bool>(move cache_wake_ch)
+    std.sync.Channel.release<StemsWorkItem>(move stems_job_ch)
+}

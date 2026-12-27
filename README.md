@@ -202,6 +202,29 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Rust backend unit tests
 
 ---
 
+## Blood Edition (Side-by-Side Backend)
+
+Remix Soup also includes a full-parity **Blood v0.0.24** backend (`blood/core/` + `blood/server/`) that sits side-by-side with the Rust + Tauri v2 backend and serves the same React 19 NLE UI over loopback HTTP + SSE (`src/renderer/bloodBridge.ts`).
+
+Requirements: **Blood v0.0.24** (`%LOCALAPPDATA%\Programs\Blood\bin`) and **LLVM/Clang** (`C:\Program Files\LLVM\bin`) on `PATH`, plus **Node.js 22+**.
+
+```powershell
+# Build frontend dist/ + compile and launch remix-soup-blood.exe
+.\scripts\launch-blood.ps1
+
+# Force full rebuild of dist/ and remix-soup-blood.exe, or run headless
+.\scripts\launch-blood.ps1 -Rebuild
+.\scripts\launch-blood.ps1 -NoLaunch -Port 0
+
+# Direct Blood toolchain checks, lint, tests, and build
+blood check --all-errors
+blood lint
+blood test
+blood build remix_server.main -o remix-soup-blood.exe
+```
+
+---
+
 ## Data Directory Compatibility
 
 Remix Soup preserves the `vdj-video-nle` data directory so existing caches, library indexes, lyric drafts, and safety backups stay intact across upgrades:
@@ -220,6 +243,7 @@ Remix Soup preserves the `vdj-video-nle` data directory so existing caches, libr
 | [`src/renderer/components/`](src/renderer/components/) | `HeaderBar`, `MediaBin`, `ProgramMonitor`, `Timeline`, `InspectorPanel`, `CacheModal`, `ExitConfirmModal`, `LyricsAcquireModal`, `ManualModal`, `UpdatesModal`, `XmlModal`, `ProjectLoadingBar` |
 | [`src/shared/`](src/shared/) | Pure TS domain modules &amp; Vitest specs (`vdjedit.ts`, `timelineMath.ts`, `automix.ts`, `songPhases.ts`, `videoFx.ts`, `lyrics.ts`, `types.ts`) |
 | [`src-tauri/src/`](src-tauri/src/) | Rust Tauri v2 backend (`lib.rs`, `media_server.rs`, `paths.rs`, `ai_lyrics.rs`, `lyrics_online.rs`, `vdj_database.rs`, `vdj_lyrics.rs`, `vdj_stems.rs`, `vdj_video_fx.rs`, `video_cache.rs`) |
+| [`blood/`](blood/) &amp; [`scripts/launch-blood.ps1`](scripts/launch-blood.ps1) | Side-by-side Blood v0.0.24 backend (`blood/core/`, `blood/server/`) and Windows build/launch script |
 | [`public/`](public/) | Studio icons, splash screen HTML, and splash background artwork |
 | [`.github/workflows/release.yml`](.github/workflows/release.yml) &amp; [`.github/scripts/`](.github/scripts/) | Self-hosted Windows CI, opt-in macOS/Linux builds, signing, and incremental GitHub Releases scripts |
 | [`USER_MANUAL.md`](USER_MANUAL.md) | Complete end-to-end user manual (mirrored inside the in-app **Manual** modal) |

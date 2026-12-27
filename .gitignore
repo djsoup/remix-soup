@@ -4,7 +4,10 @@ release-dist/
 src-tauri/target/
 signing/
 *.obj
+*.pdb
 *.log
+remix-soup-blood.exe
+.blood/
 .env
 .env.*
 .DS_Store

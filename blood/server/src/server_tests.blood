@@ -1,0 +1,509 @@
+namespace remix_server
+
+priv fn make_test_state(dist_dir: str, app_data_dir: str) -> ServerState needs { std.sys.Fs } {
+    ServerState {
+        token: "abcdef0123456789abcdef0123456789"
+        port: 14200u16
+        dist_dir: dist_dir.clone()
+        app_data_dir: app_data_dir.clone()
+        vdj_plugin_dirs: []
+        ffmpeg_available: false
+        ffmpeg_path: .None
+        ffprobe_path: .None
+        fullscreen: std.sync.Shared.new_atomic<bool>(false)
+        shutdown: std.sync.Shared.new_atomic<bool>(false)
+        sse_bus: SseBus.new()
+        vdj_cache: std.sync.Shared.new_mutex<remix_core.VdjLibraryCache>(remix_core.VdjLibraryCache.with_db_paths([]))
+        video_cache: std.sync.Shared.new_mutex<remix_core.VideoCacheState>(remix_core.VideoCacheState.new(app_data_dir, .None))
+        video_cache_pid: std.sync.Shared.new_atomic<u64>(0u64)
+        video_cache_wake: .None
+        vdj_stems: std.sync.Shared.new_mutex<remix_core.VdjStemsState>(remix_core.VdjStemsState.new(app_data_dir, .None, .None))
+        vdj_stems_pids: std.sync.Shared.new_mutex<Vec<u64>>([])
+        vdj_stems_shutdown: std.sync.Shared.new_atomic<bool>(false)
+        stems_jobs: .None
+        ai_lyrics: remix_core.AiLyricsRuntime.new()
+    }
+}
+
+test "server: token verification, bootstrap injection, and static path sanitization" {
+    assert verify_token("abc123", "abc123")
+    assert !verify_token("abc123", "abc124")
+    assert !verify_token("abc123", "")
+    assert !verify_token("", "")
+
+    let html: str = "<!DOCTYPE html><html><head><title>App</title></head><body></body></html>"
+    let out: str = inject_blood_bootstrap(html, BootstrapConfig {
+        api_base: "http://127.0.0.1:9999"
+        media_base: "http://127.0.0.1:9999"
+        token: "tok123"
+        version: "1.0.0-blood"
+    })
+    assert out.contains("window.__REMIX_SOUP_BLOOD__")
+    assert out.contains("\"token\":\"tok123\"")
+    assert out.contains("\"version\":\"1.0.0-blood\"")
+
+    assert sanitize_static_rel_path("/") == .Some("index.html")
+    assert sanitize_static_rel_path("/assets/app.js") == .Some("assets/app.js")
+    assert sanitize_static_rel_path("/../secret.txt").is_none()
+    assert sanitize_static_rel_path("/a\\b.js").is_none()
+    assert ps_single_quote("C:\\DJ's Track\\a.vdjedit") == "'C:\\DJ''s Track\\a.vdjedit'"
+}
+
+test "server: RPC commands with MemFs validate .vdjedit read/write/stat/rename and Stage 1C endpoints" {
+    provide { std.sys.SystemProcess, std.sys.MemFs, std.sys.Clock.Fixed } {
+        let state: ServerState = make_test_state("/dist", "/appdata")
+        defer state.release()
+
+        // 1. get_app_version
+        let (st_ver, body_ver) = handle_rpc("get_app_version", "", state)
+        assert st_ver == 200u16
+        assert body_ver == "\"1.0.0-blood\""
+
+        // 2. write_text_file (.vdjedit validated)
+        let sample_xml: str = "<?xml version=\"1.0\"?>\n<edit source=\"D:\\a.mp3\" sourcesize=\"100\"><dbi FilePath=\"/edits/mix.vdjedit\" FileSize=\"100\"></dbi></edit>"
+        let w_req: std.json.Writer = std.json.Writer.new()
+        w_req.begin_object()
+        w_req.field_str("filePath", "/edits/mix.vdjedit")
+        w_req.field_str("content", sample_xml)
+        w_req.end_object()
+        let write_body: str = w_req.finish()
+        let (st_w, _) = handle_rpc("write_text_file", write_body, state)
+        assert st_w == 200u16
+
+        // 3. write_text_file rejects non-.vdjedit
+        let (st_bad, _) = handle_rpc("write_text_file", "{\"filePath\":\"/edits/hack.txt\",\"content\":\"x\"}", state)
+        assert st_bad == 403u16
+
+        // 4. stat_file
+        let (st_stat, body_stat) = handle_rpc("stat_file", "{\"filePath\":\"/edits/mix.vdjedit\"}", state)
+        assert st_stat == 200u16
+        let stat_val = std.json.Value.parse(body_stat)?
+        assert stat_val.get_view("exists").is_some()
+
+        // 5. read_text_file
+        let (st_r, body_r) = handle_rpc("read_text_file", "{\"filePath\":\"/edits/mix.vdjedit\"}", state)
+        assert st_r == 200u16
+        assert body_r.contains("sourcesize")
+
+        // 6. rename_vdj_edit_file updates filename and <dbi>
+        let (st_ren, body_ren) = handle_rpc("rename_vdj_edit_file", "{\"filePath\":\"/edits/mix.vdjedit\",\"newBaseName\":\"clean_mix\"}", state)
+        assert st_ren == 200u16
+        assert body_ren.contains("clean_mix.vdjedit")
+        let renamed_xml: str = std.sys.Fs.read_text("/edits/clean_mix.vdjedit")?
+        assert renamed_xml.contains("FilePath=\"/edits/clean_mix.vdjedit\"")
+
+        // 7. Stage 1B cache-backed & Stage 1C live RPCs
+        let (st_lib, body_lib) = handle_rpc("list_vdj_library_edits", "{}", state)
+        assert st_lib == 200u16
+        assert body_lib.contains("clean_mix.vdjedit")
+        let (st_cnt, body_cnt) = handle_rpc("count_pending_lyric_drafts", "{}", state)
+        assert st_cnt == 200u16
+        assert body_cnt == "0"
+        let (st_cache, body_cache) = handle_rpc("cache_get_summary", "{}", state)
+        assert st_cache == 200u16
+        assert body_cache.contains("\"quality\":\"720p\"")
+        let (st_stems, body_stems) = handle_rpc("stems_get_all", "{}", state)
+        assert st_stems == 200u16
+        assert body_stems == "{}"
+        let (st_ai, body_ai) = handle_rpc("ai_lyrics_get_status", "{}", state)
+        assert st_ai == 200u16
+        assert body_ai.contains("\"whisperTag\":\"b5907\"")
+        assert body_ai.contains("base-q5_1")
+        assert body_ai.contains("small-q5_1")
+        assert body_ai.contains("large-v3-turbo-q5_0")
+    }
+}
+
+priv fn send_raw_http(port: u16, req_text: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let addr: std.sys.SocketAddr = std.sys.SocketAddr.V4 {
+        ip: std.sys.Ipv4Addr.from_bits(0x7f00_0001u32)
+        port
+    }
+    let fd: std.os.Fd = std.sys.Net.connect(addr, .None)?
+    defer {
+        match (try std.sys.Net.close(move fd)) {
+            .Ok(()) => {}
+            .Err(_) => {}
+        }
+    }
+    std.sys.Net.send(fd, req_text)?
+    let resp: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let got: u64 = std.sys.Net.recv_upto(fd, mut resp, 65536u64)?
+        if got == 0u64 { break }
+    }
+    std.bytes.Bytes.into_str_lossy(move resp)
+}
+
+test "server: live loopback HTTP 200/206/401/403 end-to-end" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("remix_soup_srv_")?
+        defer {
+            match (try tmp.close()) {
+                .Ok(()) => {}
+                .Err(_) => {}
+            }
+        }
+        let dist_dir: str = tmp.join("dist")?
+        std.sys.Fs.make_dir_all(dist_dir)?
+        std.sys.write_text(remix_core.join_win_path(dist_dir, "index.html"), "<!DOCTYPE html><html><head><title>T</title></head><body>OK</body></html>")?
+
+        let sample_mp3: str = tmp.join("tone.mp3")?
+        std.sys.Fs.write(sample_mp3, std.bytes.of_str("0123456789abcdef"))?
+        let secret_txt: str = tmp.join("secret.txt")?
+        std.sys.Fs.write(secret_txt, std.bytes.of_str("top-secret"))?
+
+        let port_ch: std.sync.Channel<u16> = std.sync.Channel.new<u16>(1u64)
+        defer std.sync.Channel.release<u16>(move port_ch)
+
+        let base_app_data: str = tmp.path().clone()
+        scope {
+            let srv_task = fork {
+                if (try std.sys.Net.listen(
+                    std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.from_bits(0x7f00_0001u32), port: 0u16 },
+                    std.sys.ListenOptions { reuse_addr: true, backlog: 16i32 },
+                )) is .Ok(listener) {
+                    defer {
+                        match (try std.sys.Net.close(move listener)) {
+                            .Ok(()) => {}
+                            .Err(_) => {}
+                        }
+                    }
+                    if (try std.sys.Net.local_port(listener)) is .Ok(bound_port) {
+                        let srv_state: ServerState = ServerState {
+                            token: "testtok1234567890"
+                            port: bound_port
+                            dist_dir: dist_dir.clone()
+                            app_data_dir: base_app_data.clone()
+                            vdj_plugin_dirs: []
+                            ffmpeg_available: false
+                            ffmpeg_path: .None
+                            ffprobe_path: .None
+                            fullscreen: std.sync.Shared.new_atomic<bool>(false)
+                            shutdown: std.sync.Shared.new_atomic<bool>(false)
+                            sse_bus: SseBus.new()
+                            vdj_cache: std.sync.Shared.new_mutex<remix_core.VdjLibraryCache>(remix_core.VdjLibraryCache.with_db_paths([]))
+                            video_cache: std.sync.Shared.new_mutex<remix_core.VideoCacheState>(remix_core.VideoCacheState.new(base_app_data, .None))
+                            video_cache_pid: std.sync.Shared.new_atomic<u64>(0u64)
+                            video_cache_wake: .None
+                            vdj_stems: std.sync.Shared.new_mutex<remix_core.VdjStemsState>(remix_core.VdjStemsState.new(base_app_data, .None, .None))
+                            vdj_stems_pids: std.sync.Shared.new_mutex<Vec<u64>>([])
+                            vdj_stems_shutdown: std.sync.Shared.new_atomic<bool>(false)
+                            stems_jobs: .None
+                            ai_lyrics: remix_core.AiLyricsRuntime.new()
+                        }
+                        defer srv_state.release()
+                        if port_ch.send(bound_port) is .Ok(()) {
+                            for _ in 0u64..5u64 {
+                                if (try std.sys.Net.accept(listener)) is .Ok(cfd) {
+                                    handle_connection(move cfd, srv_state)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            errdefer std.tasks.Task.cancel(move srv_task)
+
+            let port: u16 = port_ch.recv()?
+
+            // 1. GET /?token=... injects bootstrap
+            let r_root: str = send_raw_http(port, "GET /?token=testtok1234567890 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?
+            assert r_root.starts_with("HTTP/1.1 200 OK")
+            assert r_root.contains("window.__REMIX_SOUP_BLOOD__")
+            assert r_root.contains("testtok1234567890")
+
+            // 2. Unauthorized RPC -> 401
+            let r_401: str = send_raw_http(port, "POST /api/get_app_version HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")?
+            assert r_401.starts_with("HTTP/1.1 401 Unauthorized")
+
+            // 3. Authorized RPC -> 200 "1.0.0-blood"
+            let r_ver: str = send_raw_http(port, "POST /api/get_app_version HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Remix-Token: testtok1234567890\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")?
+            assert r_ver.starts_with("HTTP/1.1 200 OK")
+            assert r_ver.ends_with("\"1.0.0-blood\"")
+
+            // 4. Media Range 206 Partial Content
+            let enc_mp3: str = ""
+            std.url.encode_component(mut enc_mp3, sample_mp3)
+            let r_206: str = send_raw_http(port, "GET /media?path=${enc_mp3}&token=testtok1234567890 HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=4-7\r\nConnection: close\r\n\r\n")?
+            assert r_206.starts_with("HTTP/1.1 206 Partial Content")
+            assert r_206.contains("Content-Range: bytes 4-7/16")
+            assert r_206.ends_with("4567")
+
+            // 5. Media non-allowlisted extension -> 403
+            let enc_txt: str = ""
+            std.url.encode_component(mut enc_txt, secret_txt)
+            let r_403: str = send_raw_http(port, "GET /media?path=${enc_txt}&token=testtok1234567890 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?
+            assert r_403.starts_with("HTTP/1.1 403 Forbidden")
+
+            std.tasks.Task.join_ok(move srv_task)
+        }
+    }
+}
+
+test "server: Stage 1B RPC endpoints over isolated TempDir database.xml and extra.db" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("remix_soup_rpc1b_")?
+        defer {
+            match (try tmp.close()) {
+                .Ok(()) => {}
+                .Err(_) => {}
+            }
+        }
+
+        let vdj_dir: str = tmp.join("vdj")?
+        let app_dir: str = tmp.join("appdata")?
+        let music_dir: str = tmp.join("music")?
+        std.sys.Fs.make_dir_all(vdj_dir)?
+        std.sys.Fs.make_dir_all(app_dir)?
+        std.sys.Fs.make_dir_all(music_dir)?
+
+        let sig1: str = "AQIDBAUGBwgJCgsMDQ4PEB-A"
+        let track1: str = remix_core.join_win_path(music_dir, "Artist - Song.mp3")
+        let edit1: str = remix_core.join_win_path(music_dir, "Artist - Song.vdjedit")
+        let lrc1: str = remix_core.join_win_path(music_dir, "Artist - Song.lrc")
+        std.sys.write_text(track1, "mp3")?
+        std.sys.write_text(edit1, "<edit source=\"${remix_core.escape_xml_attr(track1)}\" sourcesize=\"3\"></edit>")?
+
+        let db_xml_path: str = remix_core.join_win_path(vdj_dir, "database.xml")
+        let db_xml: str = """
+<VirtualDJ_Database Version="2024">
+  <Song FilePath="${remix_core.escape_xml_attr(edit1)}" FileSize="50">
+    <Tags Author="Artist" Title="Song Edit" />
+    <Infos SongLength="180.0" />
+  </Song>
+  <Song FilePath="${remix_core.escape_xml_attr(track1)}" FileSize="100" Flag="0">
+    <Tags Author="Artist" Title="Song" Genre="House" />
+    <Infos SongLength="200.0" />
+    <Scan Bpm="0.5" Phase="0.05" AudioSig="${sig1}" />
+  </Song>
+</VirtualDJ_Database>
+"""
+        std.sys.write_text(db_xml_path, db_xml)?
+
+        let state: ServerState = ServerState {
+            token: "tok"
+            port: 14201u16
+            dist_dir: tmp.path().clone()
+            app_data_dir: app_dir.clone()
+            vdj_plugin_dirs: []
+            ffmpeg_available: false
+            ffmpeg_path: .None
+            ffprobe_path: .None
+            fullscreen: std.sync.Shared.new_atomic<bool>(false)
+            shutdown: std.sync.Shared.new_atomic<bool>(false)
+            sse_bus: SseBus.new()
+            vdj_cache: std.sync.Shared.new_mutex<remix_core.VdjLibraryCache>(
+                remix_core.VdjLibraryCache.with_db_paths([db_xml_path.clone()])
+            )
+            video_cache: std.sync.Shared.new_mutex<remix_core.VideoCacheState>(remix_core.VideoCacheState.new(app_dir, .None))
+            video_cache_pid: std.sync.Shared.new_atomic<u64>(0u64)
+            video_cache_wake: .None
+            vdj_stems: std.sync.Shared.new_mutex<remix_core.VdjStemsState>(remix_core.VdjStemsState.new(app_dir, .None, .None))
+            vdj_stems_pids: std.sync.Shared.new_mutex<Vec<u64>>([])
+            vdj_stems_shutdown: std.sync.Shared.new_atomic<bool>(false)
+            stems_jobs: .None
+            ai_lyrics: remix_core.AiLyricsRuntime.new()
+        }
+        defer state.release()
+
+        // 1. list_vdj_library_edits
+        let (st1, b1) = handle_rpc("list_vdj_library_edits", "{\"forceRefresh\":false}", state)
+        assert st1 == 200u16
+        assert b1.contains("Artist - Song.vdjedit")
+
+        // 2. lookup_vdj_track_meta
+        let w_meta: std.json.Writer = std.json.Writer.new()
+        w_meta.begin_object()
+        w_meta.field_str("filePath", track1)
+        w_meta.end_object()
+        let (st2, b2) = handle_rpc("lookup_vdj_track_meta", w_meta.finish(), state)
+        assert st2 == 200u16
+        assert b2.contains("\"audioSig\":\"${sig1}\"")
+
+        // 3. search_vdj_songs (including filterHasLyrics support)
+        let (st3, b3) = handle_rpc("search_vdj_songs", "{\"args\":{\"query\":\"house\",\"limit\":10,\"offset\":0}}", state)
+        assert st3 == 200u16
+        assert b3.contains("\"totalMatched\":1")
+        let (st3b, b3b) = handle_rpc("search_vdj_songs", "{\"filterHasLyrics\":true,\"limit\":10}", state)
+        assert st3b == 200u16
+        assert b3b.contains("\"totalMatched\":0")
+
+        // 4. save_lrc_file + lookup_vdj_lyrics reads sidecar .lrc
+        let w_lrc: std.json.Writer = std.json.Writer.new()
+        w_lrc.begin_object()
+        w_lrc.key("args")
+        w_lrc.begin_object()
+        w_lrc.field_str("filePath", lrc1)
+        w_lrc.field_str("content", "[by:Remix Soup]\n[00:01.00] Hello world\n")
+        w_lrc.end_object()
+        w_lrc.end_object()
+        let (st4, b4) = handle_rpc("save_lrc_file", w_lrc.finish(), state)
+        assert st4 == 200u16
+        assert b4.contains(".lrc")
+
+        let w_lu: std.json.Writer = std.json.Writer.new()
+        w_lu.begin_object()
+        w_lu.key("args")
+        w_lu.begin_object()
+        w_lu.field_str("filePath", track1)
+        w_lu.end_object()
+        w_lu.end_object()
+        let (st5, b5) = handle_rpc("lookup_vdj_lyrics", w_lu.finish(), state)
+        assert st5 == 200u16
+        assert b5.contains("\"source\":\"lrc-file\"")
+        assert b5.contains("Hello world")
+
+        // 5. sync_lyrics_to_extra_db (draftOnly: true) + count_pending_lyric_drafts
+        let w_sync: std.json.Writer = std.json.Writer.new()
+        w_sync.begin_object()
+        w_sync.key("args")
+        w_sync.begin_object()
+        w_sync.field_str("filePath", track1)
+        w_sync.field_str("audioSig", sig1)
+        w_sync.field_str("vdjWordsText", "[1.00-1.50] Drafted")
+        w_sync.field_bool("draftOnly", true)
+        w_sync.end_object()
+        w_sync.end_object()
+        let (st6, b6) = handle_rpc("sync_lyrics_to_extra_db", w_sync.finish(), state)
+        assert st6 == 200u16
+        assert b6.contains("\"reason\":\"draft-saved\"")
+
+        let (st7, b7) = handle_rpc("count_pending_lyric_drafts", "{}", state)
+        assert st7 == 200u16
+        assert b7 == "1"
+
+        // 6. sync_all_pending_lyric_drafts (no extra.db in temp dir -> returns structured no-db or vdj-running)
+        let (st8, b8) = handle_rpc("sync_all_pending_lyric_drafts", "{}", state)
+        assert st8 == 200u16
+        assert b8.contains("\"ok\":false")
+    }
+}
+
+test "server: Stage 1C RPCs (video cache, stems, AI lyrics, online validation) and SSE broadcast" {
+    provide { std.sys.SystemProcess, std.sys.MemFs, std.sys.Clock.Fixed } {
+        let state: ServerState = make_test_state("/dist", "/appdata1c")
+        defer state.release()
+
+        // Subscribe to SSE bus to verify live Stage 1C events
+        let (sub_id, sse_ch) = state.sse_bus.subscribe()
+        defer {
+            state.sse_bus.unsubscribe(sub_id)
+            std.sync.Channel.release<str>(move sse_ch)
+        }
+
+        // Create a dummy source video + pre-populate its cached proxy (> 4096 bytes)
+        std.sys.Fs.make_dir_all("/media")?
+        let clip_path: str = "/media/clip.mp4"
+        std.sys.Fs.write(clip_path, std.bytes.of_str("fake-mp4-data"))?
+
+        let cache_dir: str = "/appdata1c/video-cache"
+        let info_opt = remix_core.compute_video_proxy_path(cache_dir, clip_path, "720p")
+        assert info_opt.is_some()
+        let .Some(info) = info_opt else { return }
+        let big_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(5000u64)
+        for _ in 0u64..500u64 {
+            big_buf.push_str("0123456789")
+        }
+        std.sys.Fs.write(info.proxy_path, std.bytes.of_str(big_buf.to_str() ?? ""))?
+
+        // 1. cache_inspect detects ready proxy, allowlists proxy path, and broadcasts cache:updated SSE
+        let (st_ci, b_ci) = handle_rpc("cache_inspect", "{\"sourcePaths\":[\"/media/clip.mp4\"]}", state)
+        assert st_ci == 200u16
+        assert b_ci.contains("\"status\":\"ready\"")
+        assert b_ci.contains("\"totalFiles\":1")
+        let allowed_proxy: bool = std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, bool>(
+            state.vdj_cache,
+            |mut cache: remix_core.VdjLibraryCache| -> bool {
+                cache.is_path_allowed(info.proxy_path)
+            },
+        )
+        assert allowed_proxy
+        let sse_frame1: str = sse_ch.recv_timeout(1000000000u64)?
+        assert sse_frame1.contains("event: cache:updated")
+
+        // 2. cache_set_quality (high -> 1080p) and invalid quality rejection
+        let (st_qbad, _) = handle_rpc("cache_set_quality", "{\"quality\":\"bogus\"}", state)
+        assert st_qbad == 400u16
+        let (st_q, b_q) = handle_rpc("cache_set_quality", "{\"quality\":\"high\"}", state)
+        assert st_q == 200u16
+        assert b_q.contains("\"quality\":\"1080p\"")
+        let sse_frame2: str = sse_ch.recv_timeout(1000000000u64)?
+        assert sse_frame2.contains("event: cache:updated")
+
+        // 3. cache_request (no ffmpeg -> error entry), cache_cancel, cache_clear
+        let (st_req, b_req) = handle_rpc("cache_request", "{\"sourcePaths\":[\"/media/clip.mp4\"]}", state)
+        assert st_req == 200u16
+        assert b_req.contains("\"status\":\"error\"")
+        let _ = sse_ch.recv_timeout(1000000000u64)?
+
+        let (st_can, _) = handle_rpc("cache_cancel", "{}", state)
+        assert st_can == 200u16
+        let _ = sse_ch.recv_timeout(1000000000u64)?
+
+        let (st_clr, b_clr) = handle_rpc("cache_clear", "{}", state)
+        assert st_clr == 200u16
+        assert b_clr.contains("\"totalFiles\":0")
+        let _ = sse_ch.recv_timeout(1000000000u64)?
+
+        // 4. stems_prepare & stems_pick_and_link with pre-cached paired stems (> 2048 bytes)
+        let song_path: str = "/media/track.mp3"
+        let stems_file: str = "/media/track.mp3.vdjstems"
+        std.sys.Fs.write(song_path, std.bytes.of_str("mp3"))?
+        std.sys.Fs.write(stems_file, std.bytes.of_str("vdjstems-container"))?
+
+        let stems_cache_dir: str = "/appdata1c/stems-cache"
+        let s_out_opt = remix_core.compute_stems_output_paths(stems_cache_dir, stems_file)
+        assert s_out_opt.is_some()
+        let .Some(s_out) = s_out_opt else { return }
+        let stem_payload: str = big_buf.to_str() ?? ""
+        std.sys.Fs.write(s_out.acapella_path, std.bytes.of_str(stem_payload))?
+        std.sys.Fs.write(s_out.instrumental_path, std.bytes.of_str(stem_payload))?
+
+        let (st_sp, b_sp) = handle_rpc("stems_prepare", "{\"sourcePaths\":[\"/media/track.mp3\"]}", state)
+        assert st_sp == 200u16
+        assert b_sp.contains("\"status\":\"ready\"")
+        let allowed_stems: bool = std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, bool>(
+            state.vdj_cache,
+            |mut cache: remix_core.VdjLibraryCache| -> bool {
+                cache.is_path_allowed(s_out.acapella_path) && cache.is_path_allowed(s_out.instrumental_path)
+            },
+        )
+        assert allowed_stems
+        let sse_stems: str = sse_ch.recv_timeout(1000000000u64)?
+        assert sse_stems.contains("event: stems:updated")
+
+        let (st_pl, b_pl) = handle_rpc("stems_pick_and_link", "{\"sourcePath\":\"/media/track.mp3\",\"stemsFilePath\":\"/media/track.mp3.vdjstems\"}", state)
+        assert st_pl == 200u16
+        assert b_pl.contains("\"status\":\"ready\"")
+
+        // 5. search_online_lyrics empty input validation
+        let (st_ol, b_ol) = handle_rpc("search_online_lyrics", "{\"args\":{}}", state)
+        assert st_ol == 400u16
+        assert b_ol.contains("Provide an artist or title")
+
+        // 6. AI lyrics RPCs & cancel hooks + empty batch + local updater responses
+        let (st_dl_e, _) = handle_rpc("ai_lyrics_download_engine", "{\"variant\":\"bad\"}", state)
+        assert st_dl_e == 400u16
+        let (st_dl_m, _) = handle_rpc("ai_lyrics_download_model", "{\"modelId\":\"unknown\"}", state)
+        assert st_dl_m == 400u16
+        let (st_tr, _) = handle_rpc("ai_lyrics_transcribe_track", "{\"args\":{\"filePath\":\"/media/missing.mp3\",\"provider\":\"local\"}}", state)
+        assert st_tr == 400u16
+        let (st_ac, b_ac) = handle_rpc("ai_lyrics_cancel", "{}", state)
+        assert st_ac == 200u16
+        assert b_ac == "null"
+        let (st_bp, b_bp) = handle_rpc("batch_populate_lyrics", "{\"args\":{\"songs\":[],\"mode\":\"online-only\"}}", state)
+        assert st_bp == 200u16
+        assert b_bp.contains("\"processed\":0")
+        let (st_bc, b_bc) = handle_rpc("batch_populate_lyrics_cancel", "{}", state)
+        assert st_bc == 200u16
+        assert b_bc == "null"
+
+        let (st_upd, b_upd) = handle_rpc("check_for_update", "{}", state)
+        assert st_upd == 200u16
+        assert b_upd.contains("\"available\":false")
+        let (st_inst, b_inst) = handle_rpc("install_update", "{}", state)
+        assert st_inst == 200u16
+        assert b_inst.contains("\"ok\":false")
+    }
+}

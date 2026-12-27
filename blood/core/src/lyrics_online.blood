@@ -1,0 +1,642 @@
+namespace remix_core
+
+pub const LRCLIB_USER_AGENT: str = "Remix-Soup/1.0 (https://github.com/djsoup/remix-soup)"
+pub const LRCLIB_BASE_URL: str = "https://lrclib.net/api"
+
+@derive(Eq, Show)
+pub struct SearchOnlineLyricsArgs {
+    pub artist: Option<str> = .None
+    pub title: Option<str> = .None
+    pub file_name: Option<str> = .None
+    pub duration: Option<f64> = .None
+}
+
+@derive(Eq, Show)
+pub struct OnlineLyricsCandidate {
+    pub id: i64 = 0i64
+    pub track_name: str = ""
+    pub artist_name: str = ""
+    pub album_name: Option<str> = .None
+    pub duration: Option<f64> = .None
+    pub instrumental: bool = false
+    pub has_synced: bool = false
+    pub has_plain: bool = false
+    pub synced_lyrics: Option<str> = .None
+    pub plain_lyrics: Option<str> = .None
+    pub duration_diff_sec: Option<f64> = .None
+}
+
+priv fn strip_media_extension_ci(raw: str) -> str {
+    let trimmed: str = raw.trim()
+    let lower: str = std.text.ascii_lower_str(trimmed)
+    let exts: Vec<str> = [
+        ".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg",
+        ".mp4", ".mov", ".mkv", ".webm", ".vdjedit",
+    ]
+    for ext in exts {
+        if lower.ends_with(ext) && trimmed.len() > ext.len() {
+            return trimmed[0u64..(trimmed.len() - ext.len())].clone()
+        }
+    }
+    trimmed
+}
+
+priv fn is_camelot_token(tok: str) -> bool {
+    let n: u64 = tok.len()
+    if n < 2u64 || n > 3u64 { return false }
+    let last: u8 = std.text.ascii_lower(tok.byte(n - 1u64))
+    if last != 'a' && last != 'b' { return false }
+    for i in 0u64..(n - 1u64) {
+        if !std.text.is_ascii_digit(tok.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn is_bpm_number_token(tok: str) -> bool {
+    let n: u64 = tok.len()
+    if n < 2u64 || n > 3u64 { return false }
+    for i in 0u64..n {
+        if !std.text.is_ascii_digit(tok.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn is_inline_bpm_token(tok: str) -> bool {
+    let low: str = std.text.ascii_lower_str(tok)
+    if !low.ends_with("bpm") { return false }
+    if low.len() == 3u64 { return true }
+    let prefix: str = low[0u64..(low.len() - 3u64)].clone()
+    is_bpm_number_token(prefix)
+}
+
+priv fn split_ascii_words_lower(s: str) -> Vec<str> {
+    let low: str = std.text.ascii_lower_str(s)
+    let words: Vec<str> = []
+    let n: u64 = low.len()
+    loop (i: u64 = 0u64) {
+        if i >= n { break }
+        if !std.text.is_ascii_alnum(low.byte(i)) {
+            continue(i + 1u64)
+        }
+        let end: u64 = loop (j: u64 = i + 1u64) {
+            if j >= n || !std.text.is_ascii_alnum(low.byte(j)) { break j }
+            continue(j + 1u64)
+        }
+        words.push(low[i..end].clone())
+        continue(end)
+    }
+    words
+}
+
+priv fn contains_dj_tag_keyword(inner: str) -> bool {
+    let words: Vec<str> = split_ascii_words_lower(inner)
+    if words.is_empty() { return true }
+
+    let single_tags: Vec<str> = [
+        "clean", "dirty", "explicit", "intro", "outro", "extended", "qh",
+        "acapella", "instrumental", "remix", "vip", "mix", "edit", "version",
+        "remaster", "remastered", "transition", "hd", "4k", "audio", "club",
+        "main", "bpm",
+    ]
+
+    for idx in 0u64..words.len() {
+        let w: str = words[idx]
+        for tag in single_tags {
+            if w == tag { return true }
+        }
+        if is_camelot_token(w) || is_inline_bpm_token(w) {
+            return true
+        }
+        if idx + 1u64 < words.len() {
+            let w2: str = words[idx + 1u64]
+            if (w == "radio" && w2 == "edit")
+                || (w == "quick" && w2 == "hit")
+                || (w == "short" && w2 == "edit")
+                || (w == "super" && w2 == "short")
+                || (w == "lyric" && w2 == "video")
+                || (w == "official" && w2 == "video")
+                || (is_bpm_number_token(w) && w2 == "bpm") {
+                return true
+            }
+        }
+        if idx + 2u64 < words.len() {
+            if w == "official" && words[idx + 1u64] == "music" && words[idx + 2u64] == "video" {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn strip_dj_brackets(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    let n: u64 = s.len()
+    loop (i: u64 = 0u64) {
+        if i >= n { break }
+        let b: u8 = s.byte(i)
+        if b == '(' || b == '[' || b == '{' {
+            let close_opt: Option<u64> = loop (j: u64 = i + 1u64) {
+                if j >= n { break .None }
+                let cb: u8 = s.byte(j)
+                if cb == ')' || cb == ']' || cb == '}' {
+                    break .Some(j)
+                }
+                if cb == '(' || cb == '[' || cb == '{' {
+                    break .None
+                }
+                continue(j + 1u64)
+            }
+            if close_opt is .Some(close_idx) {
+                let inner: str = s[(i + 1u64)..close_idx].trim()
+                if contains_dj_tag_keyword(inner) {
+                    out.push_byte(' ')
+                } else {
+                    out.push_byte(' ')
+                    out.push_str(inner)
+                    out.push_byte(' ')
+                }
+                continue(close_idx + 1u64)
+            }
+        }
+        out.push_byte(b)
+        continue(i + 1u64)
+    }
+    out.to_str() ?? s.clone()
+}
+
+priv fn strip_feat_clause(s: str) -> str {
+    let low: str = std.text.ascii_lower_str(s)
+    let n: u64 = low.len()
+    let markers: Vec<str> = [" feat. ", " feat ", " ft. ", " ft ", " featuring "]
+    let best: u64 = n
+    for m in markers {
+        if (try low.find(m)) is .Ok(pos) {
+            if pos < best {
+                best = pos
+            }
+        }
+    }
+    if best < n {
+        s[0u64..best].clone()
+    } else {
+        s.clone()
+    }
+}
+
+priv fn strip_standalone_bpm_and_camelot(s: str) -> str {
+    let parts: Vec<str> = []
+    let n: u64 = s.len()
+    loop (i: u64 = 0u64) {
+        if i >= n { break }
+        if std.text.is_ascii_space(s.byte(i)) {
+            continue(i + 1u64)
+        }
+        let end: u64 = loop (j: u64 = i + 1u64) {
+            if j >= n || std.text.is_ascii_space(s.byte(j)) { break j }
+            continue(j + 1u64)
+        }
+        parts.push(s[i..end].clone())
+        continue(end)
+    }
+
+    let kept: Vec<str> = []
+    loop (idx: u64 = 0u64) {
+        if idx >= parts.len() { break }
+        let cur: str = parts[idx]
+        let cur_low: str = std.text.ascii_lower_str(cur)
+        if is_camelot_token(cur_low) || is_inline_bpm_token(cur_low) {
+            continue(idx + 1u64)
+        }
+        if is_bpm_number_token(cur_low) && idx + 1u64 < parts.len() {
+            if std.text.ascii_lower_str(parts[idx + 1u64]) == "bpm" {
+                continue(idx + 2u64)
+            }
+        }
+        kept.push(cur.clone())
+        continue(idx + 1u64)
+    }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for k in 0u64..kept.len() {
+        if k > 0u64 { out.push_byte(' ') }
+        out.push_str(kept[k])
+    }
+    out.to_str() ?? ""
+}
+
+priv fn trim_query_edges(raw: str) -> str {
+    let s: str = raw.trim()
+    loop {
+        let changed: bool = false
+        if s.starts_with("-") || s.starts_with("|") {
+            s = s[1u64..].trim()
+            changed = true
+        } else if s.starts_with("–") {
+            s = s[3u64..].trim()
+            changed = true
+        } else if s.starts_with("—") {
+            s = s[3u64..].trim()
+            changed = true
+        }
+        if s.ends_with("-") || s.ends_with("|") {
+            s = s[0u64..(s.len() - 1u64)].trim()
+            changed = true
+        } else if s.ends_with("–") && s.len() >= 3u64 {
+            s = s[0u64..(s.len() - 3u64)].trim()
+            changed = true
+        } else if s.ends_with("—") && s.len() >= 3u64 {
+            s = s[0u64..(s.len() - 3u64)].trim()
+            changed = true
+        }
+        if !changed { break }
+    }
+    s
+}
+
+/// Strips common DJ pool tags, BPM markers, Camelot keys, extensions, and `feat.` clauses
+/// so remix/intro/club edits match canonical song lyrics on LRCLIB.
+pub fn clean_dj_query(raw: str) -> str {
+    let no_ext: str = strip_media_extension_ci(raw)
+    let no_under: str = no_ext.replace("_", " ")
+    let no_brackets: str = strip_dj_brackets(no_under)
+    let no_feat: str = strip_feat_clause(no_brackets)
+    let no_bpm: str = strip_standalone_bpm_and_camelot(no_feat)
+    trim_query_edges(no_bpm)
+}
+
+/// Derives `(artist, title)` from explicit tags or falls back to parsing `"Artist - Title"` from `file_name`.
+pub fn derive_artist_title(
+    artist: Option<str>,
+    title: Option<str>,
+    file_name: Option<str>,
+) -> (str, str) {
+    let a: str = (artist ?? "").trim()
+    let t: str = (title ?? "").trim()
+
+    if (a.is_empty() || t.is_empty()) && file_name is .Some(fn_raw) {
+        let stem: str = strip_media_extension_ci(fn_raw)
+        let sep_opt: Option<(u64, u64)> = if (try stem.find(" - ")) is .Ok(p) {
+            .Some((p, 3u64))
+        } else if (try stem.find(" — ")) is .Ok(p) {
+            .Some((p, 5u64))
+        } else if (try stem.find(" – ")) is .Ok(p) {
+            .Some((p, 5u64))
+        } else {
+            .None
+        }
+        if sep_opt is .Some((pos, sep_len)) {
+            let left: str = stem[0u64..pos].trim()
+            let right: str = stem[(pos + sep_len)..].trim()
+            if a.is_empty() { a = move left }
+            if t.is_empty() { t = move right }
+        } else if t.is_empty() {
+            t = stem.trim()
+        }
+    }
+
+    (move a, move t)
+}
+
+priv fn cmp_online_candidate(a: OnlineLyricsCandidate, b: OnlineLyricsCandidate) -> Ordering {
+    // 1. Prefer candidates that actually contain lyrics
+    let a_has_any: bool = a.has_synced || a.has_plain
+    let b_has_any: bool = b.has_synced || b.has_plain
+    if b_has_any && !a_has_any { return .Greater }
+    if a_has_any && !b_has_any { return .Less }
+
+    // 2. Prefer non-instrumental
+    if !a.instrumental && b.instrumental { return .Less }
+    if a.instrumental && !b.instrumental { return .Greater }
+
+    // 3. Prefer synced LRC over plain text
+    if a.has_synced && !b.has_synced { return .Less }
+    if !a.has_synced && b.has_synced { return .Greater }
+
+    // 4. Closest duration match wins
+    let da: f64 = a.duration_diff_sec ?? 9999.0
+    let db: f64 = b.duration_diff_sec ?? 9999.0
+    if da < db {
+        .Less
+    } else if da > db {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+/// Sorts online lyrics candidates in-place (synced non-instrumental closest-duration first).
+pub fn rank_online_candidates(mut candidates: Vec<OnlineLyricsCandidate>) {
+    candidates.sort_by { a, b =>
+        cmp_online_candidate(a, b)
+    }
+}
+
+priv fn json_opt_nonempty_str(obj: std.json.Value, key: str) -> Option<str> {
+    if obj.get_view(key) is .Some(v) {
+        if v.as_str_view() is .Some(sv) {
+            let t: str = sv.to_owned().trim()
+            if !t.is_empty() {
+                return .Some(move t)
+            }
+        }
+    }
+    .None
+}
+
+priv fn json_opt_f64(obj: std.json.Value, key: str) -> Option<f64> {
+    if obj.get_view(key) is .Some(v) {
+        if v.as_f64() is .Some(f) {
+            return .Some(f)
+        }
+        if v.as_i64() is .Some(n) {
+            return .Some(n.to_f64())
+        }
+        if v.as_u64() is .Some(u) {
+            return .Some(u.to_f64())
+        }
+    }
+    .None
+}
+
+/// Parses a single LRCLIB JSON record object into an `OnlineLyricsCandidate`.
+pub fn parse_lrclib_record_value(
+    val: std.json.Value,
+    target_duration: Option<f64>,
+) -> Option<OnlineLyricsCandidate> {
+    if !val.is_object() { return .None }
+    let id: i64 = match val.get_view("id") {
+        .Some(v) => v.as_i64() ?? return .None,
+        .None => return .None,
+    }
+    let track_name: str = match val.get_view("trackName") {
+        .Some(v) => match v.as_str_view() {
+            .Some(sv) => sv.to_owned(),
+            .None => "",
+        },
+        .None => "",
+    }
+    let artist_name: str = match val.get_view("artistName") {
+        .Some(v) => match v.as_str_view() {
+            .Some(sv) => sv.to_owned(),
+            .None => "",
+        },
+        .None => "",
+    }
+    let album_name: Option<str> = json_opt_nonempty_str(val, "albumName")
+    let duration: Option<f64> = json_opt_f64(val, "duration")
+    let instrumental: bool = match val.get_view("instrumental") {
+        .Some(v) => v.as_bool() ?? false,
+        .None => false,
+    }
+    let synced: Option<str> = json_opt_nonempty_str(val, "syncedLyrics")
+    let plain: Option<str> = json_opt_nonempty_str(val, "plainLyrics")
+
+    let duration_diff_sec: Option<f64> = match (duration, target_duration) {
+        (.Some(c), .Some(t)) if t > 0.0 => .Some(std.f64.abs(c - t)),
+        _ => .None,
+    }
+
+    .Some(OnlineLyricsCandidate {
+        id
+        track_name: move track_name
+        artist_name: move artist_name
+        album_name: move album_name
+        duration
+        instrumental
+        has_synced: synced.is_some()
+        has_plain: plain.is_some()
+        synced_lyrics: move synced
+        plain_lyrics: move plain
+        duration_diff_sec
+    })
+}
+
+priv fn build_query_url(base_url: str, params: [(str, str)]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(base_url.len() + 128u64)
+    out.push_str(base_url)
+    for i in 0u64..params.len() {
+        out.push_byte(if i == 0u64 { '?' } else { '&' })
+        let (k, v) = params[i]
+        let ek: str = ""
+        std.url.encode_component(mut ek, k)
+        let ev: str = ""
+        std.url.encode_component(mut ev, v)
+        out.push_str(ek)
+        out.push_byte('=')
+        out.push_str(ev)
+    }
+    out.to_str() ?? base_url.clone()
+}
+
+/// Performs an HTTPS GET request via Windows `curl.exe` with strict TLS 1.2+ verification.
+pub fn https_get_via_curl(
+    url: str,
+    user_agent: str,
+    timeout_secs: u64,
+) -> Result<(u16, str), str> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("curl.exe")
+    std.sys.arg(mut cmd, "-sS")
+    std.sys.arg(mut cmd, "-L")
+    std.sys.arg(mut cmd, "--proto")
+    std.sys.arg(mut cmd, "=https")
+    std.sys.arg(mut cmd, "--tlsv1.2")
+    std.sys.arg(mut cmd, "--ssl-no-revoke")
+    std.sys.arg(mut cmd, "--connect-timeout")
+    std.sys.arg(mut cmd, "10")
+    std.sys.arg(mut cmd, "--max-time")
+    std.sys.arg(mut cmd, "${timeout_secs}")
+    std.sys.arg(mut cmd, "-A")
+    std.sys.arg(mut cmd, user_agent)
+    std.sys.arg(mut cmd, "-w")
+    std.sys.arg(mut cmd, "\n%{http_code}")
+    std.sys.arg(mut cmd, url)
+
+    let out: std.sys.Output = match (try std.sys.Process.run_status(cmd)) {
+        .Ok(o) => move o,
+        .Err(err) => return .Err("Failed to launch curl.exe: ${err.kind}"),
+    }
+    if !(out.status is .Code { code: 0u8 }) {
+        let stderr_txt: str = std.text.from_utf8_lossy(out.stderr).trim()
+        return .Err(if stderr_txt.is_empty() { "Unable to reach remote HTTPS endpoint." } else { "Unable to reach LRCLIB: ${stderr_txt}" })
+    }
+
+    let raw: str = std.text.from_utf8_lossy(out.stdout)
+    let trimmed_end: str = raw.trim_end()
+    let last_nl: Option<u64> = loop (k: u64 = trimmed_end.len()) {
+        if k == 0u64 { break .None }
+        if trimmed_end.byte(k - 1u64) == '\n' {
+            break .Some(k - 1u64)
+        }
+        continue(k - 1u64)
+    }
+    let (body, code_str): (str, str) = match last_nl {
+        .Some(pos) => {
+            let b: str = trimmed_end[0u64..pos].clone()
+            let c: str = trimmed_end[(pos + 1u64)..].trim()
+            (move b, move c)
+        }
+        .None => ("", trimmed_end.trim()),
+    }
+    let code_opt: Option<u64> = try std.num.parse_u64(code_str)
+    let code_u64: u64 = code_opt ?? 0u64
+    let status: u16 = if code_u64 <= 65535u64 { code_u64.to_u16() } else { 0u16 }
+    .Ok((status, move body))
+}
+
+/// Searches LRCLIB over HTTPS and returns up to 15 ranked `OnlineLyricsCandidate` matches.
+pub fn search_online_lyrics(
+    args: SearchOnlineLyricsArgs,
+) -> Result<Vec<OnlineLyricsCandidate>, str> needs { std.sys.Process } {
+    let (raw_artist, raw_title) = derive_artist_title(args.artist, args.title, args.file_name)
+    let clean_artist: str = clean_dj_query(raw_artist)
+    let clean_title: str = clean_dj_query(raw_title)
+
+    if clean_artist.is_empty() && clean_title.is_empty() {
+        return .Err("Provide an artist or title to search online lyrics.")
+    }
+
+    let target_dur: Option<f64> = match args.duration {
+        .Some(d) if d > 0.0 => .Some(d),
+        _ => .None,
+    }
+
+    let seen_ids: Set<i64> = Set.new()
+    let results: Vec<OnlineLyricsCandidate> = []
+
+    // 1. Exact lookup via /api/get when both artist and title are available
+    if !raw_artist.is_empty() && !raw_title.is_empty() {
+        let params: Vec<(str, str)> = [
+            ("artist_name", raw_artist.clone()),
+            ("track_name", raw_title.clone()),
+        ]
+        if target_dur is .Some(d) {
+            let rounded: u64 = (d + 0.5).to_u64()
+            params.push(("duration", "${rounded}"))
+        }
+        let url: str = build_query_url("${LRCLIB_BASE_URL}/get", params)
+        if https_get_via_curl(url, LRCLIB_USER_AGENT, 15u64) is .Ok((status, body)) {
+            if status >= 200u16 && status < 300u16 {
+                if (try std.json.Value.parse(body)) is .Ok(val) {
+                    if parse_lrclib_record_value(val, target_dur) is .Some(cand) {
+                        if seen_ids.insert(cand.id) {
+                            results.push(move cand)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Structured search with cleaned artist/title, falling back to combined query
+    let attempts: Vec<Vec<(str, str)>> = []
+    if !clean_artist.is_empty() && !clean_title.is_empty() {
+        attempts.push([
+            ("artist_name", clean_artist.clone()),
+            ("track_name", clean_title.clone()),
+        ])
+        attempts.push([("q", "${clean_artist} ${clean_title}")])
+    } else if !clean_title.is_empty() {
+        attempts.push([("q", clean_title.clone())])
+    } else {
+        attempts.push([("q", clean_artist.clone())])
+    }
+
+    let last_err: Option<str> = .None
+    for idx in 0u64..attempts.len() {
+        if idx > 0u64 {
+            let already_synced: bool = for r in results {
+                if r.has_synced { break true }
+            } else {
+                false
+            }
+            if already_synced { break }
+        }
+        let url: str = build_query_url("${LRCLIB_BASE_URL}/search", attempts[idx])
+        match https_get_via_curl(url, LRCLIB_USER_AGENT, 15u64) {
+            .Ok((status, body)) => {
+                if status >= 200u16 && status < 300u16 {
+                    if (try std.json.Value.parse(body)) is .Ok(arr) {
+                        if arr.is_array() {
+                            for j in 0u64..arr.len() {
+                                if arr.at_view(j) is .Some(item) {
+                                    if parse_lrclib_record_value(item.to_owned(), target_dur) is .Some(cand) {
+                                        if seen_ids.insert(cand.id) {
+                                            results.push(move cand)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if status != 404u16 {
+                    last_err = .Some("LRCLIB returned HTTP ${status}")
+                }
+            }
+            .Err(err) => {
+                last_err = .Some(move err)
+            }
+        }
+    }
+
+    if results.is_empty() {
+        if last_err is .Some(err) {
+            return .Err(move err)
+        }
+    }
+
+    rank_online_candidates(mut results)
+    if results.len() > 15u64 {
+        results.truncate(15u64)
+    }
+    .Ok(move results)
+}
+
+/// Returns the best non-instrumental online lyrics match (preferring synced LRC).
+pub fn fetch_best_online_match(
+    args: SearchOnlineLyricsArgs,
+) -> Result<Option<OnlineLyricsCandidate>, str> needs { std.sys.Process } {
+    match search_online_lyrics(args) {
+        .Ok(candidates) => {
+            for c in candidates {
+                if !c.instrumental && (c.has_synced || c.has_plain) {
+                    return .Ok(.Some(c.clone()))
+                }
+            }
+            .Ok(.None)
+        }
+        .Err(err) => .Err(move err),
+    }
+}
+
+/// Encodes `OnlineLyricsCandidate[]` into camelCase JSON matching `types.ts`.
+pub fn encode_online_lyrics_candidates_json(items: [OnlineLyricsCandidate]) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_array()
+    for c in items {
+        w.begin_object()
+        w.field_i64("id", c.id)
+        w.field_str("trackName", c.track_name)
+        w.field_str("artistName", c.artist_name)
+        if c.album_name is .Some(al) {
+            w.field_str("albumName", al)
+        }
+        if c.duration is .Some(d) {
+            w.field_f64("duration", d)
+        }
+        w.field_bool("instrumental", c.instrumental)
+        w.field_bool("hasSynced", c.has_synced)
+        w.field_bool("hasPlain", c.has_plain)
+        if c.synced_lyrics is .Some(sl) {
+            w.field_str("syncedLyrics", sl)
+        }
+        if c.plain_lyrics is .Some(pl) {
+            w.field_str("plainLyrics", pl)
+        }
+        if c.duration_diff_sec is .Some(diff) {
+            w.field_f64("durationDiffSec", diff)
+        }
+        w.end_object()
+    }
+    w.end_array()
+    w.finish()
+}

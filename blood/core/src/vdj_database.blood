@@ -1,0 +1,1489 @@
+namespace remix_core
+
+@derive(Eq, Show)
+pub struct VdjCueData {
+    pub name: Option<str> = .None
+    pub pos: f64 = 0.0
+    pub num: Option<f64> = .None
+    pub cue_type: str = "cue"
+    pub point: Option<str> = .None
+    pub color: Option<str> = .None
+    pub action: Option<str> = .None
+    pub size: Option<f64> = .None
+    pub bpm: Option<f64> = .None
+}
+
+@derive(Eq, Show)
+pub struct VdjDatabaseTrackMeta {
+    pub file_path: str = ""
+    pub file_size: Option<u64> = .None
+    pub flag: Option<u64> = .None
+    pub author: Option<str> = .None
+    pub title: Option<str> = .None
+    pub genre: Option<str> = .None
+    pub remix: Option<str> = .None
+    pub key: Option<str> = .None
+    pub tags_flag: Option<u64> = .None
+    pub beat_duration: Option<f64> = .None
+    pub bpm: Option<f64> = .None
+    pub bpm_offset: Option<f64> = .None
+    pub phase: Option<f64> = .None
+    pub beatgrid_pos: Option<f64> = .None
+    pub volume: Option<f64> = .None
+    pub scan_flag: Option<u64> = .None
+    pub song_length: Option<f64> = .None
+    pub first_seen: Option<u64> = .None
+    pub last_play: Option<u64> = .None
+    pub play_count: Option<u64> = .None
+    pub audio_sig: Option<str> = .None
+    pub cues: Vec<VdjCueData> = []
+    pub raw_song_xml: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub struct VdjLibraryEditEntry {
+    pub file_path: str = ""
+    pub file_name: str = ""
+    pub file_size: u64 = 0u64
+    pub author: Option<str> = .None
+    pub title: Option<str> = .None
+    pub song_length: Option<f64> = .None
+    pub bpm: Option<f64> = .None
+    pub exists: bool = false
+}
+
+@derive(Eq, Show)
+pub struct VdjLibrarySongEntry {
+    pub file_path: str = ""
+    pub file_name: str = ""
+    pub author: Option<str> = .None
+    pub title: Option<str> = .None
+    pub remix: Option<str> = .None
+    pub genre: Option<str> = .None
+    pub key: Option<str> = .None
+    pub song_length: Option<f64> = .None
+    pub bpm: Option<f64> = .None
+    pub phase: Option<f64> = .None
+    pub audio_sig: Option<str> = .None
+    pub flag: Option<u64> = .None
+    pub lyrics_status: str = ""
+    pub has_stems: bool = false
+}
+
+@derive(Eq, Show)
+pub struct SearchVdjSongsArgs {
+    pub query: Option<str> = .None
+    pub filter: Option<str> = .None
+    pub sort: Option<str> = .None
+    pub offset: Option<u64> = .None
+    pub limit: Option<u64> = .None
+    pub force_refresh: Option<bool> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub struct VdjSongCounts {
+    pub all: u64 = 0u64
+    pub missing: u64 = 0u64
+    pub has_lyrics: u64 = 0u64
+    pub custom: u64 = 0u64
+    pub draft: u64 = 0u64
+    pub no_sig: u64 = 0u64
+}
+
+@derive(Eq, Show)
+pub struct SearchVdjSongsResult {
+    pub songs: Vec<VdjLibrarySongEntry> = []
+    pub total_matched: u64 = 0u64
+    pub counts: VdjSongCounts = VdjSongCounts {}
+    pub pending_draft_count: u64 = 0u64
+    pub vdj_running: bool = false
+    pub offset: u64 = 0u64
+    pub limit: u64 = 100u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct DbFileStat {
+    pub mtime_ms: u64 = 0u64
+    pub size: u64 = 0u64
+}
+
+/// In-memory cache & allowlist for VirtualDJ `database.xml` scans, track metadata, and discovered paths.
+pub struct VdjLibraryCache {
+    pub home_dir: Option<str> = .None
+    pub db_paths: Vec<str> = []
+    pub db_paths_loaded: bool = false
+    pub pinned_db_paths: bool = false
+    pub edits_stats: Map<str, DbFileStat> = Map.new()
+    pub edits: Map<str, VdjLibraryEditEntry> = Map.new()
+    pub track_meta: Map<str, VdjDatabaseTrackMeta> = Map.new()
+    pub songs_stats: Map<str, DbFileStat> = Map.new()
+    pub songs: Vec<VdjLibrarySongEntry> = []
+    pub allowed_paths: Set<str> = Set.new()
+}
+
+pub fn VdjLibraryCache.new() -> VdjLibraryCache {
+    VdjLibraryCache {}
+}
+
+pub fn VdjLibraryCache.with_home_dir(home: Option<str>) -> VdjLibraryCache {
+    VdjLibraryCache {
+        home_dir: home.clone()
+    }
+}
+
+pub fn VdjLibraryCache.with_db_paths(paths: Vec<str>) -> VdjLibraryCache {
+    VdjLibraryCache {
+        db_paths: paths.clone()
+        db_paths_loaded: true
+        pinned_db_paths: true
+    }
+}
+
+pub fn VdjLibraryCache.allow_path(mut cache: VdjLibraryCache, path: str) {
+    let trimmed: str = path.trim()
+    if trimmed.is_empty() { return }
+    let norm: str = normalize_path_str(trimmed)
+    let _ = cache.allowed_paths.insert(std.text.ascii_lower_str(norm))
+}
+
+pub fn VdjLibraryCache.is_path_allowed(cache: VdjLibraryCache, path: str) -> bool {
+    let trimmed: str = path.trim()
+    if trimmed.is_empty() { return false }
+    let norm: str = normalize_path_str(trimmed)
+    cache.allowed_paths.contains(std.text.ascii_lower_str(norm))
+}
+
+// --- Fast XML Attribute & Tag Helpers ---
+
+priv fn unescape_fast(raw: view str) -> str {
+    if raw.contains("&") {
+        unescape_xml_attr(raw)
+    } else {
+        raw.to_owned()
+    }
+}
+
+priv fn is_xml_ident_char(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '_' || b == ':' || b == '.' || b == '-'
+}
+
+priv fn matches_bytes_at(s: str, at: u64, lit: str) -> bool {
+    let l: u64 = lit.len()
+    if at + l > s.len() { return false }
+    for j in 0u64..l {
+        if s.byte(at + j) != lit.byte(j) { return false }
+    }
+    true
+}
+
+priv fn matches_bytes_ci(s: str, at: u64, lit_lower: str) -> bool {
+    let l: u64 = lit_lower.len()
+    if at + l > s.len() { return false }
+    for j in 0u64..l {
+        if std.text.ascii_lower(s.byte(at + j)) != lit_lower.byte(j) { return false }
+    }
+    true
+}
+
+/// Fast attribute lookup inside `s[from..end]` matching exact attribute name `name` (followed by `="..."`).
+priv fn attr_value_in_range(s: str, from: u64, end: u64, name: str) -> Option<str> {
+    let nlen: u64 = name.len()
+    if nlen == 0u64 || end <= from || end > s.len() { return .None }
+    loop (i: u64 = from) {
+        if i + nlen + 2u64 > end { break .None }
+        if matches_bytes_at(s, i, name) {
+            let before_ok: bool = i == from || !is_xml_ident_char(s.byte(i - 1u64))
+            if before_ok {
+                let after_name: u64 = i + nlen
+                if after_name + 1u64 < end && s.byte(after_name) == '=' && s.byte(after_name + 1u64) == '"' {
+                    let val_start: u64 = after_name + 2u64
+                    let val_end: Option<u64> = loop (k: u64 = val_start) {
+                        if k >= end { break .None }
+                        if s.byte(k) == '"' { break .Some(k) }
+                        continue(k + 1u64)
+                    }
+                    if val_end is .Some(ve) {
+                        if ve == val_start { return .None }
+                        return .Some(unescape_fast(s[val_start..ve]))
+                    }
+                    break .None
+                }
+            }
+        }
+        continue(i + 1u64)
+    }
+}
+
+priv fn attr_value_ci_in_range(s: str, from: u64, end: u64, name_lower: str) -> Option<str> {
+    let nlen: u64 = name_lower.len()
+    if nlen == 0u64 || end <= from || end > s.len() { return .None }
+    loop (i: u64 = from) {
+        if i + nlen + 2u64 > end { break .None }
+        if matches_bytes_ci(s, i, name_lower) {
+            let before_ok: bool = i == from || !is_xml_ident_char(s.byte(i - 1u64))
+            if before_ok {
+                let after_name: u64 = i + nlen
+                if after_name + 1u64 < end && s.byte(after_name) == '=' && s.byte(after_name + 1u64) == '"' {
+                    let val_start: u64 = after_name + 2u64
+                    let val_end: Option<u64> = loop (k: u64 = val_start) {
+                        if k >= end { break .None }
+                        if s.byte(k) == '"' { break .Some(k) }
+                        continue(k + 1u64)
+                    }
+                    if val_end is .Some(ve) {
+                        if ve == val_start { return .None }
+                        return .Some(unescape_fast(s[val_start..ve]))
+                    }
+                    break .None
+                }
+            }
+        }
+        continue(i + 1u64)
+    }
+}
+
+priv fn parse_opt_f64(opt: Option<str>) -> Option<f64> {
+    let .Some(s) = opt else { return .None }
+    let trimmed: str = s.trim()
+    if trimmed.is_empty() { return .None }
+    match (try std.num.parse_f64(trimmed)) {
+        .Ok(v) => if std.f64.is_finite(v) { .Some(v) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+priv fn parse_opt_u64(opt: Option<str>) -> Option<u64> {
+    let .Some(s) = opt else { return .None }
+    let trimmed: str = s.trim()
+    if trimmed.is_empty() { return .None }
+    let parsed: Option<u64> = try std.num.parse_u64(trimmed)
+    parsed
+}
+
+/// Finds the attribute slice `(attr_start, attr_end, gt_pos)` of the first tag `<tag_lower ...>` in `s[from..end]`.
+priv fn find_tag_attrs_ci(s: str, from: u64, end: u64, tag_lower: str) -> Option<(u64, u64, u64)> {
+    let tlen: u64 = tag_lower.len()
+    loop (i: u64 = from) {
+        if i + 1u64 + tlen >= end { break .None }
+        if s.byte(i) == '<' && matches_bytes_ci(s, i + 1u64, tag_lower) {
+            let after: u64 = i + 1u64 + tlen
+            let b: u8 = s.byte(after)
+            if std.text.is_ascii_space(b) || b == '>' || b == '/' {
+                let gt_opt: Option<u64> = loop (k: u64 = after) {
+                    if k >= end { break .None }
+                    if s.byte(k) == '>' { break .Some(k) }
+                    continue(k + 1u64)
+                }
+                if gt_opt is .Some(gt) {
+                    let attr_end: u64 = if gt > after && s.byte(gt - 1u64) == '/' { gt - 1u64 } else { gt }
+                    break .Some((after, attr_end, gt))
+                }
+                break .None
+            }
+        }
+        continue(i + 1u64)
+    }
+}
+
+priv fn is_self_closing_open_tag(s: str, open_start: u64, gt_pos: u64) -> bool {
+    if gt_pos <= open_start + 1u64 { return false }
+    loop (k: u64 = gt_pos - 1u64) {
+        if k <= open_start { break false }
+        let b: u8 = s.byte(k)
+        if std.text.is_ascii_space(b) {
+            continue(k - 1u64)
+        }
+        break b == '/'
+    }
+}
+
+priv fn rfind_song_open(content: str, before_idx: u64) -> Option<u64> {
+    let limit: u64 = if before_idx > 4096u64 { before_idx - 4096u64 } else { 0u64 }
+    if before_idx < 5u64 { return .None }
+    loop (i: u64 = before_idx - 5u64) {
+        if content.byte(i) == '<' && matches_bytes_ci(content, i + 1u64, "song") {
+            let after: u64 = i + 5u64
+            if after < content.len() && std.text.is_ascii_space(content.byte(after)) {
+                break .Some(i)
+            }
+        }
+        if i <= limit { break .None }
+        continue(i - 1u64)
+    }
+}
+
+priv fn find_gt(s: str, from: u64) -> Option<u64> {
+    let n: u64 = s.len()
+    loop (i: u64 = from) {
+        if i >= n { break .None }
+        if s.byte(i) == '>' { break .Some(i) }
+        continue(i + 1u64)
+    }
+}
+
+priv fn find_close_song(s: str, from: u64) -> Option<u64> {
+    match (try std.text.find_from(s, "</Song>", from)) {
+        .Ok(pos) => .Some(pos),
+        .Err(_) => {
+            // Case-insensitive fallback
+            let n: u64 = s.len()
+            loop (i: u64 = from) {
+                if i + 7u64 > n { break .None }
+                if s.byte(i) == '<' && s.byte(i + 1u64) == '/' && matches_bytes_ci(s, i + 2u64, "song>") {
+                    break .Some(i)
+                }
+                continue(i + 1u64)
+            }
+        }
+    }
+}
+
+// --- VirtualDJ Database Discovery ---
+
+priv fn get_registry_home_folder() -> Option<str> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("reg")
+    std.sys.arg(mut cmd, "query")
+    std.sys.arg(mut cmd, "HKCU\\Software\\VirtualDJ")
+    std.sys.arg(mut cmd, "/v")
+    std.sys.arg(mut cmd, "HomeFolder")
+    let out = match (try std.sys.Process.run_status(cmd)) {
+        .Ok(o) => move o,
+        .Err(_) => return .None,
+    }
+    if !(out.status is .Code(0u8)) { return .None }
+    let text: str = std.text.from_utf8_slice(out.stdout) ?? ""
+    for raw_line in text.replace("\r\n", "\n").lines() {
+        let line: str = raw_line.trim()
+        let lower: str = std.text.ascii_lower_str(line)
+        if lower.starts_with("homefolder") {
+            if (try lower.find("reg_")) is .Ok(reg_pos) {
+                let after_reg: u64 = loop (k: u64 = reg_pos + 4u64) {
+                    if k >= line.len() || std.text.is_ascii_space(line.byte(k)) { break k }
+                    continue(k + 1u64)
+                }
+                let val: str = line[after_reg..].trim()
+                if !val.is_empty() {
+                    return .Some(move val)
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Filters, normalizes, and deduplicates existing `database.xml` files from candidate paths.
+pub fn filter_existing_database_paths(candidates: [str]) -> Vec<str> needs { std.sys.Fs } {
+    let seen: Set<str> = Set.new()
+    let existing: Vec<str> = []
+    for raw in candidates {
+        if is_file(raw) {
+            let norm: str = normalize_path_str(raw)
+            let key: str = std.text.ascii_lower_str(norm)
+            if seen.insert(move key) {
+                existing.push(move norm)
+            }
+        }
+    }
+    existing
+}
+
+/// Discovers VirtualDJ `database.xml` files across Windows Registry, Documents, OneDrive, and drive roots `C:\`..`Z:\`
+/// using a pre-resolved `home` directory (shareable-worker safe: does not read process env).
+pub fn discover_vdj_database_paths_with_home(home: Option<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    let candidates: Vec<str> = []
+    if get_registry_home_folder() is .Some(reg_home) {
+        candidates.push(join_win_path(reg_home, "database.xml"))
+    }
+    if home is .Some(h) && !h.trim().is_empty() {
+        candidates.push(join_win_path(join_win_path(join_win_path(h, "Documents"), "VirtualDJ"), "database.xml"))
+        candidates.push(join_win_path(join_win_path(join_win_path(join_win_path(h, "OneDrive"), "Documents"), "VirtualDJ"), "database.xml"))
+        candidates.push(join_win_path(join_win_path(h, "VirtualDJ"), "database.xml"))
+    }
+    let drives: str = "CDEFGHIJKLMNOPQRSTUVWXYZ"
+    for i in 0u64..drives.len() {
+        let letter: str = drives[i..(i + 1u64)].clone()
+        candidates.push("${letter}:\\VirtualDJ\\database.xml")
+    }
+    filter_existing_database_paths(candidates)
+}
+
+/// Discovers VirtualDJ `database.xml` files across Windows Registry, Documents, OneDrive, and drive roots `C:\`..`Z:\`.
+pub fn discover_vdj_database_paths() -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    discover_vdj_database_paths_with_home(home_dir())
+}
+
+/// Returns cached database paths, discovering them on first access or when `force_rescan` is true.
+pub fn resolve_vdj_database_paths(
+    mut cache: VdjLibraryCache,
+    force_rescan: bool,
+) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    if cache.pinned_db_paths || (!force_rescan && cache.db_paths_loaded) {
+        return cache.db_paths.clone()
+    }
+    let paths: Vec<str> = discover_vdj_database_paths_with_home(cache.home_dir)
+    cache.db_paths = paths.clone()
+    cache.db_paths_loaded = true
+    paths
+}
+
+// --- XML Parsing ---
+
+/// Parses a single `<Song ...>...</Song>` or self-closing `<Song .../>` (or `<dbi ...>...</dbi>`) XML block.
+pub fn parse_song_block(song_xml: str, file_path: str) -> VdjDatabaseTrackMeta {
+    let meta: VdjDatabaseTrackMeta = VdjDatabaseTrackMeta {
+        file_path: file_path.clone()
+        raw_song_xml: .Some(song_xml.clone())
+    }
+    let n: u64 = song_xml.len()
+
+    // Root <Song ...> or <dbi ...>
+    let root_opt: Option<(u64, u64, u64)> = match find_tag_attrs_ci(song_xml, 0u64, n, "song") {
+        .Some(r) => .Some(r),
+        .None => find_tag_attrs_ci(song_xml, 0u64, n, "dbi"),
+    }
+    if root_opt is .Some(r) {
+        meta.file_size = parse_opt_u64(attr_value_ci_in_range(song_xml, r.0, r.1, "filesize"))
+        meta.flag = parse_opt_u64(attr_value_ci_in_range(song_xml, r.0, r.1, "flag"))
+    }
+
+    // <Tags ... />
+    if find_tag_attrs_ci(song_xml, 0u64, n, "tags") is .Some(t) {
+        meta.author = attr_value_ci_in_range(song_xml, t.0, t.1, "author")
+        meta.title = attr_value_ci_in_range(song_xml, t.0, t.1, "title")
+        meta.genre = attr_value_ci_in_range(song_xml, t.0, t.1, "genre")
+        meta.remix = attr_value_ci_in_range(song_xml, t.0, t.1, "remix")
+        meta.key = attr_value_ci_in_range(song_xml, t.0, t.1, "key")
+        meta.tags_flag = parse_opt_u64(attr_value_ci_in_range(song_xml, t.0, t.1, "flag"))
+        if parse_opt_f64(attr_value_ci_in_range(song_xml, t.0, t.1, "bpm")) is .Some(bd) && bd > 0.0 {
+            meta.beat_duration = .Some(bd)
+            meta.bpm = .Some(60.0 / bd)
+        }
+    }
+
+    // <Infos ... />
+    if find_tag_attrs_ci(song_xml, 0u64, n, "infos") is .Some(inf) {
+        meta.song_length = parse_opt_f64(attr_value_ci_in_range(song_xml, inf.0, inf.1, "songlength"))
+        meta.first_seen = parse_opt_u64(attr_value_ci_in_range(song_xml, inf.0, inf.1, "firstseen"))
+        meta.last_play = parse_opt_u64(attr_value_ci_in_range(song_xml, inf.0, inf.1, "lastplay"))
+        meta.play_count = parse_opt_u64(attr_value_ci_in_range(song_xml, inf.0, inf.1, "playcount"))
+    }
+
+    // <Scan ... />
+    if find_tag_attrs_ci(song_xml, 0u64, n, "scan") is .Some(sc) {
+        if parse_opt_f64(attr_value_ci_in_range(song_xml, sc.0, sc.1, "bpm")) is .Some(bd) && bd > 0.0 {
+            meta.beat_duration = .Some(bd)
+            meta.bpm = .Some(60.0 / bd)
+        }
+        meta.bpm_offset = parse_opt_f64(attr_value_ci_in_range(song_xml, sc.0, sc.1, "bpmoffset"))
+        meta.phase = parse_opt_f64(attr_value_ci_in_range(song_xml, sc.0, sc.1, "phase"))
+        meta.volume = parse_opt_f64(attr_value_ci_in_range(song_xml, sc.0, sc.1, "volume"))
+        meta.scan_flag = parse_opt_u64(attr_value_ci_in_range(song_xml, sc.0, sc.1, "flag"))
+        if meta.key.is_none() {
+            meta.key = attr_value_ci_in_range(song_xml, sc.0, sc.1, "key")
+        }
+        meta.audio_sig = attr_value_ci_in_range(song_xml, sc.0, sc.1, "audiosig")
+    }
+
+    // <Poi ... />
+    loop (cursor: u64 = 0u64) {
+        let .Some(p) = find_tag_attrs_ci(song_xml, cursor, n, "poi") else { break }
+        if parse_opt_f64(attr_value_ci_in_range(song_xml, p.0, p.1, "pos")) is .Some(pos) {
+            let cue_type: str = attr_value_ci_in_range(song_xml, p.0, p.1, "type") ?? "cue"
+            if cue_type == "beatgrid" && meta.beatgrid_pos.is_none() {
+                meta.beatgrid_pos = .Some(pos)
+            }
+            meta.cues.push(VdjCueData {
+                name: attr_value_ci_in_range(song_xml, p.0, p.1, "name")
+                pos
+                num: parse_opt_f64(attr_value_ci_in_range(song_xml, p.0, p.1, "num"))
+                cue_type: move cue_type
+                point: attr_value_ci_in_range(song_xml, p.0, p.1, "point")
+                color: attr_value_ci_in_range(song_xml, p.0, p.1, "color")
+                action: attr_value_ci_in_range(song_xml, p.0, p.1, "action")
+                size: parse_opt_f64(attr_value_ci_in_range(song_xml, p.0, p.1, "size"))
+                bpm: parse_opt_f64(attr_value_ci_in_range(song_xml, p.0, p.1, "bpm"))
+            })
+        }
+        continue(p.2 + 1u64)
+    }
+
+    if meta.phase.is_none() {
+        meta.phase = meta.beatgrid_pos
+    }
+
+    meta
+}
+
+/// Fast non-regex scanner for `.vdjedit` entries in VirtualDJ `database.xml`.
+pub fn extract_vdj_edits_from_database_xml(content: str) -> Vec<VdjLibraryEditEntry> needs { std.sys.Fs } {
+    let results: Vec<VdjLibraryEditEntry> = []
+    let needle: str = ".vdjedit\""
+    let n: u64 = content.len()
+
+    loop (search_from: u64 = 0u64) {
+        let Ok(idx) = (try std.text.find_from(content, needle, search_from)) else { break }
+        let next_from: u64 = idx + needle.len()
+        let .Some(song_start) = rfind_song_open(content, idx) else {
+            continue(next_from)
+        }
+        if idx - song_start > 1024u64 {
+            continue(next_from)
+        }
+        let .Some(open_end) = find_gt(content, song_start) else {
+            continue(next_from)
+        }
+        if open_end < idx {
+            continue(next_from)
+        }
+        let Ok(fp_attr_start) = (try std.text.find_from(content, "FilePath=\"", song_start)) else {
+            continue(next_from)
+        }
+        if fp_attr_start > idx {
+            continue(next_from)
+        }
+        let fp_val_start: u64 = fp_attr_start + 10u64
+        let Ok(fp_val_end) = (try std.text.find_from(content, "\"", fp_val_start)) else {
+            continue(next_from)
+        }
+        if fp_val_end != idx + 8u64 {
+            continue(next_from)
+        }
+
+        let is_self: bool = is_self_closing_open_tag(content, song_start, open_end)
+        let fp: str = normalize_path_str(unescape_fast(content[fp_val_start..fp_val_end]))
+        let block_end: u64 = if is_self {
+            open_end + 1u64
+        } else {
+            let .Some(close_pos) = find_close_song(content, open_end + 1u64) else {
+                continue(next_from)
+            }
+            close_pos + 7u64
+        }
+        if block_end > n {
+            continue(next_from)
+        }
+
+        let meta: VdjDatabaseTrackMeta = parse_song_block(content[song_start..block_end].clone(), fp)
+        let exists: bool = false
+        let file_size: u64 = meta.file_size ?? 0u64
+        if (try std.sys.Fs.stat(fp)) is .Ok(st) {
+            if st.kind is .File {
+                exists = true
+                file_size = st.len
+            }
+        }
+        let fname: str = file_name_of(fp)
+        results.push(VdjLibraryEditEntry {
+            file_path: fp.clone()
+            file_name: if fname.is_empty() { fp } else { fname }
+            file_size
+            author: meta.author
+            title: meta.title
+            song_length: meta.song_length
+            bpm: meta.bpm
+            exists
+        })
+        continue(next_from)
+    }
+
+    results
+}
+
+priv fn escape_xml_no_apos(val: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(val.len())
+    for i in 0u64..val.len() {
+        let b: u8 = val.byte(i)
+        if b == '&' {
+            out.push_str("&amp;")
+        } else if b == '"' {
+            out.push_str("&quot;")
+        } else if b == '<' {
+            out.push_str("&lt;")
+        } else if b == '>' {
+            out.push_str("&gt;")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn find_filepath_ci(content: str, needle_lower: str) -> Option<u64> {
+    let target_len: u64 = needle_lower.len()
+    if target_len == 0u64 { return .None }
+    let n: u64 = content.len()
+    loop (cursor: u64 = 0u64) {
+        let Ok(fp_pos) = (try std.text.find_from(content, "FilePath=\"", cursor)) else { break .None }
+        let val_start: u64 = fp_pos + 10u64
+        let Ok(val_end) = (try std.text.find_from(content, "\"", val_start)) else { break .None }
+        let val_len: u64 = val_end - val_start
+        if val_len == target_len && matches_bytes_ci(content, val_start, needle_lower) {
+            break .Some(fp_pos)
+        }
+        if val_end + 1u64 >= n { break .None }
+        continue(val_end + 1u64)
+    }
+}
+
+/// Looks up a single `<Song>` entry by normalized target path in a `database.xml` string.
+/// Handles `&apos;` vs `'`, case-insensitive fallback, and self-closing `<Song .../>` without bleeding.
+pub fn lookup_in_xml_content(content: str, normalized_target: str) -> Option<VdjDatabaseTrackMeta> {
+    let base_escaped: str = escape_xml_no_apos(normalized_target)
+    let apos_escaped: str = escape_xml_attr(normalized_target)
+
+    let found_idx: Option<u64> = match (try std.text.find_from(content, "FilePath=\"${apos_escaped}\"", 0u64)) {
+        .Ok(pos) => .Some(pos),
+        .Err(_) => .None,
+    }
+    if found_idx.is_none() && apos_escaped != base_escaped {
+        found_idx = match (try std.text.find_from(content, "FilePath=\"${base_escaped}\"", 0u64)) {
+            .Ok(pos) => .Some(pos),
+            .Err(_) => .None,
+        }
+    }
+    if found_idx.is_none() {
+        found_idx = find_filepath_ci(content, std.text.ascii_lower_str(apos_escaped))
+    }
+    if found_idx.is_none() && apos_escaped != base_escaped {
+        found_idx = find_filepath_ci(content, std.text.ascii_lower_str(base_escaped))
+    }
+
+    let .Some(idx) = found_idx else { return .None }
+    let .Some(song_start) = rfind_song_open(content, idx) else { return .None }
+    let .Some(open_end) = find_gt(content, idx) else { return .None }
+    let is_self: bool = is_self_closing_open_tag(content, song_start, open_end)
+    let block: str = if is_self {
+        content[song_start..(open_end + 1u64)].clone()
+    } else {
+        let .Some(close_pos) = find_close_song(content, open_end + 1u64) else { return .None }
+        content[song_start..(close_pos + 7u64)].clone()
+    }
+    .Some(parse_song_block(block, normalized_target))
+}
+
+/// Extracts all unique `source="..."` media paths referenced inside a `.vdjedit` XML document.
+pub fn extract_media_sources_from_vdj_edit(xml: str) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    let n: u64 = xml.len()
+    loop (i: u64 = 0u64) {
+        if i + 8u64 >= n { break }
+        if matches_bytes_ci(xml, i, "source=\"") {
+            let before_ok: bool = i == 0u64 || !is_xml_ident_char(xml.byte(i - 1u64))
+            if before_ok {
+                let val_start: u64 = i + 8u64
+                if (try std.text.find_from(xml, "\"", val_start)) is .Ok(val_end) {
+                    let raw: str = unescape_fast(xml[val_start..val_end]).trim()
+                    if !raw.is_empty() {
+                        let norm: str = normalize_path_str(raw)
+                        let key: str = std.text.ascii_lower_str(norm)
+                        if seen.insert(move key) {
+                            out.push(move norm)
+                        }
+                    }
+                    continue(val_end + 1u64)
+                }
+            }
+        }
+        continue(i + 1u64)
+    }
+    out
+}
+
+priv fn is_virtual_or_skipped_song_path(path: str) -> bool {
+    let lower: str = std.text.ascii_lower_str(path.trim())
+    if lower.is_empty()
+        || lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("netsearch://")
+        || lower.starts_with("vdj://")
+        || lower.starts_with("spotify:") {
+        return true
+    }
+    lower.ends_with(".vdjedit")
+        || lower.ends_with(".vdjcache")
+        || lower.ends_with(".vdjstems")
+        || lower.ends_with(".lrc")
+        || lower.ends_with(".txt")
+        || lower.ends_with(".xml")
+}
+
+/// Fast zero-regex bulk scanner for all local audio/video `<Song>` entries in a VirtualDJ `database.xml`.
+/// Handles both paired `<Song>...</Song>` and self-closing `<Song .../>` cleanly in a single pass.
+pub fn extract_all_songs_from_database_xml(content: str) -> Vec<VdjLibrarySongEntry> {
+    let out: Vec<VdjLibrarySongEntry> = []
+    let seen: Set<str> = Set.new()
+    let n: u64 = content.len()
+
+    loop (cursor: u64 = 0u64) {
+        let Ok(start) = (try std.text.find_from(content, "<Song ", cursor)) else { break }
+        let .Some(open_end) = find_gt(content, start + 6u64) else { break }
+        let is_self: bool = is_self_closing_open_tag(content, start, open_end)
+        let attr_end: u64 = if is_self && open_end > start + 6u64 {
+            // Trim trailing '/' from attributes
+            loop (k: u64 = open_end - 1u64) {
+                if k <= start + 6u64 { break start + 6u64 }
+                let b: u8 = content.byte(k)
+                if b == '/' || std.text.is_ascii_space(b) { continue(k - 1u64) }
+                break k + 1u64
+            }
+        } else {
+            open_end
+        }
+
+        let body_start: u64 = open_end + 1u64
+        let body_end: u64 = body_start
+        let next_cursor: u64 = body_start
+        if !is_self {
+            let .Some(close_pos) = find_close_song(content, body_start) else { break }
+            body_end = close_pos
+            next_cursor = close_pos + 7u64
+        }
+
+        let raw_fp_opt: Option<str> = attr_value_in_range(content, start + 6u64, attr_end, "FilePath")
+        let .Some(raw_fp) = raw_fp_opt else {
+            continue(next_cursor)
+        }
+        if is_virtual_or_skipped_song_path(raw_fp) {
+            continue(next_cursor)
+        }
+        let norm_fp: str = normalize_path_str(raw_fp)
+        let dedupe_key: str = std.text.ascii_lower_str(norm_fp)
+        if !seen.insert(move dedupe_key) {
+            continue(next_cursor)
+        }
+
+        let flag: Option<u64> = parse_opt_u64(attr_value_in_range(content, start + 6u64, attr_end, "Flag"))
+        let author: Option<str> = .None
+        let title: Option<str> = .None
+        let remix: Option<str> = .None
+        let genre: Option<str> = .None
+        let key: Option<str> = .None
+        let bpm: Option<f64> = .None
+        let song_length: Option<f64> = .None
+        let phase: Option<f64> = .None
+        let audio_sig: Option<str> = .None
+
+        if body_end > body_start {
+            if find_tag_attrs_ci(content, body_start, body_end, "tags") is .Some(t) {
+                author = attr_value_in_range(content, t.0, t.1, "Author")
+                title = attr_value_in_range(content, t.0, t.1, "Title")
+                remix = attr_value_in_range(content, t.0, t.1, "Remix")
+                genre = attr_value_in_range(content, t.0, t.1, "Genre")
+                key = attr_value_in_range(content, t.0, t.1, "Key")
+                if parse_opt_f64(attr_value_in_range(content, t.0, t.1, "Bpm")) is .Some(bd) && bd > 0.0 {
+                    bpm = .Some(60.0 / bd)
+                }
+            }
+            if find_tag_attrs_ci(content, body_start, body_end, "infos") is .Some(inf) {
+                if parse_opt_f64(attr_value_in_range(content, inf.0, inf.1, "SongLength")) is .Some(sl) && sl > 0.0 {
+                    song_length = .Some(sl)
+                }
+            }
+            if find_tag_attrs_ci(content, body_start, body_end, "scan") is .Some(sc) {
+                if parse_opt_f64(attr_value_in_range(content, sc.0, sc.1, "Bpm")) is .Some(bd) && bd > 0.0 {
+                    bpm = .Some(60.0 / bd)
+                }
+                phase = parse_opt_f64(attr_value_in_range(content, sc.0, sc.1, "Phase"))
+                if key.is_none() {
+                    key = attr_value_in_range(content, sc.0, sc.1, "Key")
+                }
+                audio_sig = attr_value_in_range(content, sc.0, sc.1, "AudioSig")
+            }
+        }
+
+        let fname: str = file_name_of(norm_fp)
+        out.push(VdjLibrarySongEntry {
+            file_path: norm_fp.clone()
+            file_name: if fname.is_empty() { norm_fp } else { fname }
+            author: move author
+            title: move title
+            remix: move remix
+            genre: move genre
+            key: move key
+            song_length
+            bpm
+            phase
+            audio_sig: move audio_sig
+            flag
+            lyrics_status: ""
+            has_stems: false
+        })
+
+        if next_cursor >= n { break }
+        continue(next_cursor)
+    }
+
+    out
+}
+
+// --- Cache Management & High-level Library API ---
+
+priv fn cmp_ascii_lower(a: str, b: str) -> Ordering {
+    let la: str = std.text.ascii_lower_str(a)
+    let lb: str = std.text.ascii_lower_str(b)
+    if la < lb { .Less } else if la > lb { .Greater } else { .Equal }
+}
+
+priv fn cmp_f64_val(a: f64, b: f64) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn sorted_edits_from_cache(cache: VdjLibraryCache) -> Vec<VdjLibraryEditEntry> {
+    let list: Vec<VdjLibraryEditEntry> = []
+    cache.edits.for_each { _, entry =>
+        list.push(entry.clone())
+    }
+    list.sort_by { a, b =>
+        if a.exists && !b.exists {
+            .Less
+        } else if !a.exists && b.exists {
+            .Greater
+        } else {
+            cmp_ascii_lower(a.file_name, b.file_name)
+        }
+    }
+    list
+}
+
+/// Refreshes and returns discovered `.vdjedit` entries across all VirtualDJ `database.xml` files.
+/// Also allowlists discovered `.vdjedit` and referenced media source paths in `cache`.
+pub fn list_vdj_library_edits(
+    mut cache: VdjLibraryCache,
+    force_refresh: bool,
+) -> Vec<VdjLibraryEditEntry> needs { std.sys.Fs, std.sys.Process } {
+    let db_paths: Vec<str> = resolve_vdj_database_paths(mut cache, force_refresh)
+    let any_changed: bool = false
+
+    for db_path in db_paths {
+        let Ok(st) = (try std.sys.Fs.stat(db_path)) else { continue }
+        let mt: u64 = if st.modified.ns > 0i64 { (st.modified.ns / 1000000i64).to_u64() } else { 0u64 }
+        let size: u64 = st.len
+
+        let needs_read: bool = if force_refresh {
+            true
+        } else {
+            match cache.edits_stats.get_view(db_path) {
+                .Some(prev) => prev.mtime_ms != mt || prev.size != size,
+                .None => true,
+            }
+        }
+        if !needs_read { continue }
+        any_changed = true
+
+        let content_opt: Option<str> = try std.sys.Fs.read_text(db_path)
+        let .Some(content) = content_opt else { continue }
+        let found_edits: Vec<VdjLibraryEditEntry> = extract_vdj_edits_from_database_xml(content)
+        for entry in move found_edits {
+            cache.allow_path(entry.file_path)
+            let key: str = std.text.ascii_lower_str(entry.file_path)
+            cache.edits.insert(move key, move entry)
+        }
+        cache.edits_stats.insert(db_path.clone(), DbFileStat { mtime_ms: mt, size })
+    }
+
+    // Re-stat existing edit entries and allowlist media sources inside existing .vdjedit files when refreshed
+    let updated_entries: Vec<(str, VdjLibraryEditEntry)> = []
+    cache.edits.for_each { k, entry =>
+        let next_entry: VdjLibraryEditEntry = entry.clone()
+        match (try std.sys.Fs.stat(next_entry.file_path)) {
+            .Ok(st) if st.kind is .File => {
+                next_entry.exists = true
+                next_entry.file_size = st.len
+            }
+            _ => {
+                next_entry.exists = false
+            }
+        }
+        updated_entries.push((k.clone(), move next_entry))
+    }
+    for pair in move updated_entries {
+        if pair.1.exists && any_changed {
+            let xml_opt: Option<str> = try std.sys.Fs.read_text(pair.1.file_path)
+            if xml_opt is .Some(xml) {
+                for src in extract_media_sources_from_vdj_edit(xml) {
+                    cache.allow_path(src)
+                }
+            }
+        }
+        cache.edits.insert(move pair.0, move pair.1)
+    }
+
+    sorted_edits_from_cache(cache)
+}
+
+/// Looks up VirtualDJ `database.xml` metadata for `target_file_path` (with drive-priority search and caching).
+pub fn lookup_vdj_track_meta(
+    mut cache: VdjLibraryCache,
+    target_file_path: str,
+) -> Option<VdjDatabaseTrackMeta> needs { std.sys.Fs, std.sys.Process } {
+    if target_file_path.trim().is_empty() { return .None }
+    let normalized_target: str = normalize_path_str(target_file_path)
+    let key: str = std.text.ascii_lower_str(normalized_target)
+
+    if cache.track_meta.get_view(key) is .Some(hit) {
+        if hit.raw_song_xml.is_some() {
+            return .Some(hit.to_owned())
+        }
+    }
+
+    let target_drive: str = drive_tag_for_path(normalized_target)
+    let db_paths: Vec<str> = resolve_vdj_database_paths(mut cache, false)
+    db_paths.sort_by { a, b =>
+        let am: bool = drive_tag_for_path(a) == target_drive
+        let bm: bool = drive_tag_for_path(b) == target_drive
+        if am && !bm { .Less } else if !am && bm { .Greater } else { .Equal }
+    }
+
+    for db_path in db_paths {
+        let content_opt: Option<str> = try std.sys.Fs.read_text(db_path)
+        let .Some(content) = content_opt else { continue }
+        if lookup_in_xml_content(content, normalized_target) is .Some(found) {
+            cache.allow_path(normalized_target)
+            cache.track_meta.insert(move key, found.clone())
+            return .Some(move found)
+        }
+    }
+
+    .None
+}
+
+/// Remembers a newly opened or saved `.vdjedit` file in the library cache.
+pub fn remember_vdj_edit_file(
+    mut cache: VdjLibraryCache,
+    file_path: str,
+    xml_content: Option<str>,
+) needs { std.sys.Fs } {
+    if file_path.trim().is_empty() { return }
+    let normalized: str = normalize_path_str(file_path)
+    let key: str = std.text.ascii_lower_str(normalized)
+    cache.allow_path(normalized)
+
+    let exists: bool = false
+    let file_size: u64 = 0u64
+    if (try std.sys.Fs.stat(normalized)) is .Ok(st) {
+        if st.kind is .File {
+            exists = true
+            file_size = st.len
+        }
+    }
+
+    let owned_content: Option<str> = match xml_content {
+        .Some(c) => .Some(c.clone()),
+        .None => if exists { try std.sys.Fs.read_text(normalized) } else { .None },
+    }
+
+    let parsed_meta: Option<VdjDatabaseTrackMeta> = .None
+    if owned_content is .Some(xml) {
+        for src in extract_media_sources_from_vdj_edit(xml) {
+            cache.allow_path(src)
+        }
+        if find_tag_attrs_ci(xml, 0u64, xml.len(), "dbi") is .Some(dbi_open) {
+            let start_pos: u64 = if dbi_open.0 >= 4u64 { dbi_open.0 - 4u64 } else { 0u64 }
+            let dbi_block: str = match (try std.text.find_from(xml, "</dbi>", dbi_open.2 + 1u64)) {
+                .Ok(close_pos) => xml[start_pos..(close_pos + 6u64)].clone(),
+                .Err(_) => xml[start_pos..(dbi_open.2 + 1u64)].clone(),
+            }
+            parsed_meta = .Some(parse_song_block(dbi_block, normalized))
+        }
+    }
+
+    let prev: Option<VdjLibraryEditEntry> = match cache.edits.get_view(key) {
+        .Some(p) => .Some(p.to_owned()),
+        .None => .None,
+    }
+    let fname: str = file_name_of(normalized)
+    let entry: VdjLibraryEditEntry = VdjLibraryEditEntry {
+        file_path: normalized.clone()
+        file_name: if fname.is_empty() { normalized } else { fname }
+        file_size: if file_size > 0u64 {
+            file_size
+        } else {
+            match prev { .Some(p) => p.file_size, .None => 0u64 }
+        }
+        author: match parsed_meta {
+            .Some(m) if m.author.is_some() => m.author.clone(),
+            _ => match prev { .Some(p) => p.author.clone(), .None => .None },
+        }
+        title: match parsed_meta {
+            .Some(m) if m.title.is_some() => m.title.clone(),
+            _ => match prev { .Some(p) => p.title.clone(), .None => .None },
+        }
+        song_length: match parsed_meta {
+            .Some(m) if m.song_length.is_some() => m.song_length,
+            _ => match prev { .Some(p) => p.song_length, .None => .None },
+        }
+        bpm: match parsed_meta {
+            .Some(m) if m.bpm.is_some() => m.bpm,
+            _ => match prev { .Some(p) => p.bpm, .None => .None },
+        }
+        exists
+    }
+    cache.edits.insert(move key, move entry)
+}
+
+/// Removes a deleted `.vdjedit` file from the library cache.
+pub fn forget_vdj_edit_file(mut cache: VdjLibraryCache, file_path: str) {
+    if file_path.trim().is_empty() { return }
+    let key: str = std.text.ascii_lower_str(normalize_path_str(file_path))
+    let _ = cache.edits.remove(key)
+    let _ = cache.track_meta.remove(key)
+}
+
+/// Updates a renamed `.vdjedit` entry in the library cache.
+pub fn rename_vdj_edit_in_cache(
+    mut cache: VdjLibraryCache,
+    old_path: str,
+    new_path: str,
+    xml_content: Option<str>,
+) needs { std.sys.Fs } {
+    if old_path.trim().is_empty() || new_path.trim().is_empty() { return }
+    let old_norm: str = normalize_path_str(old_path)
+    let new_norm: str = normalize_path_str(new_path)
+    let old_key: str = std.text.ascii_lower_str(old_norm)
+    let new_key: str = std.text.ascii_lower_str(new_norm)
+
+    let prev_edit: Option<VdjLibraryEditEntry> = match cache.edits.get_view(old_key) {
+        .Some(e) => .Some(e.to_owned()),
+        .None => .None,
+    }
+    let prev_meta: Option<VdjDatabaseTrackMeta> = match cache.track_meta.get_view(old_key) {
+        .Some(m) => .Some(m.to_owned()),
+        .None => .None,
+    }
+    if old_key != new_key {
+        let _ = cache.edits.remove(old_key)
+        let _ = cache.track_meta.remove(old_key)
+    }
+    if prev_meta is .Some(m) {
+        m.file_path = new_norm.clone()
+        cache.track_meta.insert(new_key.clone(), move m)
+    }
+    if prev_edit is .Some(e) {
+        e.file_path = new_norm.clone()
+        e.file_name = file_name_of(new_norm)
+        e.exists = true
+        cache.edits.insert(new_key, move e)
+    }
+    remember_vdj_edit_file(mut cache, new_norm, xml_content)
+}
+
+/// Refreshes and caches all local audio/video `<Song>` entries across VirtualDJ `database.xml` files.
+pub fn refresh_vdj_songs_cache(
+    mut cache: VdjLibraryCache,
+    force_rescan: bool,
+) -> Vec<VdjLibrarySongEntry> needs { std.sys.Fs, std.sys.Process } {
+    let db_paths: Vec<str> = resolve_vdj_database_paths(mut cache, force_rescan)
+    let current_stats: Map<str, DbFileStat> = Map.new()
+    for p in db_paths {
+        if (try std.sys.Fs.stat(p)) is .Ok(st) {
+            let mt: u64 = if st.modified.ns > 0i64 { (st.modified.ns / 1000000i64).to_u64() } else { 0u64 }
+            current_stats.insert(p.clone(), DbFileStat { mtime_ms: mt, size: st.len })
+        }
+    }
+
+    let needs_rebuild: bool = if force_rescan || (cache.songs.is_empty() && current_stats.len() > 0u64) {
+        true
+    } else if cache.songs_stats.len() != current_stats.len() {
+        true
+    } else {
+        let diff: bool = false
+        current_stats.for_each { k, stat =>
+            match cache.songs_stats.get_view(k) {
+                .Some(prev) => {
+                    if prev.mtime_ms != stat.mtime_ms || prev.size != stat.size {
+                        diff = true
+                    }
+                }
+                .None => diff = true,
+            }
+        }
+        diff
+    }
+
+    if !needs_rebuild {
+        return cache.songs.clone()
+    }
+
+    let merged: Vec<VdjLibrarySongEntry> = []
+    let seen: Set<str> = Set.new()
+    for db_path in db_paths {
+        let content_opt: Option<str> = try std.sys.Fs.read_text(db_path)
+        let .Some(content) = content_opt else { continue }
+        let extracted: Vec<VdjLibrarySongEntry> = extract_all_songs_from_database_xml(content)
+        for song in move extracted {
+            let key: str = std.text.ascii_lower_str(song.file_path)
+            if seen.insert(move key) {
+                cache.allow_path(song.file_path)
+                merged.push(move song)
+            }
+        }
+    }
+
+    cache.songs_stats = move current_stats
+    cache.songs = merged.clone()
+    merged
+}
+
+priv fn split_whitespace_lower(raw: str) -> Vec<str> {
+    let lower: str = std.text.ascii_lower_str(raw)
+    let tokens: Vec<str> = []
+    let n: u64 = lower.len()
+    loop (i: u64 = 0u64) {
+        if i >= n { break }
+        if std.text.is_ascii_space(lower.byte(i)) {
+            continue(i + 1u64)
+        }
+        let end: u64 = loop (j: u64 = i + 1u64) {
+            if j >= n || std.text.is_ascii_space(lower.byte(j)) { break j }
+            continue(j + 1u64)
+        }
+        tokens.push(lower[i..end].clone())
+        continue(end)
+    }
+    tokens
+}
+
+/// Searches, filters, sorts, and paginates VirtualDJ library songs with lyrics status classification.
+pub fn search_vdj_songs_with_options(
+    mut cache: VdjLibraryCache,
+    app_data_dir: str,
+    args: SearchVdjSongsArgs,
+    vdj_running: bool,
+) -> SearchVdjSongsResult needs { std.sys.Fs, std.sys.Process } {
+    let force: bool = args.force_refresh ?? false
+    let all_songs: Vec<VdjLibrarySongEntry> = refresh_vdj_songs_cache(mut cache, force)
+    let extra_dbs: Vec<str> = discover_vdj_extra_db_paths_from(cache.db_paths, .None)
+    let status_idx: LyricsStatusIndex = build_lyrics_status_index(extra_dbs, app_data_dir)
+    let pending_draft_count: u64 = count_pending_lyric_drafts(app_data_dir)
+
+    let counts: VdjSongCounts = VdjSongCounts {}
+    let annotated: Vec<VdjLibrarySongEntry> = []
+    let filter_mode: str = std.text.ascii_lower_str(args.filter ?? "all")
+    let tokens: Vec<str> = split_whitespace_lower(args.query ?? "")
+
+    for song in move all_songs {
+        let st: str = classify_song_lyrics_status(status_idx, song.audio_sig, song.file_path)
+        song.lyrics_status = st.clone()
+
+        counts.all += 1u64
+        if st == "missing" {
+            counts.missing += 1u64
+        } else if st == "vdj" {
+            counts.has_lyrics += 1u64
+        } else if st == "custom" {
+            counts.has_lyrics += 1u64
+            counts.custom += 1u64
+        } else if st == "draft" {
+            counts.draft += 1u64
+        } else if st == "no-sig" {
+            counts.no_sig += 1u64
+        }
+
+        let passes_filter: bool = if filter_mode == "missing" {
+            st == "missing"
+        } else if filter_mode == "has-lyrics" {
+            st == "vdj" || st == "custom"
+        } else if filter_mode == "custom" {
+            st == "custom"
+        } else if filter_mode == "draft" {
+            st == "draft"
+        } else if filter_mode == "no-sig" {
+            st == "no-sig"
+        } else {
+            true
+        }
+        if !passes_filter { continue }
+
+        if !tokens.is_empty() {
+            let author_s: str = song.author ?? ""
+            let title_s: str = song.title ?? ""
+            let remix_s: str = song.remix ?? ""
+            let genre_s: str = song.genre ?? ""
+            let haystack: str = std.text.ascii_lower_str("${author_s} ${title_s} ${remix_s} ${genre_s} ${song.file_name} ${song.file_path}")
+            let all_match: bool = for tok in tokens {
+                if !haystack.contains(tok) {
+                    break false
+                }
+            } else {
+                true
+            }
+            if !all_match { continue }
+        }
+
+        annotated.push(move song)
+    }
+
+    let sort_key: str = std.text.ascii_lower_str(args.sort ?? "artist")
+    annotated.sort_by { a, b =>
+        if sort_key == "title" {
+            cmp_ascii_lower(a.title ?? a.file_name, b.title ?? b.file_name)
+        } else if sort_key == "bpm" {
+            cmp_f64_val(a.bpm ?? 0.0, b.bpm ?? 0.0)
+        } else if sort_key == "duration" {
+            cmp_f64_val(a.song_length ?? 0.0, b.song_length ?? 0.0)
+        } else if sort_key == "status" {
+            cmp_ascii_lower(a.lyrics_status, b.lyrics_status)
+        } else {
+            let ord: Ordering = cmp_ascii_lower(a.author ?? a.file_name, b.author ?? b.file_name)
+            match ord {
+                .Equal => cmp_ascii_lower(a.title ?? a.file_name, b.title ?? b.file_name),
+                _ => ord,
+            }
+        }
+    }
+
+    let total_matched: u64 = annotated.len()
+    let raw_limit: u64 = args.limit ?? 100u64
+    let limit: u64 = if raw_limit < 1u64 { 1u64 } else if raw_limit > 500u64 { 500u64 } else { raw_limit }
+    let raw_offset: u64 = args.offset ?? 0u64
+    let offset: u64 = if raw_offset > total_matched { total_matched } else { raw_offset }
+    let end: u64 = if offset + limit > total_matched { total_matched } else { offset + limit }
+
+    let page: Vec<VdjLibrarySongEntry> = []
+    for idx in offset..end {
+        let entry: VdjLibrarySongEntry = annotated[idx].clone()
+        entry.has_stems = find_vdj_stems_file(entry.file_path).is_some()
+        page.push(move entry)
+    }
+
+    SearchVdjSongsResult {
+        songs: move page
+        total_matched
+        counts
+        pending_draft_count
+        vdj_running
+        offset
+        limit
+    }
+}
+
+/// Live entry point matching `search_vdj_songs` in `vdj_database.rs`.
+pub fn search_vdj_songs(
+    mut cache: VdjLibraryCache,
+    app_data_dir: str,
+    args: SearchVdjSongsArgs,
+) -> SearchVdjSongsResult needs { std.sys.Fs, std.sys.Process } {
+    let running: bool = is_virtual_dj_running()
+    search_vdj_songs_with_options(mut cache, app_data_dir, args, running)
+}
+
+/// Clears VirtualDJ's Karaoke flag bit (0x20 = 32) in `database.xml` for matching paths
+/// (with timestamped backup keeping latest 5 per drive + atomic write).
+pub fn clear_karaoke_flag_in_vdj_databases(
+    db_paths: [str],
+    app_data_dir: str,
+    target_paths: [str],
+) -> u64 needs { std.sys.Fs, std.sys.Clock } {
+    let wanted: Set<str> = Set.new()
+    for raw in target_paths {
+        let trimmed: str = raw.trim()
+        if !trimmed.is_empty() {
+            let _ = wanted.insert(std.text.ascii_lower_str(normalize_path_str(trimmed)))
+        }
+    }
+    if wanted.len() == 0u64 { return 0u64 }
+
+    let total_cleared: u64 = 0u64
+    for db_path in db_paths {
+        let content_opt: Option<str> = try std.sys.Fs.read_text(db_path)
+        let .Some(xml) = content_opt else { continue }
+
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(xml.len())
+        let cleared_in_db: u64 = 0u64
+        let n: u64 = xml.len()
+        loop (cursor: u64 = 0u64) {
+            let Ok(start) = (try std.text.find_from(xml, "<Song ", cursor)) else {
+                if cursor < n { out.push_str(xml[cursor..]) }
+                break
+            }
+            let .Some(open_end) = find_gt(xml, start + 6u64) else {
+                if cursor < n { out.push_str(xml[cursor..]) }
+                break
+            }
+            out.push_str(xml[cursor..start])
+            let tag_str: str = xml[start..(open_end + 1u64)].clone()
+            let updated_tag: str = tag_str.clone()
+
+            if attr_value_in_range(xml, start + 6u64, open_end, "FilePath") is .Some(fp) {
+                let norm_low: str = std.text.ascii_lower_str(normalize_path_str(fp))
+                if wanted.contains(norm_low) {
+                    if attr_value_in_range(xml, start + 6u64, open_end, "Flag") is .Some(flag_s) {
+                        let old_flag_opt: Option<u64> = try std.num.parse_u64(flag_s.trim())
+                        if old_flag_opt is .Some(old_flag) {
+                            if (old_flag & 32u64) != 0u64 {
+                                let new_flag: u64 = if norm_low.ends_with(".vdjedit") {
+                                    (old_flag & (0xffffffffffffffffu64 ^ 32u64)) | 64u64
+                                } else {
+                                    old_flag & (0xffffffffffffffffu64 ^ 32u64)
+                                }
+                                updated_tag = tag_str.replace("Flag=\"${flag_s}\"", "Flag=\"${new_flag}\"")
+                                cleared_in_db += 1u64
+                            }
+                        }
+                    }
+                }
+            }
+            out.push_str(updated_tag)
+            continue(open_end + 1u64)
+        }
+
+        if cleared_in_db == 0u64 { continue }
+        let updated_xml: str = out.to_str() ?? ""
+        if updated_xml.is_empty() { continue }
+
+        let backup_dir: str = join_win_path(app_data_dir, "database-xml-backups")
+        match (try std.sys.Fs.make_dir_all(backup_dir)) {
+            .Ok(()) => {}
+            .Err(_) => continue,
+        }
+        let prefix: str = "${drive_tag_for_path(db_path)}_database_"
+        let stamp: str = local_backup_timestamp()
+        let backup_path: str = join_win_path(backup_dir, "${prefix}${stamp}.xml.bak")
+        match (try std.sys.Fs.copy_file(db_path, backup_path)) {
+            .Ok(_) => {}
+            .Err(_) => continue,
+        }
+        prune_backups(backup_dir, prefix, ".xml.bak", 5u64)
+
+        if (try write_text_file_atomic(db_path, updated_xml)) is .Ok(()) {
+            total_cleared += cleared_in_db
+        }
+    }
+
+    total_cleared
+}
+
+/// Keeps at most `keep_count` newest matching backup files in `backup_dir` (sorted lexicographically descending).
+pub fn prune_backups(backup_dir: str, prefix: str, suffix: str, keep_count: u64) needs { std.sys.Fs } {
+    let Ok(entries) = (try std.sys.Fs.list(backup_dir)) else { return }
+    let files: Vec<str> = []
+    for entry in entries {
+        if entry.name.starts_with(prefix) && entry.name.ends_with(suffix) {
+            files.push(entry.name.clone())
+        }
+    }
+    if files.len() <= keep_count { return }
+    files.sort_by { a, b =>
+        if a > b { .Less } else if a < b { .Greater } else { .Equal }
+    }
+    for i in keep_count..files.len() {
+        let old_path: str = join_win_path(backup_dir, files[i])
+        match (try std.sys.Fs.remove(old_path)) {
+            .Ok(()) => {}
+            .Err(_) => {}
+        }
+    }
+}
+
+// --- JSON Encoders (camelCase matching frontend/src/shared/types.ts) ---
+
+pub fn write_vdj_track_meta_json(mut w: std.json.Writer, meta: VdjDatabaseTrackMeta) {
+    w.begin_object()
+    w.field_str("filePath", meta.file_path)
+    if meta.file_size is .Some(v) { w.field_u64("fileSize", v) }
+    if meta.flag is .Some(v) { w.field_u64("flag", v) }
+    if meta.author is .Some(v) { w.field_str("author", v) }
+    if meta.title is .Some(v) { w.field_str("title", v) }
+    if meta.genre is .Some(v) { w.field_str("genre", v) }
+    if meta.remix is .Some(v) { w.field_str("remix", v) }
+    if meta.key is .Some(v) { w.field_str("key", v) }
+    if meta.tags_flag is .Some(v) { w.field_u64("tagsFlag", v) }
+    if meta.beat_duration is .Some(v) { w.field_f64("beatDuration", v) }
+    if meta.bpm is .Some(v) { w.field_f64("bpm", v) }
+    if meta.bpm_offset is .Some(v) { w.field_f64("bpmOffset", v) }
+    if meta.phase is .Some(v) { w.field_f64("phase", v) }
+    if meta.beatgrid_pos is .Some(v) { w.field_f64("beatgridPos", v) }
+    if meta.volume is .Some(v) { w.field_f64("volume", v) }
+    if meta.scan_flag is .Some(v) { w.field_u64("scanFlag", v) }
+    if meta.song_length is .Some(v) { w.field_f64("songLength", v) }
+    if meta.first_seen is .Some(v) { w.field_u64("firstSeen", v) }
+    if meta.last_play is .Some(v) { w.field_u64("lastPlay", v) }
+    if meta.play_count is .Some(v) { w.field_u64("playCount", v) }
+    if meta.audio_sig is .Some(v) { w.field_str("audioSig", v) }
+    w.key("cues")
+    w.begin_array()
+    for cue in meta.cues {
+        w.begin_object()
+        if cue.name is .Some(v) { w.field_str("name", v) }
+        w.field_f64("pos", cue.pos)
+        if cue.num is .Some(v) { w.field_f64("num", v) }
+        w.field_str("type", cue.cue_type)
+        if cue.point is .Some(v) { w.field_str("point", v) }
+        if cue.color is .Some(v) { w.field_str("color", v) }
+        if cue.action is .Some(v) { w.field_str("action", v) }
+        if cue.size is .Some(v) { w.field_f64("size", v) }
+        if cue.bpm is .Some(v) { w.field_f64("bpm", v) }
+        w.end_object()
+    }
+    w.end_array()
+    if meta.raw_song_xml is .Some(v) { w.field_str("rawSongXml", v) }
+    w.end_object()
+}
+
+pub fn encode_vdj_track_meta_json(meta: VdjDatabaseTrackMeta) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    write_vdj_track_meta_json(mut w, meta)
+    w.finish()
+}
+
+pub fn encode_vdj_library_edits_json(edits: [VdjLibraryEditEntry]) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_array()
+    for e in edits {
+        w.begin_object()
+        w.field_str("filePath", e.file_path)
+        w.field_str("fileName", e.file_name)
+        w.field_u64("fileSize", e.file_size)
+        if e.author is .Some(v) { w.field_str("author", v) }
+        if e.title is .Some(v) { w.field_str("title", v) }
+        if e.song_length is .Some(v) { w.field_f64("songLength", v) }
+        if e.bpm is .Some(v) { w.field_f64("bpm", v) }
+        w.field_bool("exists", e.exists)
+        w.end_object()
+    }
+    w.end_array()
+    w.finish()
+}
+
+pub fn encode_search_vdj_songs_result_json(res: SearchVdjSongsResult) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.key("songs")
+    w.begin_array()
+    for s in res.songs {
+        w.begin_object()
+        w.field_str("filePath", s.file_path)
+        w.field_str("fileName", s.file_name)
+        if s.author is .Some(v) { w.field_str("author", v) }
+        if s.title is .Some(v) { w.field_str("title", v) }
+        if s.remix is .Some(v) { w.field_str("remix", v) }
+        if s.genre is .Some(v) { w.field_str("genre", v) }
+        if s.key is .Some(v) { w.field_str("key", v) }
+        if s.song_length is .Some(v) { w.field_f64("songLength", v) }
+        if s.bpm is .Some(v) { w.field_f64("bpm", v) }
+        if s.phase is .Some(v) { w.field_f64("phase", v) }
+        if s.audio_sig is .Some(v) { w.field_str("audioSig", v) }
+        if s.flag is .Some(v) { w.field_u64("flag", v) }
+        w.field_str("lyricsStatus", s.lyrics_status)
+        w.field_bool("hasStems", s.has_stems)
+        w.end_object()
+    }
+    w.end_array()
+    w.field_u64("totalMatched", res.total_matched)
+    w.key("counts")
+    w.begin_object()
+    w.field_u64("all", res.counts.all)
+    w.field_u64("missing", res.counts.missing)
+    w.field_u64("hasLyrics", res.counts.has_lyrics)
+    w.field_u64("custom", res.counts.custom)
+    w.field_u64("draft", res.counts.draft)
+    w.field_u64("noSig", res.counts.no_sig)
+    w.end_object()
+    w.field_u64("pendingDraftCount", res.pending_draft_count)
+    w.field_bool("vdjRunning", res.vdj_running)
+    w.field_u64("offset", res.offset)
+    w.field_u64("limit", res.limit)
+    w.end_object()
+    w.finish()
+}

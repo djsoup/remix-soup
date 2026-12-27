@@ -1,0 +1,313 @@
+namespace remix_core
+
+@derive(Eq, Show)
+pub struct DiscoveredVdjSlider {
+    pub index: u64
+    pub label: str
+    pub default_value: i64
+    pub format: str
+}
+
+@derive(Eq, Show)
+pub struct DiscoveredVdjButton {
+    pub index: u64
+    pub label: str
+    pub default_on: bool
+}
+
+@derive(Eq, Show)
+pub struct DiscoveredVdjVideoFx {
+    pub id: str
+    pub vdj_name: str
+    pub label: str
+    pub dll_path: str
+    pub ini_path: Option<str>
+    pub sliders: Vec<DiscoveredVdjSlider>
+    pub buttons: Vec<DiscoveredVdjButton>
+}
+
+priv struct RawParamEntry {
+    pub param_id: u64
+    pub label: str
+    pub raw_val: f64
+}
+
+/// Guesses slider display format (`"degrees"`, `"bipolar-percent"`, or `"percent"`)
+/// matching `C:\remix-soup\src-tauri\src\vdj_video_fx.rs`.
+pub fn guess_slider_format(label: str) -> str {
+    let lower: str = std.text.ascii_lower_str(label)
+    let word_opts: regex.CompileOptions = regex.CompileOptions { unicode: false, word: true }
+    let hue_match: bool = match (try regex.Matcher.compile("hue|color|angle|phase", word_opts)) {
+        .Ok(m) => regex.find(m, lower).is_some(),
+        .Err(_) => false,
+    }
+    let excl_match: bool = match (try regex.Matcher.compile("range|crush|pop|boost", word_opts)) {
+        .Ok(m) => regex.find(m, lower).is_some(),
+        .Err(_) => false,
+    }
+    if hue_match && !excl_match {
+        return "degrees"
+    }
+    if lower.contains("brightness") {
+        return "bipolar-percent"
+    }
+    "percent"
+}
+
+/// Converts a VirtualDJ plugin name into a stable `plugin_<slug>` identifier.
+pub fn slugify_plugin_id(name: str) -> str {
+    let lower: str = std.text.ascii_lower_str(name)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(lower.len() + 8u64)
+    out.push_str("plugin_")
+    let prev_sep: bool = true
+    let n: u64 = lower.len()
+    for i in 0u64..n {
+        let b: u8 = lower.byte(i)
+        if std.text.is_ascii_alnum(b) {
+            out.push_byte(b)
+            prev_sep = false
+        } else if !prev_sep {
+            out.push_byte('_')
+            prev_sep = true
+        }
+    }
+    let raw: str = out.to_str() ?? "plugin_"
+    if raw.len() > 7u64 && raw.byte(raw.len() - 1u64) == '_' {
+        raw[0u64..(raw.len() - 1u64)].clone()
+    } else {
+        raw
+    }
+}
+
+priv fn split_once_eq(line: str) -> Option<(str, str)> {
+    let n: u64 = line.len()
+    let eq_pos: Option<u64> = loop (i: u64 = 0u64) {
+        if i >= n { break .None }
+        if line.byte(i) == '=' { break .Some(i) }
+        continue(i + 1u64)
+    }
+    let .Some(eq) = eq_pos else { return .None }
+    let k: str = line[0u64..eq].trim()
+    let v: str = if eq + 1u64 < n { line[(eq + 1u64)..].trim() } else { "" }
+    .Some((move k, move v))
+}
+
+priv fn parse_u64_strict(s: str) -> Option<u64> {
+    let trimmed: str = s.trim()
+    if trimmed.is_empty() { return .None }
+    let parsed: Option<u64> = try std.num.parse_u64(trimmed)
+    parsed
+}
+
+priv fn parse_f64_finite(s: str) -> Option<f64> {
+    let trimmed: str = s.trim()
+    if trimmed.is_empty() { return .None }
+    match (try std.num.parse_f64(trimmed)) {
+        .Ok(v) => if std.f64.is_finite(v) { .Some(v) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+priv fn upsert_raw_param(mut list: Vec<RawParamEntry>, param_id: u64, label: str, raw_val: f64) {
+    for i in 0u64..list.len() {
+        if list[i].param_id == param_id {
+            list[i] = RawParamEntry { param_id, label: label.clone(), raw_val }
+            return
+        }
+    }
+    list.push(RawParamEntry { param_id, label: label.clone(), raw_val })
+}
+
+priv fn cmp_u64(a: u64, b: u64) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+/// Parses a VirtualDJ plugin `.ini` `[autoparams]` file into 1-based sliders and buttons
+/// ordered by numeric VirtualDJ parameter ID.
+pub fn parse_vdj_plugin_ini(ini_content: str) -> (Vec<DiscoveredVdjSlider>, Vec<DiscoveredVdjButton>) {
+    let opts: regex.CompileOptions = regex.CompileOptions { unicode: false }
+    let slider_re_opt: Option<regex.Matcher> = (try regex.Matcher.compile("^(?i)Slider\\s+(.+?)\\s+(\\d+)$", opts)).ok()
+    let button_re_opt: Option<regex.Matcher> = (try regex.Matcher.compile("^(?i)(?:Switch|Button|Radio)\\s+(.+?)\\s+(\\d+)$", opts)).ok()
+
+    let raw_sliders: Vec<RawParamEntry> = []
+    let raw_buttons: Vec<RawParamEntry> = []
+
+    let normalized: str = ini_content.replace("\r\n", "\n")
+    for raw_line in normalized.lines() {
+        let line: str = raw_line.trim()
+        if line.is_empty() || line.starts_with("[") || line.starts_with(";") || line.starts_with("#") {
+            continue
+        }
+        let .Some(kv) = split_once_eq(line) else {
+            continue
+        }
+        let key: str = kv.0
+        let val_str: str = kv.1
+        let .Some(raw_val) = parse_f64_finite(val_str) else {
+            continue
+        }
+
+        let matched_slider: bool = false
+        if slider_re_opt is .Some(ref_re) {
+            if ref_re.captures(key) is .Some(caps) {
+                if caps.text(key, 1u64) is .Some(lbl) && caps.text(key, 2u64) is .Some(id_s) {
+                    if parse_u64_strict(id_s) is .Some(param_id) {
+                        upsert_raw_param(mut raw_sliders, param_id, lbl.trim(), raw_val)
+                        matched_slider = true
+                    }
+                }
+            }
+        }
+        if matched_slider {
+            continue
+        }
+
+        if button_re_opt is .Some(ref_re) {
+            if ref_re.captures(key) is .Some(caps) {
+                if caps.text(key, 1u64) is .Some(lbl) && caps.text(key, 2u64) is .Some(id_s) {
+                    if parse_u64_strict(id_s) is .Some(param_id) {
+                        upsert_raw_param(mut raw_buttons, param_id, lbl.trim(), raw_val)
+                    }
+                }
+            }
+        }
+    }
+
+    raw_sliders.sort_by { a, b => cmp_u64(a.param_id, b.param_id) }
+    raw_buttons.sort_by { a, b => cmp_u64(a.param_id, b.param_id) }
+
+    let sliders: Vec<DiscoveredVdjSlider> = []
+    for i in 0u64..raw_sliders.len() {
+        let item = raw_sliders[i]
+        let pct_f: f64 = std.f64.clamp(std.f64.round((item.raw_val / 4095.0) * 100.0), 0.0, 100.0)
+        sliders.push(DiscoveredVdjSlider {
+            index: i + 1u64
+            label: item.label.clone()
+            default_value: pct_f.to_i64()
+            format: guess_slider_format(item.label)
+        })
+    }
+
+    let buttons: Vec<DiscoveredVdjButton> = []
+    for i in 0u64..raw_buttons.len() {
+        let item = raw_buttons[i]
+        buttons.push(DiscoveredVdjButton {
+            index: i + 1u64
+            label: item.label.clone()
+            default_on: item.raw_val >= 1.0
+        })
+    }
+
+    (sliders, buttons)
+}
+
+priv fn cmp_str_ascii_lower(a: str, b: str) -> Ordering {
+    let la: str = std.text.ascii_lower_str(a)
+    let lb: str = std.text.ascii_lower_str(b)
+    if la < lb { .Less } else if la > lb { .Greater } else { .Equal }
+}
+
+/// Scans the supplied VirtualDJ plugin directories read-only for `.dll` + optional `.ini` pairs.
+pub fn discover_vdj_video_fx_in_dirs(dirs: [str]) -> Vec<DiscoveredVdjVideoFx> needs { std.sys.Fs } {
+    let seen: Set<str> = Set.new()
+    let out: Vec<DiscoveredVdjVideoFx> = []
+
+    for dir in dirs {
+        let Ok(entries) = (try std.sys.Fs.list(dir)) else {
+            continue
+        }
+        for entry in entries {
+            let file_name: str = entry.name
+            let lower_name: str = std.text.ascii_lower_str(file_name)
+            if !lower_name.ends_with(".dll") || file_name.len() <= 4u64 {
+                continue
+            }
+            let full_dll: str = normalize_path_str(join_win_path(dir, file_name))
+            if !is_file(full_dll) {
+                continue
+            }
+            let base_name: str = file_name[0u64..(file_name.len() - 4u64)].trim()
+            if base_name.is_empty() {
+                continue
+            }
+            let key: str = std.text.ascii_lower_str(base_name)
+            if !seen.insert(move key) {
+                continue
+            }
+
+            let ini_candidate: str = normalize_path_str(join_win_path(dir, "${base_name}.ini"))
+            let ini_path: Option<str> = .None
+            let sliders: Vec<DiscoveredVdjSlider> = []
+            let buttons: Vec<DiscoveredVdjButton> = []
+            if is_file(ini_candidate) {
+                let ini_opt: Option<str> = try std.sys.Fs.read_text(ini_candidate)
+                if ini_opt is .Some(ini_raw) {
+                    ini_path = .Some(move ini_candidate)
+                    let parsed = parse_vdj_plugin_ini(ini_raw)
+                    sliders = parsed.0
+                    buttons = parsed.1
+                }
+            }
+
+            out.push(DiscoveredVdjVideoFx {
+                id: slugify_plugin_id(base_name)
+                vdj_name: base_name.clone()
+                label: move base_name
+                dll_path: move full_dll
+                ini_path: move ini_path
+                sliders: move sliders
+                buttons: move buttons
+            })
+        }
+    }
+
+    out.sort_by { a, b => cmp_str_ascii_lower(a.label, b.label) }
+    out
+}
+
+/// Discovers every installed VirtualDJ VideoEffect plugin across standard Windows/VirtualDJ folders.
+pub fn discover_installed_vdj_video_fx() -> Vec<DiscoveredVdjVideoFx> needs { std.sys.Env, std.sys.Fs } {
+    let dirs: Vec<str> = discover_vdj_plugin_dirs()
+    discover_vdj_video_fx_in_dirs(dirs)
+}
+
+/// Serializes a list of discovered Video FX plugins to camelCase JSON matching
+/// `InstalledVdjVideoFxPlugin[]` in `frontend/src/shared/types.ts`.
+pub fn encode_video_fx_list_json(plugins: [DiscoveredVdjVideoFx]) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_array()
+    for p in plugins {
+        w.begin_object()
+        w.field_str("id", p.id)
+        w.field_str("vdjName", p.vdj_name)
+        w.field_str("label", p.label)
+        w.field_str("dllPath", p.dll_path)
+        if p.ini_path is .Some(ip) {
+            w.field_str("iniPath", ip)
+        }
+        w.key("sliders")
+        w.begin_array()
+        for s in p.sliders {
+            w.begin_object()
+            w.field_u64("index", s.index)
+            w.field_str("label", s.label)
+            w.field_i64("defaultValue", s.default_value)
+            w.field_str("format", s.format)
+            w.end_object()
+        }
+        w.end_array()
+        w.key("buttons")
+        w.begin_array()
+        for b in p.buttons {
+            w.begin_object()
+            w.field_u64("index", b.index)
+            w.field_str("label", b.label)
+            w.field_bool("defaultOn", b.default_on)
+            w.end_object()
+        }
+        w.end_array()
+        w.end_object()
+    }
+    w.end_array()
+    w.finish()
+}

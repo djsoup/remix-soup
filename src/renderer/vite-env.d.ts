@@ -169,10 +169,18 @@ interface TauriGlobal {
   };
 }
 
+export interface BloodBootstrapConfig {
+  apiBase: string;
+  mediaBase: string;
+  token: string;
+  version: string;
+}
+
 declare global {
   interface Window {
     vdjApi?: VdjDesktopApi;
     __TAURI__?: TauriGlobal;
     __REMIX_SOUP_MEDIA_BASE__?: string;
+    __REMIX_SOUP_BLOOD__?: BloodBootstrapConfig;
   }
 }
