@@ -9,6 +9,3 @@ signing/
 .env.*
 .DS_Store
 Thumbs.db
-# Separate repositories
-timesheet-app/
-vdj-*-plugin/

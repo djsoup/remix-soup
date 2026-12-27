@@ -49,10 +49,6 @@ export interface VdjDesktopApi {
   pickSaveVdjEditPath: (args: {
     defaultPath?: string;
   }) => Promise<{ filePath: string } | null>;
-  saveVdjEditDialog: (args: {
-    defaultPath?: string;
-    content: string;
-  }) => Promise<{ filePath: string } | null>;
   writeTextFile: (args: {
     filePath: string;
     content: string;
@@ -156,7 +152,6 @@ export interface VdjDesktopApi {
   getFullscreen: () => Promise<boolean>;
   toggleFullscreen: () => Promise<boolean>;
   minimizeWindow: () => Promise<void>;
-  closeWindow: () => Promise<void>;
   confirmCloseWindow: () => Promise<void>;
   onCloseRequested: (callback: () => void) => () => void;
   onFullscreenChanged: (callback: (isFs: boolean) => void) => () => void;
