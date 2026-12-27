@@ -46,8 +46,7 @@ const MODEL_SPECS: &[ModelSpec] = &[
         file_name: "ggml-base-q5_1.bin",
         approx_bytes: 59_700_000,
         description: "Lightweight (~60 MB). Fast drafts on any CPU.",
-        // TODO: pin verified SHA-256 hex digest from upstream release
-        sha256: None,
+        sha256: Some("422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898"),
     },
     ModelSpec {
         id: "small-q5_1",
@@ -55,8 +54,7 @@ const MODEL_SPECS: &[ModelSpec] = &[
         file_name: "ggml-small-q5_1.bin",
         approx_bytes: 190_000_000,
         description: "Recommended (~190 MB). Strong accuracy and speed on CPU or GPU.",
-        // TODO: pin verified SHA-256 hex digest from upstream release
-        sha256: None,
+        sha256: Some("ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"),
     },
     ModelSpec {
         id: "large-v3-turbo-q5_0",
@@ -64,8 +62,7 @@ const MODEL_SPECS: &[ModelSpec] = &[
         file_name: "ggml-large-v3-turbo-q5_0.bin",
         approx_bytes: 574_000_000,
         description: "Best singing & multilingual accuracy (~574 MB). Fast on NVIDIA CUDA.",
-        // TODO: pin verified SHA-256 hex digest from upstream release
-        sha256: None,
+        sha256: Some("394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"),
     },
 ];
 
@@ -1616,6 +1613,29 @@ mod tests {
         assert!(verify_sha256_hex(digest, Some(digest)).is_ok());
         assert!(verify_sha256_hex(digest, Some(&digest.to_uppercase())).is_ok());
         assert!(verify_sha256_hex(digest, Some("0000")).is_err());
+    }
+
+    #[test]
+    fn model_specs_have_pinned_sha256_digests() {
+        assert!(!MODEL_SPECS.is_empty());
+        for spec in MODEL_SPECS {
+            let digest = spec
+                .sha256
+                .unwrap_or_else(|| panic!("model {} is missing a pinned SHA-256 digest", spec.id));
+            assert_eq!(
+                digest.len(),
+                64,
+                "model {} SHA-256 digest must be 64 hex chars",
+                spec.id
+            );
+            assert!(
+                digest
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                "model {} SHA-256 digest must be lowercase hex",
+                spec.id
+            );
+        }
     }
 
     #[test]
