@@ -10,14 +10,35 @@ export interface WaveformEntry {
   error: string | null;
 }
 
+const MAX_WAVEFORM_CACHE_ENTRIES = 24;
 const memoryCache = new Map<string, WaveformEntry>();
 const inflight = new Map<string, Promise<WaveformEntry>>();
+
+function getCachedWaveform(key: string): WaveformEntry | undefined {
+  const entry = memoryCache.get(key);
+  if (!entry) return undefined;
+  // Refresh LRU recency
+  memoryCache.delete(key);
+  memoryCache.set(key, entry);
+  return entry;
+}
+
+function setCachedWaveform(key: string, entry: WaveformEntry): void {
+  if (entry.error) return;
+  memoryCache.delete(key);
+  while (memoryCache.size >= MAX_WAVEFORM_CACHE_ENTRIES) {
+    const oldestKey = memoryCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    memoryCache.delete(oldestKey);
+  }
+  memoryCache.set(key, entry);
+}
 
 // Decode one file at a time to avoid RAM spikes on multi-video remix timelines
 let decodeQueue: Promise<void> = Promise.resolve();
 
 async function decodeMediaPeaks(mediaPath: string): Promise<WaveformEntry> {
-  const existing = memoryCache.get(mediaPath);
+  const existing = getCachedWaveform(mediaPath);
   if (existing && !existing.loading) return existing;
 
   const running = inflight.get(mediaPath);
@@ -34,7 +55,7 @@ async function decodeMediaPeaks(mediaPath: string): Promise<WaveformEntry> {
   }
 
   if (mediaPath.toLowerCase().endsWith('.vdjcache')) {
-    const entry: WaveformEntry = {
+    return {
       peaks: new Float32Array(0),
       peaksPerSec: WAVEFORM_PEAKS_PER_SEC,
       duration: 0,
@@ -42,8 +63,6 @@ async function decodeMediaPeaks(mediaPath: string): Promise<WaveformEntry> {
       error:
         'VirtualDJ cache source (.vdjcache) — relink an MP3/MP4 to render waveform & audio preview.',
     };
-    memoryCache.set(mediaPath, entry);
-    return entry;
   }
 
   const job = new Promise<WaveformEntry>((resolve) => {
@@ -52,28 +71,24 @@ async function decodeMediaPeaks(mediaPath: string): Promise<WaveformEntry> {
         try {
           const stat = await window.vdjApi!.statFile(mediaPath);
           if (!stat.exists) {
-            const miss: WaveformEntry = {
+            resolve({
               peaks: new Float32Array(0),
               peaksPerSec: WAVEFORM_PEAKS_PER_SEC,
               duration: 0,
               loading: false,
               error: 'Media file not found on disk.',
-            };
-            memoryCache.set(mediaPath, miss);
-            resolve(miss);
+            });
             return;
           }
 
           if (stat.size > 450 * 1024 * 1024) {
-            const big: WaveformEntry = {
+            resolve({
               peaks: new Float32Array(0),
               peaksPerSec: WAVEFORM_PEAKS_PER_SEC,
               duration: 0,
               loading: false,
               error: 'File > 450MB — waveform decode skipped to conserve memory.',
-            };
-            memoryCache.set(mediaPath, big);
-            resolve(big);
+            });
             return;
           }
 
@@ -85,7 +100,7 @@ async function decodeMediaPeaks(mediaPath: string): Promise<WaveformEntry> {
           const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
           const ctx = new AudioCtx();
           try {
-            const audioBuf = await ctx.decodeAudioData(arrayBuf.slice(0));
+            const audioBuf = await ctx.decodeAudioData(arrayBuf);
             const ch0 = audioBuf.getChannelData(0);
             const ch1 = audioBuf.numberOfChannels > 1 ? audioBuf.getChannelData(1) : ch0;
             const totalBins = Math.max(
@@ -114,21 +129,19 @@ async function decodeMediaPeaks(mediaPath: string): Promise<WaveformEntry> {
               loading: false,
               error: null,
             };
-            memoryCache.set(mediaPath, entry);
+            setCachedWaveform(mediaPath, entry);
             resolve(entry);
           } finally {
             ctx.close().catch(() => {});
           }
         } catch (err) {
-          const failed: WaveformEntry = {
+          resolve({
             peaks: new Float32Array(0),
             peaksPerSec: WAVEFORM_PEAKS_PER_SEC,
             duration: 0,
             loading: false,
             error: err instanceof Error ? err.message : 'Waveform decode unavailable',
-          };
-          memoryCache.set(mediaPath, failed);
-          resolve(failed);
+          });
         } finally {
           inflight.delete(mediaPath);
         }
@@ -151,7 +164,7 @@ export function useWaveformStore(mediaPaths: string[]): Record<string, WaveformE
   const [store, setStore] = useState<Record<string, WaveformEntry>>(() => {
     const init: Record<string, WaveformEntry> = {};
     for (const p of uniquePaths) {
-      const c = memoryCache.get(p);
+      const c = getCachedWaveform(p);
       if (c) init[p] = c;
     }
     return init;
@@ -165,7 +178,7 @@ export function useWaveformStore(mediaPaths: string[]): Record<string, WaveformE
       const next: Record<string, WaveformEntry> = { ...prev };
       let changed = false;
       for (const p of uniquePaths) {
-        const cached = memoryCache.get(p);
+        const cached = getCachedWaveform(p);
         if (cached) {
           if (next[p] !== cached) {
             next[p] = cached;
@@ -186,7 +199,7 @@ export function useWaveformStore(mediaPaths: string[]): Record<string, WaveformE
     });
 
     for (const p of uniquePaths) {
-      if (memoryCache.has(p)) continue;
+      if (getCachedWaveform(p)) continue;
       decodeMediaPeaks(p).then((entry) => {
         if (cancelled) return;
         setStore((prev) => ({ ...prev, [p]: entry }));

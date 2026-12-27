@@ -3280,167 +3280,148 @@ export const App: React.FC = () => {
       lyricsAcquireModalTab
   );
 
-  // Keyboard shortcuts
+  // Keyboard shortcuts (bound once via ref so playback ticks never tear down / re-bind listeners)
+  const onKeyDownRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  onKeyDownRef.current = (e: KeyboardEvent) => {
+    const target = e.target as HTMLElement | null;
+    const isInput =
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable);
+
+    if (e.key === 'F1') {
+      e.preventDefault();
+      setShowManualModal((prev) => !prev);
+      return;
+    }
+    if (e.key === 'F11') {
+      e.preventDefault();
+      window.vdjApi?.toggleFullscreen().then(setIsFullscreen).catch(() => {});
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (pendingUnsavedAction) {
+        if (!savingBeforeExit) setPendingUnsavedAction(null);
+        return;
+      }
+      setShowManualModal(false);
+      setShowXmlModal(false);
+      setShowLibraryModal(false);
+      setShowCacheModal(false);
+      setShowUpdatesModal(false);
+      setLyricsAcquireModalTab(null);
+      return;
+    }
+
+    if (anyModalOpen) return;
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      if (e.altKey) handleSaveNewVersion();
+      else if (e.shiftKey) handleSaveAs();
+      else handleSave();
+      return;
+    }
+
+    if (isInput) return;
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      if (e.shiftKey) handleRedo();
+      else handleUndo();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+      e.preventDefault();
+      handleRedo();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
+      e.preventDefault();
+      handleOpen();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
+      e.preventDefault();
+      handleNew();
+      return;
+    }
+
+    // Standard timeline clip clipboard shortcuts: Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+D
+    if (e.ctrlKey || e.metaKey) {
+      const key = e.key.toLowerCase();
+      const hasTextSelection = Boolean(window.getSelection()?.toString());
+      if (key === 'c') {
+        if (!hasTextSelection && selection) {
+          e.preventDefault();
+          handleCopyClip();
+        }
+        return;
+      }
+      if (key === 'x') {
+        if (!hasTextSelection && selection) {
+          e.preventDefault();
+          handleCutClip(undefined, e.shiftKey);
+        }
+        return;
+      }
+      if (key === 'v') {
+        if (clipboard) {
+          e.preventDefault();
+          handlePasteClip();
+        }
+        return;
+      }
+      if (key === 'd') {
+        if (selection) {
+          e.preventDefault();
+          handleDuplicateClip();
+        }
+        return;
+      }
+      return;
+    }
+
+    if (e.altKey) return;
+
+    if (e.code === 'Space') {
+      e.preventDefault();
+      playback.togglePlay();
+    } else if (e.key.toLowerCase() === 'v') {
+      setTool('select');
+    } else if (e.key.toLowerCase() === 'b') {
+      setTool('ripple');
+    } else if (e.key.toLowerCase() === 'y') {
+      setTool('slip');
+    } else if (e.key.toLowerCase() === 'r') {
+      setTool('stretch');
+    } else if (e.key.toLowerCase() === 'c') {
+      setTool('razor');
+    } else if (e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      handleSplitAtPlayhead();
+    } else if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault();
+      handleDeleteSelection(e.shiftKey);
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      playback.seek(playback.currentTime - beatDuration * (e.shiftKey ? 4 : 1));
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      playback.seek(playback.currentTime + beatDuration * (e.shiftKey ? 4 : 1));
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      playback.seek(0);
+    }
+  };
+
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const isInput =
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable);
-
-      if (e.key === 'F1') {
-        e.preventDefault();
-        setShowManualModal((prev) => !prev);
-        return;
-      }
-      if (e.key === 'F11') {
-        e.preventDefault();
-        window.vdjApi?.toggleFullscreen().then(setIsFullscreen).catch(() => {});
-        return;
-      }
-      if (e.key === 'Escape') {
-        if (pendingUnsavedAction) {
-          if (!savingBeforeExit) setPendingUnsavedAction(null);
-          return;
-        }
-        setShowManualModal(false);
-        setShowXmlModal(false);
-        setShowLibraryModal(false);
-        setShowCacheModal(false);
-        setShowUpdatesModal(false);
-        setLyricsAcquireModalTab(null);
-        return;
-      }
-
-      if (anyModalOpen) return;
-
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        if (e.altKey) handleSaveNewVersion();
-        else if (e.shiftKey) handleSaveAs();
-        else handleSave();
-        return;
-      }
-
-      if (isInput) return;
-
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
-        e.preventDefault();
-        handleRedo();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
-        e.preventDefault();
-        handleOpen();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
-        e.preventDefault();
-        handleNew();
-        return;
-      }
-
-      // Standard timeline clip clipboard shortcuts: Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+D
-      if (e.ctrlKey || e.metaKey) {
-        const key = e.key.toLowerCase();
-        const hasTextSelection = Boolean(window.getSelection()?.toString());
-        if (key === 'c') {
-          if (!hasTextSelection && selection) {
-            e.preventDefault();
-            handleCopyClip();
-          }
-          return;
-        }
-        if (key === 'x') {
-          if (!hasTextSelection && selection) {
-            e.preventDefault();
-            handleCutClip(undefined, e.shiftKey);
-          }
-          return;
-        }
-        if (key === 'v') {
-          if (clipboard) {
-            e.preventDefault();
-            handlePasteClip();
-          }
-          return;
-        }
-        if (key === 'd') {
-          if (selection) {
-            e.preventDefault();
-            handleDuplicateClip();
-          }
-          return;
-        }
-        return;
-      }
-
-      if (e.altKey) return;
-
-      if (e.code === 'Space') {
-        e.preventDefault();
-        playback.togglePlay();
-      } else if (e.key.toLowerCase() === 'v') {
-        setTool('select');
-      } else if (e.key.toLowerCase() === 'b') {
-        setTool('ripple');
-      } else if (e.key.toLowerCase() === 'y') {
-        setTool('slip');
-      } else if (e.key.toLowerCase() === 'r') {
-        setTool('stretch');
-      } else if (e.key.toLowerCase() === 'c') {
-        setTool('razor');
-      } else if (e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        handleSplitAtPlayhead();
-      } else if (e.key === 'Delete' || e.key === 'Backspace') {
-        e.preventDefault();
-        handleDeleteSelection(e.shiftKey);
-      } else if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        playback.seek(playback.currentTime - beatDuration * (e.shiftKey ? 4 : 1));
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        playback.seek(playback.currentTime + beatDuration * (e.shiftKey ? 4 : 1));
-      } else if (e.key === 'Home') {
-        e.preventDefault();
-        playback.seek(0);
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    handleUndo,
-    handleRedo,
-    handleSave,
-    handleSaveAs,
-    handleSaveNewVersion,
-    handleOpen,
-    handleNew,
-    selection,
-    clipboard,
-    handleCopyClip,
-    handleCutClip,
-    handlePasteClip,
-    handleDuplicateClip,
-    playback,
-    handleSplitAtPlayhead,
-    handleDeleteSelection,
-    beatDuration,
-    anyModalOpen,
-    pendingUnsavedAction,
-    savingBeforeExit,
-  ]);
+    const handler = (e: KeyboardEvent) => onKeyDownRef.current(e);
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, []);
 
   const activeSourceBinItem =
     mediaBin.find((b) => b.id === activeSourceBinId) ?? null;
@@ -3495,11 +3476,13 @@ export const App: React.FC = () => {
 
   const generatedXml = useMemo(
     () =>
-      serializeVdjEditXml(doc, {
-        hiddenVideoLayers,
-        clearHotCues: clearHotCuesForPhases && (doc.songPhases?.length ?? 0) > 0,
-      }),
-    [doc, hiddenVideoLayers, clearHotCuesForPhases]
+      showXmlModal
+        ? serializeVdjEditXml(doc, {
+            hiddenVideoLayers,
+            clearHotCues: clearHotCuesForPhases && (doc.songPhases?.length ?? 0) > 0,
+          })
+        : '',
+    [showXmlModal, doc, hiddenVideoLayers, clearHotCuesForPhases]
   );
 
   // Header Cache Status Pill state

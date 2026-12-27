@@ -808,7 +808,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): PlaybackEngineSt
 
   // Apply base & active-deck audio gains whenever mixer or stem controls change
   useEffect(() => {
-    syncBaseStemElements(currentTime, isPlayingRef.current, false);
+    syncBaseStemElements(currentTimeRef.current, isPlayingRef.current, false);
     const deckMap = layerDeckRefs.current;
     if (deckMap) {
       for (const [key, vid] of deckMap.entries()) {
@@ -835,7 +835,6 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): PlaybackEngineSt
       }
     }
   }, [
-    currentTime,
     videoClips,
     videoLayers,
     stemsMap,
@@ -865,97 +864,100 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): PlaybackEngineSt
     setLoopProgress(null);
   }, [audioEdits]);
 
-  // Main animation frame playback loop
+  // Main animation frame playback loop (idle when paused)
   useEffect(() => {
+    if (!isPlaying) return;
     let rafId = 0;
     const tick = (now: number) => {
-      if (isPlayingRef.current) {
-        const media = baseAudioRef.current;
-        const canDriveFromMedia =
-          media &&
-          !media.paused &&
-          media.readyState >= 2 &&
-          !baseSourcePath.toLowerCase().endsWith('.vdjcache');
+      if (!isPlayingRef.current) return;
+      const media = baseAudioRef.current;
+      const canDriveFromMedia =
+        media &&
+        !media.paused &&
+        media.readyState >= 2 &&
+        !baseSourcePath.toLowerCase().endsWith('.vdjcache');
 
-        let t = currentTimeRef.current;
-        if (canDriveFromMedia) {
-          t = media.currentTime;
+      let t = currentTimeRef.current;
+      if (canDriveFromMedia) {
+        t = media.currentTime;
+      } else {
+        const dt = lastFrameTsRef.current ? (now - lastFrameTsRef.current) / 1000 : 0;
+        t = currentTimeRef.current + Math.min(0.1, Math.max(0, dt));
+      }
+      lastFrameTsRef.current = now;
+
+      let didJump = false;
+
+      if (previewEdited) {
+        const cutEdit = audioEdits.find(
+          (e) => e.kind === 'cut' && t >= e.pos && t < e.pos + e.length - 0.02
+        );
+        if (cutEdit) {
+          t = cutEdit.pos + cutEdit.length;
+          didJump = true;
+          if (media && media.readyState >= 1) {
+            try {
+              media.currentTime = t;
+            } catch {
+              // ignore
+            }
+          }
+        }
+
+        const loopStep = stepTrackCleanerLoops(
+          audioEdits,
+          t,
+          currentTimeRef.current,
+          loopTrackerRef.current
+        );
+        if (loopStep.jumpToTime !== null) {
+          t = loopStep.jumpToTime;
+          didJump = true;
+          if (media && media.readyState >= 1) {
+            try {
+              media.currentTime = t;
+            } catch {
+              // ignore
+            }
+          }
+          setLoopProgress(loopStep.progress);
+        } else if (loopStep.holdingForSeek) {
+          t = currentTimeRef.current;
+          setLoopProgress(loopStep.progress);
         } else {
-          const dt = lastFrameTsRef.current ? (now - lastFrameTsRef.current) / 1000 : 0;
-          t = currentTimeRef.current + Math.min(0.1, Math.max(0, dt));
-        }
-        lastFrameTsRef.current = now;
-
-        let didJump = false;
-
-        if (previewEdited) {
-          const cutEdit = audioEdits.find(
-            (e) => e.kind === 'cut' && t >= e.pos && t < e.pos + e.length - 0.02
-          );
-          if (cutEdit) {
-            t = cutEdit.pos + cutEdit.length;
-            didJump = true;
-            if (media && media.readyState >= 1) {
-              try {
-                media.currentTime = t;
-              } catch {
-                // ignore
-              }
+          setLoopProgress((prev) => {
+            const next = loopStep.progress;
+            if (
+              prev?.editId === next?.editId &&
+              prev?.iteration === next?.iteration &&
+              prev?.total === next?.total
+            ) {
+              return prev;
             }
-          }
-
-          const loopStep = stepTrackCleanerLoops(
-            audioEdits,
-            t,
-            currentTimeRef.current,
-            loopTrackerRef.current
-          );
-          if (loopStep.jumpToTime !== null) {
-            t = loopStep.jumpToTime;
-            didJump = true;
-            if (media && media.readyState >= 1) {
-              try {
-                media.currentTime = t;
-              } catch {
-                // ignore
-              }
-            }
-            setLoopProgress(loopStep.progress);
-          } else if (loopStep.holdingForSeek) {
-            t = currentTimeRef.current;
-            setLoopProgress(loopStep.progress);
-          } else {
-            setLoopProgress((prev) => {
-              const next = loopStep.progress;
-              if (
-                prev?.editId === next?.editId &&
-                prev?.iteration === next?.iteration &&
-                prev?.total === next?.total
-              ) {
-                return prev;
-              }
-              return next;
-            });
-          }
+            return next;
+          });
         }
-
-        if (duration > 0 && t >= duration) {
-          t = duration;
-          pause();
-        }
-
-        currentTimeRef.current = t;
-        setCurrentTime(t);
-        syncBaseStemElements(t, isPlayingRef.current, didJump);
-        syncAllLayerVideos(t, isPlayingRef.current, didJump);
       }
 
-      rafId = requestAnimationFrame(tick);
+      if (duration > 0 && t >= duration) {
+        t = duration;
+        pause();
+      }
+
+      currentTimeRef.current = t;
+      setCurrentTime(t);
+      syncBaseStemElements(t, isPlayingRef.current, didJump);
+      syncAllLayerVideos(t, isPlayingRef.current, didJump);
+
+      if (isPlayingRef.current) {
+        rafId = requestAnimationFrame(tick);
+      }
     };
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
   }, [
+    isPlaying,
     audioEdits,
     baseAudioRef,
     baseSourcePath,

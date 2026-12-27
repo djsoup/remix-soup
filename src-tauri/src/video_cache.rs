@@ -1,11 +1,11 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,59 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 
 use crate::paths::{app_data_dir, configure_hidden_command, find_ffmpeg_tool, normalize_path_str};
+
+const VIDEO_CACHE_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024; // 4 GiB
+
+pub(crate) fn prune_video_cache_dir(
+    cache_dir: &Path,
+    max_bytes: u64,
+    protect: Option<&Path>,
+) -> usize {
+    let Ok(read_dir) = fs::read_dir(cache_dir) else {
+        return 0;
+    };
+    let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".mp4") || name.ends_with(".tmp.mp4") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let len = meta.len();
+        total_bytes = total_bytes.saturating_add(len);
+        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+        files.push((path, len, modified));
+    }
+
+    if total_bytes <= max_bytes {
+        return 0;
+    }
+
+    files.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
+
+    let mut removed = 0usize;
+    for (path, len, _) in files {
+        if total_bytes <= max_bytes {
+            break;
+        }
+        if protect.map(|p| p == path.as_path()).unwrap_or(false) {
+            continue;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total_bytes = total_bytes.saturating_sub(len);
+            removed += 1;
+        }
+    }
+    removed
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum CacheQuality {
@@ -116,6 +169,7 @@ impl VideoCacheManager {
     pub fn new() -> Self {
         let cache_dir = app_data_dir().join("video-cache");
         let _ = fs::create_dir_all(&cache_dir);
+        let _ = prune_video_cache_dir(&cache_dir, VIDEO_CACHE_MAX_BYTES, None);
         Self {
             ffmpeg_path: find_ffmpeg_tool("ffmpeg"),
             cache_dir,
@@ -573,12 +627,14 @@ impl VideoCacheManager {
                 let _ = h.join();
             }
 
+            let mut should_prune = false;
             {
                 let mut inner = self.inner.lock().unwrap();
                 inner.active_source = None;
                 if exit_code == Some(0) && tmp_path.is_file() {
                     match fs::rename(&tmp_path, &proxy_path).and_then(|_| fs::metadata(&proxy_path)) {
                         Ok(pst) => {
+                            should_prune = true;
                             if let Some(e) = inner.entries.get_mut(&next_source) {
                                 e.status = CacheItemStatus::Ready;
                                 e.proxy_path = Some(proxy_path.to_string_lossy().to_string());
@@ -610,6 +666,9 @@ impl VideoCacheManager {
                     }
                 }
             }
+            if should_prune {
+                let _ = prune_video_cache_dir(&self.cache_dir, VIDEO_CACHE_MAX_BYTES, Some(&proxy_path));
+            }
             self.emit_summary();
         }
     }
@@ -618,11 +677,48 @@ impl VideoCacheManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn parses_ffmpeg_duration_and_time() {
         assert!((parse_ffmpeg_duration_to_seconds("Duration: 00:03:25.50, start: 0.0").unwrap() - 205.5).abs() < 0.01);
         assert!((parse_ffmpeg_time_to_seconds("frame=120 time=00:01:02.25 bitrate=1200k").unwrap() - 62.25).abs() < 0.01);
         assert!(parse_ffmpeg_time_to_seconds("no time here").is_none());
+    }
+
+    #[test]
+    fn prunes_oldest_video_cache_entries_over_limit() {
+        let dir = std::env::temp_dir().join(format!(
+            "remix-soup-video-cache-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let make_file = |name: &str, bytes: usize, secs: u64| {
+            let p = dir.join(name);
+            let mut f = fs::File::create(&p).unwrap();
+            f.write_all(&vec![0u8; bytes]).unwrap();
+            f.set_modified(UNIX_EPOCH + Duration::from_secs(secs)).unwrap();
+            p
+        };
+
+        let protected = make_file("proxy_720p_protected.mp4", 60, 100);
+        let oldest = make_file("proxy_720p_oldest.mp4", 60, 200);
+        let middle = make_file("proxy_720p_middle.mp4", 60, 300);
+        let newest = make_file("proxy_720p_newest.mp4", 60, 400);
+
+        let removed = prune_video_cache_dir(&dir, 120, Some(&protected));
+        assert_eq!(removed, 2);
+        assert!(protected.exists());
+        assert!(!oldest.exists());
+        assert!(!middle.exists());
+        assert!(newest.exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

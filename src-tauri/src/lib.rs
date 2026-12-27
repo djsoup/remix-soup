@@ -189,6 +189,7 @@ fn show_main_window(app: &tauri::AppHandle) {
 
 fn perform_exit_cleanup(app: &tauri::AppHandle) {
     app.state::<VideoCacheManager>().cancel_queue();
+    app.state::<VdjStemsManager>().cancel_all();
     app.state::<AiLyricsManager>().cancel_batch();
     let _ = app.save_window_state(StateFlags::all());
     if let Some(splash) = app.get_webview_window("splash") {
