@@ -5,6 +5,7 @@ interface ExitConfirmModalProps {
   title: string;
   message: string;
   saveLabel: string;
+  discardLabel?: string;
   saving: boolean;
   onSaveAndExit: () => void;
   onDiscardAndExit: () => void;
@@ -15,6 +16,7 @@ export const ExitConfirmModal: React.FC<ExitConfirmModalProps> = ({
   title,
   message,
   saveLabel,
+  discardLabel = 'Exit Without Saving',
   saving,
   onSaveAndExit,
   onDiscardAndExit,
@@ -59,7 +61,7 @@ export const ExitConfirmModal: React.FC<ExitConfirmModalProps> = ({
               onClick={onDiscardAndExit}
               disabled={saving}
             >
-              Exit Without Saving
+              {discardLabel}
             </button>
             <button
               className="btn btn-primary"

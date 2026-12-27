@@ -147,13 +147,36 @@ function buildDefaultLayers(count: number): VideoLayerState[] {
   }));
 }
 
+type PendingUnsavedAction =
+  | { kind: 'exit' }
+  | { kind: 'new' }
+  | { kind: 'open' }
+  | { kind: 'open-path'; filePath: string }
+  | {
+      kind: 'open-song';
+      song: VdjLibrarySongEntry;
+      queue?: VdjLibrarySongEntry[];
+      index?: number;
+    };
+
+const DRAFT_SAVED_REASONS = new Set([
+  'vdj-running',
+  'no-audiosig',
+  'no-db',
+  'db-busy',
+  'draft-saved',
+]);
+
 export const App: React.FC = () => {
   const [doc, setDoc] = useState<VdjEditDocument>(() => createEmptyDocument());
+  const docSourceRef = useRef(doc.source);
+  docSourceRef.current = doc.source;
   const [past, setPast] = useState<VdjEditDocument[]>([]);
   const [future, setFuture] = useState<VdjEditDocument[]>([]);
   const [currentFilePath, setCurrentFilePath] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
-  const [showExitConfirmModal, setShowExitConfirmModal] = useState(false);
+  const [pendingUnsavedAction, setPendingUnsavedAction] =
+    useState<PendingUnsavedAction | null>(null);
   const [savingBeforeExit, setSavingBeforeExit] = useState(false);
 
   const isLyricsOnlySong =
@@ -162,6 +185,8 @@ export const App: React.FC = () => {
     doc.videoClips.length === 0 &&
     doc.audioEdits.length === 0 &&
     (doc.videoFxClips?.length ?? 0) === 0 &&
+    (doc.songPhases?.length ?? 0) === 0 &&
+    (doc.automixPois?.length ?? 0) === 0 &&
     (doc.lyrics?.lines.length ?? 0) > 0;
   const hasUnsavedChanges = dirty || Boolean(doc.lyricsEdited);
   const hasUnsavedChangesRef = useRef(false);
@@ -880,7 +905,7 @@ export const App: React.FC = () => {
   }, []);
 
   // File Operations
-  const handleNew = useCallback(() => {
+  const performNew = useCallback(() => {
     lyricsReqIdRef.current++;
     playback.pause();
     setDoc(createEmptyDocument());
@@ -901,7 +926,7 @@ export const App: React.FC = () => {
     showToast('Started new .vdjedit project');
   }, [playback, showToast]);
 
-  const handleOpen = useCallback(async () => {
+  const performOpen = useCallback(async () => {
     if (!window.vdjApi) return;
     const res = await window.vdjApi.openVdjEditDialog();
     if (!res) return;
@@ -940,7 +965,7 @@ export const App: React.FC = () => {
     }
   }, [showToast]);
 
-  const handleOpenLibraryPath = useCallback(
+  const performOpenLibraryPath = useCallback(
     async (filePath: string) => {
       if (!window.vdjApi) return;
       setShowLibraryModal(false);
@@ -967,7 +992,7 @@ export const App: React.FC = () => {
     [loadDocument, showToast]
   );
 
-  const handleOpenVdjSong = useCallback(
+  const performOpenVdjSong = useCallback(
     async (
       song: VdjLibrarySongEntry,
       queue?: VdjLibrarySongEntry[],
@@ -1026,11 +1051,75 @@ export const App: React.FC = () => {
     [playback, loadDocument, showToast]
   );
 
+  const executePendingAction = useCallback(
+    async (action: PendingUnsavedAction) => {
+      switch (action.kind) {
+        case 'exit':
+          if (window.vdjApi?.confirmCloseWindow) {
+            await window.vdjApi.confirmCloseWindow().catch(() => {});
+          } else {
+            window.close();
+          }
+          break;
+        case 'new':
+          performNew();
+          break;
+        case 'open':
+          await performOpen();
+          break;
+        case 'open-path':
+          await performOpenLibraryPath(action.filePath);
+          break;
+        case 'open-song':
+          await performOpenVdjSong(action.song, action.queue, action.index);
+          break;
+      }
+    },
+    [performNew, performOpen, performOpenLibraryPath, performOpenVdjSong]
+  );
+
+  const guardUnsaved = useCallback(
+    (action: PendingUnsavedAction) => {
+      if (!hasUnsavedChangesRef.current) {
+        void executePendingAction(action);
+        return;
+      }
+      setPendingUnsavedAction(action);
+    },
+    [executePendingAction]
+  );
+
+  const handleNew = useCallback(() => {
+    guardUnsaved({ kind: 'new' });
+  }, [guardUnsaved]);
+
+  const handleOpen = useCallback(() => {
+    guardUnsaved({ kind: 'open' });
+  }, [guardUnsaved]);
+
+  const handleOpenLibraryPath = useCallback(
+    (filePath: string) => {
+      guardUnsaved({ kind: 'open-path', filePath });
+    },
+    [guardUnsaved]
+  );
+
+  const handleOpenVdjSong = useCallback(
+    (
+      song: VdjLibrarySongEntry,
+      queue?: VdjLibrarySongEntry[],
+      index?: number
+    ) => {
+      guardUnsaved({ kind: 'open-song', song, queue, index });
+    },
+    [guardUnsaved]
+  );
+
   const handleStepSongQueue = useCallback(
     (delta: number) => {
       const nextIdx = librarySongIndex + delta;
       if (nextIdx >= 0 && nextIdx < librarySongQueue.length) {
-        void handleOpenVdjSong(librarySongQueue[nextIdx], librarySongQueue, nextIdx);
+        handleOpenVdjSong(librarySongQueue[nextIdx], librarySongQueue, nextIdx);
       }
     },
     [librarySongIndex, librarySongQueue, handleOpenVdjSong]
@@ -1210,54 +1299,85 @@ export const App: React.FC = () => {
     async (
       vdjEditPath: string,
       forceIfCustom = false
-    ): Promise<{ savedDraft: boolean; syncedVdj: boolean; vdjRunning: boolean }> => {
+    ): Promise<{
+      savedDraft: boolean;
+      syncedVdj: boolean;
+      vdjRunning: boolean;
+      failed: boolean;
+      errorMessage?: string;
+    }> => {
       if (!window.vdjApi || !doc.lyrics || doc.lyrics.lines.length === 0) {
-        return { savedDraft: false, syncedVdj: false, vdjRunning: false };
+        return { savedDraft: false, syncedVdj: false, vdjRunning: false, failed: false };
       }
       const hasCustomLyrics =
         Boolean(doc.lyricsEdited) || (forceIfCustom && doc.lyrics.source !== 'vdj-extra-db');
       if (!hasCustomLyrics) {
-        return { savedDraft: false, syncedVdj: false, vdjRunning: false };
+        return { savedDraft: false, syncedVdj: false, vdjRunning: false, failed: false };
       }
       const vdjWordsText = serializeLyricsToVdjWords(doc.lyrics);
       if (!vdjWordsText) {
-        return { savedDraft: false, syncedVdj: false, vdjRunning: false };
+        return { savedDraft: false, syncedVdj: false, vdjRunning: false, failed: false };
       }
 
       // Sync directly to VirtualDJ extra.db (with automatic backup) — NEVER drops a `.lrc` file
       // next to the `.vdjedit` because same-name `.lrc` files make VirtualDJ treat the video as Karaoke!
       // If VirtualDJ is currently open, syncLyricsToVdj saves a private AppData draft safely.
       lyricsReqIdRef.current++;
-      const syncRes = await window.vdjApi.syncLyricsToVdj({
-        filePath: doc.source,
-        editFilePath: vdjEditPath,
-        audioSig: doc.meta.audioSig ?? doc.lyrics.audioSig,
-        existingDbPath: doc.lyrics.dbPath,
-        vdjWordsText,
-      });
-      refreshPendingDraftCount();
+      try {
+        const syncRes = await window.vdjApi.syncLyricsToVdj({
+          filePath: doc.source,
+          editFilePath: vdjEditPath,
+          audioSig: doc.meta.audioSig ?? doc.lyrics.audioSig,
+          existingDbPath: doc.lyrics.dbPath,
+          vdjWordsText,
+        });
+        refreshPendingDraftCount();
 
-      if (syncRes.ok) {
-        setDoc((prev) => ({
-          ...prev,
-          lyricsEdited: false,
-          lyrics: prev.lyrics
-            ? {
-                ...prev.lyrics,
-                source: 'vdj-extra-db',
-                audioSig: syncRes.audioSig ?? prev.lyrics.audioSig,
-                dbPath: syncRes.extraDbPath ?? prev.lyrics.dbPath,
-              }
-            : prev.lyrics,
-        }));
-        return { savedDraft: false, syncedVdj: true, vdjRunning: false };
+        if (syncRes.ok && syncRes.reason !== 'draft-saved') {
+          setDoc((prev) => ({
+            ...prev,
+            lyricsEdited: false,
+            lyrics: prev.lyrics
+              ? {
+                  ...prev.lyrics,
+                  source: 'vdj-extra-db',
+                  audioSig: syncRes.audioSig ?? prev.lyrics.audioSig,
+                  dbPath: syncRes.extraDbPath ?? prev.lyrics.dbPath,
+                }
+              : prev.lyrics,
+          }));
+          return { savedDraft: false, syncedVdj: true, vdjRunning: false, failed: false };
+        }
+
+        if (syncRes.reason && DRAFT_SAVED_REASONS.has(syncRes.reason)) {
+          setDoc((prev) => ({
+            ...prev,
+            lyricsEdited: false,
+          }));
+          return {
+            savedDraft: true,
+            syncedVdj: false,
+            vdjRunning: syncRes.reason === 'vdj-running',
+            failed: false,
+          };
+        }
+
+        return {
+          savedDraft: false,
+          syncedVdj: false,
+          vdjRunning: false,
+          failed: true,
+          errorMessage: syncRes.message || 'Failed to sync lyrics to VirtualDJ',
+        };
+      } catch (err) {
+        return {
+          savedDraft: false,
+          syncedVdj: false,
+          vdjRunning: false,
+          failed: true,
+          errorMessage: err instanceof Error ? err.message : 'Failed to sync lyrics to VirtualDJ',
+        };
       }
-
-      return {
-        savedDraft: true,
-        syncedVdj: false,
-        vdjRunning: syncRes.reason === 'vdj-running',
-      };
     },
     [doc.lyricsEdited, doc.lyrics, doc.source, doc.meta.audioSig, refreshPendingDraftCount]
   );
@@ -1274,51 +1394,59 @@ export const App: React.FC = () => {
       return 'failed';
     }
 
-    const res = await window.vdjApi.syncLyricsToVdj({
-      filePath: doc.source,
-      editFilePath: currentFilePath ?? undefined,
-      audioSig: doc.meta.audioSig ?? doc.lyrics.audioSig,
-      existingDbPath: doc.lyrics.dbPath,
-      vdjWordsText,
-    });
-    refreshPendingDraftCount();
+    try {
+      const res = await window.vdjApi.syncLyricsToVdj({
+        filePath: doc.source,
+        editFilePath: currentFilePath ?? undefined,
+        audioSig: doc.meta.audioSig ?? doc.lyrics.audioSig,
+        existingDbPath: doc.lyrics.dbPath,
+        vdjWordsText,
+      });
+      refreshPendingDraftCount();
 
-    if (!res.ok) {
-      showToast(res.message);
-      if (
-        res.reason === 'vdj-running' ||
-        res.reason === 'no-audiosig' ||
-        res.reason === 'no-db' ||
-        res.reason === 'db-busy'
-      ) {
+      if (!res.ok) {
+        showToast(res.message);
+        if (res.reason && DRAFT_SAVED_REASONS.has(res.reason)) {
+          setDoc((prev) => ({ ...prev, lyricsEdited: false }));
+          if (isLyricsOnlySong) setDirty(false);
+          return 'draft-saved';
+        }
+        return 'failed';
+      }
+
+      if (res.reason === 'draft-saved') {
+        showToast(res.message);
+        setDoc((prev) => ({ ...prev, lyricsEdited: false }));
         if (isLyricsOnlySong) setDirty(false);
         return 'draft-saved';
       }
+
+      lyricsReqIdRef.current++;
+      setDoc((prev) => ({
+        ...prev,
+        lyricsEdited: false,
+        lyrics: prev.lyrics
+          ? {
+              ...prev.lyrics,
+              source: 'vdj-extra-db',
+              audioSig: res.audioSig ?? prev.lyrics.audioSig,
+              dbPath: res.extraDbPath ?? prev.lyrics.dbPath,
+            }
+          : prev.lyrics,
+      }));
+      if (isLyricsOnlySong) setDirty(false);
+      const cleanedNote =
+        res.removedSidecarLrcCount && res.removedSidecarLrcCount > 0
+          ? ' • cleaned up sidecar .lrc so VDJ keeps it as Video'
+          : '';
+      showToast(
+        `Synced ${res.wordCount ?? doc.lyrics.words.length} lyric words to VirtualDJ extra.db (backup saved)${cleanedNote}`
+      );
+      return 'synced';
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to sync lyrics to VirtualDJ');
       return 'failed';
     }
-
-    lyricsReqIdRef.current++;
-    setDoc((prev) => ({
-      ...prev,
-      lyricsEdited: false,
-      lyrics: prev.lyrics
-        ? {
-            ...prev.lyrics,
-            source: 'vdj-extra-db',
-            audioSig: res.audioSig ?? prev.lyrics.audioSig,
-            dbPath: res.extraDbPath ?? prev.lyrics.dbPath,
-          }
-        : prev.lyrics,
-    }));
-    if (isLyricsOnlySong) setDirty(false);
-    const cleanedNote =
-      res.removedSidecarLrcCount && res.removedSidecarLrcCount > 0
-        ? ' • cleaned up sidecar .lrc so VDJ keeps it as Video'
-        : '';
-    showToast(
-      `Synced ${res.wordCount ?? doc.lyrics.words.length} lyric words to VirtualDJ extra.db (backup saved)${cleanedNote}`
-    );
-    return 'synced';
   }, [
     doc.lyrics,
     doc.source,
@@ -1331,20 +1459,31 @@ export const App: React.FC = () => {
 
   const handleSaveLyricsAndNext = useCallback(async () => {
     if (doc.lyrics && doc.lyrics.lines.length > 0) {
-      await handleSyncLyricsToVdj();
+      const outcome = await handleSyncLyricsToVdj();
+      if (outcome === 'failed') return;
     }
     if (librarySongIndex >= 0 && librarySongIndex + 1 < librarySongQueue.length) {
-      await handleOpenVdjSong(
-        librarySongQueue[librarySongIndex + 1],
-        librarySongQueue,
-        librarySongIndex + 1
-      );
+      if (isLyricsOnlySong) {
+        await performOpenVdjSong(
+          librarySongQueue[librarySongIndex + 1],
+          librarySongQueue,
+          librarySongIndex + 1
+        );
+      } else {
+        handleOpenVdjSong(
+          librarySongQueue[librarySongIndex + 1],
+          librarySongQueue,
+          librarySongIndex + 1
+        );
+      }
     }
   }, [
     doc.lyrics,
     handleSyncLyricsToVdj,
+    isLyricsOnlySong,
     librarySongIndex,
     librarySongQueue,
+    performOpenVdjSong,
     handleOpenVdjSong,
   ]);
 
@@ -1355,59 +1494,74 @@ export const App: React.FC = () => {
         showToast('No lyrics to export yet — add a lyric line on the LY lane first.');
         return;
       }
-      const defaultPath = currentFilePath
-        ? currentFilePath.replace(/\.[^.]+$/, '.lrc')
-        : doc.source
-          ? doc.source.replace(/\.[^.]+$/, '.lrc')
-          : 'lyrics.lrc';
-      const content = serializeLyricsToLrc(doc.lyrics, {
-        title: doc.meta.title,
-        artist: doc.meta.author,
-      });
-      const res = await window.vdjApi.saveLrcFile({ defaultPath, content });
-      if (!res) return;
-      const shortName = res.filePath.split(/[\\/]/).pop() ?? res.filePath;
-      showToast(`Exported ${shortName} (${doc.lyrics.lines.length} lines)`);
+      try {
+        const defaultPath = currentFilePath
+          ? currentFilePath.replace(/\.[^.]+$/, '.lrc')
+          : doc.source
+            ? doc.source.replace(/\.[^.]+$/, '.lrc')
+            : 'lyrics.lrc';
+        const content = serializeLyricsToLrc(doc.lyrics, {
+          title: doc.meta.title,
+          artist: doc.meta.author,
+        });
+        const res = await window.vdjApi.saveLrcFile({ defaultPath, content });
+        if (!res) return;
+        const shortName = res.filePath.split(/[\\/]/).pop() ?? res.filePath;
+        showToast(`Exported ${shortName} (${doc.lyrics.lines.length} lines)`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to export .lrc file');
+      }
     },
     [doc.lyrics, doc.source, doc.meta.title, doc.meta.author, currentFilePath, showToast]
   );
 
   const handleSaveAs = useCallback(async (): Promise<boolean> => {
     if (!window.vdjApi) return false;
-    const defaultPath =
-      currentFilePath ??
-      (doc.source
-        ? doc.source.replace(/\.[^.]+$/, ' (Video Edit).vdjedit')
-        : 'Untitled.vdjedit');
-    const picked = await window.vdjApi.pickSaveVdjEditPath({ defaultPath });
-    if (!picked) return false;
+    try {
+      const defaultPath =
+        currentFilePath ??
+        (doc.source
+          ? doc.source.replace(/\.[^.]+$/, ' (Video Edit).vdjedit')
+          : 'Untitled.vdjedit');
+      const picked = await window.vdjApi.pickSaveVdjEditPath({ defaultPath });
+      if (!picked) return false;
 
-    const { xml, updatedDbi, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount } =
-      await prepareXmlForSave(picked.filePath);
-    await window.vdjApi.writeTextFile({ filePath: picked.filePath, content: xml });
-    const lyricsSave = await saveSidecarLrcIfEdited(picked.filePath, true);
-    if (updatedDbi) {
-      const parsedMeta = parseDbiMetadata(updatedDbi);
-      setDoc((prev) => ({
-        ...prev,
-        rawDbiXml: updatedDbi,
-        meta: { ...prev.meta, ...parsedMeta, cues: parsedMeta.cues },
-      }));
+      const { xml, updatedDbi, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount } =
+        await prepareXmlForSave(picked.filePath);
+      await window.vdjApi.writeTextFile({ filePath: picked.filePath, content: xml });
+      const lyricsSave = await saveSidecarLrcIfEdited(picked.filePath, true);
+      if (updatedDbi) {
+        const parsedMeta = parseDbiMetadata(updatedDbi);
+        setDoc((prev) => ({
+          ...prev,
+          rawDbiXml: updatedDbi,
+          meta: { ...prev.meta, ...parsedMeta, cues: parsedMeta.cues },
+        }));
+      }
+      setCurrentFilePath(picked.filePath);
+      setDirty(false);
+      const shortName = picked.filePath.split(/[\\/]/).pop() ?? picked.filePath;
+      if (lyricsSave.failed) {
+        showToast(
+          `Saved ${shortName}, but lyrics sync failed: ${lyricsSave.errorMessage ?? 'Unknown error'}`
+        );
+        return false;
+      }
+      const lyricsSuffix = lyricsSave.syncedVdj
+        ? ' + synced lyrics to VDJ extra.db'
+        : lyricsSave.vdjRunning
+          ? ' • lyric draft saved (close VDJ & click Sync VDJ)'
+          : lyricsSave.savedDraft
+            ? ' • lyric draft saved'
+            : '';
+      showToast(
+        `${formatSaveToast(shortName, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount)}${lyricsSuffix}`
+      );
+      return true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save .vdjedit file');
+      return false;
     }
-    setCurrentFilePath(picked.filePath);
-    setDirty(false);
-    const shortName = picked.filePath.split(/[\\/]/).pop() ?? picked.filePath;
-    const lyricsSuffix = lyricsSave.syncedVdj
-      ? ' + synced lyrics to VDJ extra.db'
-      : lyricsSave.vdjRunning
-        ? ' • lyric draft saved (close VDJ & click Sync VDJ)'
-        : lyricsSave.savedDraft
-          ? ' • lyric draft saved'
-          : '';
-    showToast(
-      `${formatSaveToast(shortName, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount)}${lyricsSuffix}`
-    );
-    return true;
   }, [
     doc.source,
     currentFilePath,
@@ -1426,31 +1580,42 @@ export const App: React.FC = () => {
       }
       return await handleSaveAs();
     }
-    const { xml, updatedDbi, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount } =
-      await prepareXmlForSave(currentFilePath);
-    await window.vdjApi.writeTextFile({ filePath: currentFilePath, content: xml });
-    const lyricsSave = await saveSidecarLrcIfEdited(currentFilePath);
-    if (updatedDbi) {
-      const parsedMeta = parseDbiMetadata(updatedDbi);
-      setDoc((prev) => ({
-        ...prev,
-        rawDbiXml: updatedDbi,
-        meta: { ...prev.meta, ...parsedMeta, cues: parsedMeta.cues },
-      }));
+    try {
+      const { xml, updatedDbi, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount } =
+        await prepareXmlForSave(currentFilePath);
+      await window.vdjApi.writeTextFile({ filePath: currentFilePath, content: xml });
+      const lyricsSave = await saveSidecarLrcIfEdited(currentFilePath);
+      if (updatedDbi) {
+        const parsedMeta = parseDbiMetadata(updatedDbi);
+        setDoc((prev) => ({
+          ...prev,
+          rawDbiXml: updatedDbi,
+          meta: { ...prev.meta, ...parsedMeta, cues: parsedMeta.cues },
+        }));
+      }
+      setDirty(false);
+      const shortName = currentFilePath.split(/[\\/]/).pop() ?? currentFilePath;
+      if (lyricsSave.failed) {
+        showToast(
+          `Saved ${shortName}, but lyrics sync failed: ${lyricsSave.errorMessage ?? 'Unknown error'}`
+        );
+        return false;
+      }
+      const lyricsSuffix = lyricsSave.syncedVdj
+        ? ' + synced lyrics to VDJ extra.db'
+        : lyricsSave.vdjRunning
+          ? ' • lyric draft saved (close VDJ & click Sync VDJ)'
+          : lyricsSave.savedDraft
+            ? ' • lyric draft saved'
+            : '';
+      showToast(
+        `${formatSaveToast(shortName, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount)}${lyricsSuffix}`
+      );
+      return true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save .vdjedit file');
+      return false;
     }
-    setDirty(false);
-    const shortName = currentFilePath.split(/[\\/]/).pop() ?? currentFilePath;
-    const lyricsSuffix = lyricsSave.syncedVdj
-      ? ' + synced lyrics to VDJ extra.db'
-      : lyricsSave.vdjRunning
-        ? ' • lyric draft saved (close VDJ & click Sync VDJ)'
-        : lyricsSave.savedDraft
-          ? ' • lyric draft saved'
-          : '';
-    showToast(
-      `${formatSaveToast(shortName, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount)}${lyricsSuffix}`
-    );
-    return true;
   }, [
     currentFilePath,
     isLyricsOnlySong,
@@ -1463,34 +1628,33 @@ export const App: React.FC = () => {
   ]);
 
   const handleRequestExit = useCallback(() => {
-    if (!hasUnsavedChangesRef.current) {
-      if (window.vdjApi?.confirmCloseWindow) {
-        void window.vdjApi.confirmCloseWindow().catch(() => {});
-      } else {
-        window.close();
-      }
-      return;
-    }
-    setShowExitConfirmModal(true);
-  }, []);
+    guardUnsaved({ kind: 'exit' });
+  }, [guardUnsaved]);
 
-  const handleSaveAndExit = useCallback(async () => {
+  const handleSaveAndContinue = useCallback(async () => {
+    const action = pendingUnsavedAction;
+    if (!action) return;
     setSavingBeforeExit(true);
     try {
       const saved = await handleSave();
-      setShowExitConfirmModal(false);
       if (saved) {
-        await window.vdjApi?.confirmCloseWindow();
+        setPendingUnsavedAction(null);
+        await executePendingAction(action);
       }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save changes');
     } finally {
       setSavingBeforeExit(false);
     }
-  }, [handleSave]);
+  }, [pendingUnsavedAction, handleSave, executePendingAction, showToast]);
 
-  const handleDiscardAndExit = useCallback(() => {
-    setShowExitConfirmModal(false);
-    void window.vdjApi?.confirmCloseWindow().catch(() => {});
-  }, []);
+  const handleDiscardAndContinue = useCallback(() => {
+    const action = pendingUnsavedAction;
+    setPendingUnsavedAction(null);
+    if (action) {
+      void executePendingAction(action);
+    }
+  }, [pendingUnsavedAction, executePendingAction]);
 
   useEffect(() => {
     if (!window.vdjApi?.onCloseRequested) return;
@@ -1512,46 +1676,56 @@ export const App: React.FC = () => {
   // imports every updated Remix Point & Video FX Action POI from <dbi>!
   const handleSaveNewVersion = useCallback(async () => {
     if (!window.vdjApi) return;
-    const basePath =
-      currentFilePath ??
-      (doc.source ? doc.source.replace(/\.[^.]+$/, ' (SOUP! Video Edit).vdjedit') : null);
-    if (!basePath) {
-      await handleSaveAs();
-      return;
-    }
+    try {
+      const basePath =
+        currentFilePath ??
+        (doc.source ? doc.source.replace(/\.[^.]+$/, ' (SOUP! Video Edit).vdjedit') : null);
+      if (!basePath) {
+        await handleSaveAs();
+        return;
+      }
 
-    let { nextPath } = computeNextVersionedPath(basePath);
-    for (let attempt = 0; attempt < 50; attempt++) {
-      const st = await window.vdjApi.statFile(nextPath);
-      if (!st.exists) break;
-      nextPath = computeNextVersionedPath(nextPath).nextPath;
-    }
+      let { nextPath } = computeNextVersionedPath(basePath);
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const st = await window.vdjApi.statFile(nextPath);
+        if (!st.exists) break;
+        nextPath = computeNextVersionedPath(nextPath).nextPath;
+      }
 
-    const { xml, updatedDbi, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount } =
-      await prepareXmlForSave(nextPath);
-    await window.vdjApi.writeTextFile({ filePath: nextPath, content: xml });
-    const lyricsSave = await saveSidecarLrcIfEdited(nextPath, true);
-    if (updatedDbi) {
-      const parsedMeta = parseDbiMetadata(updatedDbi);
-      setDoc((prev) => ({
-        ...prev,
-        rawDbiXml: updatedDbi,
-        meta: { ...prev.meta, ...parsedMeta, cues: parsedMeta.cues },
-      }));
+      const { xml, updatedDbi, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount } =
+        await prepareXmlForSave(nextPath);
+      await window.vdjApi.writeTextFile({ filePath: nextPath, content: xml });
+      const lyricsSave = await saveSidecarLrcIfEdited(nextPath, true);
+      if (updatedDbi) {
+        const parsedMeta = parseDbiMetadata(updatedDbi);
+        setDoc((prev) => ({
+          ...prev,
+          rawDbiXml: updatedDbi,
+          meta: { ...prev.meta, ...parsedMeta, cues: parsedMeta.cues },
+        }));
+      }
+      setCurrentFilePath(nextPath);
+      setDirty(false);
+      const shortName = nextPath.split(/[\\/]/).pop() ?? nextPath;
+      if (lyricsSave.failed) {
+        showToast(
+          `Saved ${shortName}, but lyrics sync failed: ${lyricsSave.errorMessage ?? 'Unknown error'}`
+        );
+        return;
+      }
+      const lyricsSuffix = lyricsSave.syncedVdj
+        ? ' + synced lyrics to VDJ extra.db'
+        : lyricsSave.vdjRunning
+          ? ' • lyric draft saved (close VDJ & click Sync VDJ)'
+          : lyricsSave.savedDraft
+            ? ' • lyric draft saved'
+            : '';
+      showToast(
+        `${formatSaveToast(shortName, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount)}${lyricsSuffix} • Fresh file for VDJ import`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save new version');
     }
-    setCurrentFilePath(nextPath);
-    setDirty(false);
-    const shortName = nextPath.split(/[\\/]/).pop() ?? nextPath;
-    const lyricsSuffix = lyricsSave.syncedVdj
-      ? ' + synced lyrics to VDJ extra.db'
-      : lyricsSave.vdjRunning
-        ? ' • lyric draft saved (close VDJ & click Sync VDJ)'
-        : lyricsSave.savedDraft
-          ? ' • lyric draft saved'
-          : '';
-    showToast(
-      `${formatSaveToast(shortName, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount)}${lyricsSuffix} • Fresh file for VDJ import`
-    );
   }, [
     currentFilePath,
     doc.source,
@@ -2289,7 +2463,20 @@ export const App: React.FC = () => {
   );
 
   const handleApplyAcquiredLyrics = useCallback(
-    (rawText: string, source: 'online' | 'ai-whisper', label: string) => {
+    (
+      rawText: string,
+      source: 'online' | 'ai-whisper',
+      label: string,
+      targetFilePath?: string
+    ) => {
+      if (
+        targetFilePath &&
+        docSourceRef.current &&
+        targetFilePath.toLowerCase() !== docSourceRef.current.toLowerCase()
+      ) {
+        showToast('Ignored lyrics result for a previously closed song.');
+        return;
+      }
       const parsed = parseVdjLyricsText(rawText);
       if (parsed.lines.length === 0) {
         showToast('No timed lyric lines were found.');
@@ -2313,7 +2500,15 @@ export const App: React.FC = () => {
   );
 
   const handleApplyPlainLyrics = useCallback(
-    (plainText: string, label: string) => {
+    (plainText: string, label: string, targetFilePath?: string) => {
+      if (
+        targetFilePath &&
+        docSourceRef.current &&
+        targetFilePath.toLowerCase() !== docSourceRef.current.toLowerCase()
+      ) {
+        showToast('Ignored lyrics result for a previously closed song.');
+        return;
+      }
       const data = parsePlainLyricsToLines(plainText, sourceDuration);
       if (data.lines.length === 0) {
         showToast('No lyric lines found.');
@@ -3075,6 +3270,16 @@ export const App: React.FC = () => {
     ]
   );
 
+  const anyModalOpen = Boolean(
+    pendingUnsavedAction ||
+      showXmlModal ||
+      showLibraryModal ||
+      showManualModal ||
+      showCacheModal ||
+      showUpdatesModal ||
+      lyricsAcquireModalTab
+  );
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -3097,8 +3302,8 @@ export const App: React.FC = () => {
         return;
       }
       if (e.key === 'Escape') {
-        if (showExitConfirmModal) {
-          if (!savingBeforeExit) setShowExitConfirmModal(false);
+        if (pendingUnsavedAction) {
+          if (!savingBeforeExit) setPendingUnsavedAction(null);
           return;
         }
         setShowManualModal(false);
@@ -3109,6 +3314,18 @@ export const App: React.FC = () => {
         setLyricsAcquireModalTab(null);
         return;
       }
+
+      if (anyModalOpen) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (e.altKey) handleSaveNewVersion();
+        else if (e.shiftKey) handleSaveAs();
+        else handleSave();
+        return;
+      }
+
+      if (isInput) return;
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
@@ -3121,13 +3338,6 @@ export const App: React.FC = () => {
         handleRedo();
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        if (e.altKey) handleSaveNewVersion();
-        else if (e.shiftKey) handleSaveAs();
-        else handleSave();
-        return;
-      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
         e.preventDefault();
         handleOpen();
@@ -3138,8 +3348,6 @@ export const App: React.FC = () => {
         handleNew();
         return;
       }
-
-      if (isInput) return;
 
       // Standard timeline clip clipboard shortcuts: Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+D
       if (e.ctrlKey || e.metaKey) {
@@ -3229,7 +3437,8 @@ export const App: React.FC = () => {
     handleSplitAtPlayhead,
     handleDeleteSelection,
     beatDuration,
-    showExitConfirmModal,
+    anyModalOpen,
+    pendingUnsavedAction,
     savingBeforeExit,
   ]);
 
@@ -3437,7 +3646,7 @@ export const App: React.FC = () => {
         pendingDraftCount={pendingDraftCount}
         onStepSongQueue={handleStepSongQueue}
         onSaveLyricsAndNext={handleSaveLyricsAndNext}
-        dirty={dirty}
+        dirty={hasUnsavedChanges}
         bpm={bpm}
         snapDivision={snapDivision}
         sourceDuration={sourceDuration}
@@ -3889,7 +4098,7 @@ export const App: React.FC = () => {
         )}
       </Suspense>
 
-      {showExitConfirmModal && (() => {
+      {pendingUnsavedAction && (() => {
         const activeDisplayTitle = currentFilePath
           ? (currentFilePath.split(/[\\/]/).pop() ?? currentFilePath)
           : doc.source
@@ -3897,20 +4106,38 @@ export const App: React.FC = () => {
               ? `${doc.meta.author ? `${doc.meta.author} — ` : ''}${doc.meta.title}`
               : (doc.source.split(/[\\/]/).pop() ?? doc.source)
             : 'Untitled.vdjedit';
+        const isExit = pendingUnsavedAction.kind === 'exit';
+        const actionPhrase =
+          pendingUnsavedAction.kind === 'exit'
+            ? 'exiting'
+            : pendingUnsavedAction.kind === 'new'
+              ? 'starting a new project'
+              : pendingUnsavedAction.kind === 'open-song'
+                ? 'switching songs'
+                : 'opening another project';
+        const actionVerb =
+          pendingUnsavedAction.kind === 'exit'
+            ? 'Exit'
+            : pendingUnsavedAction.kind === 'new'
+              ? 'Continue'
+              : pendingUnsavedAction.kind === 'open-song'
+                ? 'Switch'
+                : 'Open';
         return (
           <ExitConfirmModal
             title={isLyricsOnlySong ? 'Unsaved Lyrics Changes' : 'Unsaved Project Changes'}
             message={
               isLyricsOnlySong
-                ? `You have unsaved lyrics changes for "${activeDisplayTitle}". Save them to VirtualDJ extra.db (or as a pending draft if VirtualDJ is running) before exiting?`
-                : `You have unsaved changes in "${activeDisplayTitle}". Save before exiting?`
+                ? `You have unsaved lyrics changes for "${activeDisplayTitle}". Save them to VirtualDJ extra.db (or as a pending draft if VirtualDJ is running) before ${actionPhrase}?`
+                : `You have unsaved changes in "${activeDisplayTitle}". Save before ${actionPhrase}?`
             }
-            saveLabel={isLyricsOnlySong ? 'Save Lyrics & Exit' : 'Save & Exit'}
+            saveLabel={isLyricsOnlySong ? `Save Lyrics & ${actionVerb}` : `Save & ${actionVerb}`}
+            discardLabel={isExit ? 'Exit Without Saving' : 'Discard Changes'}
             saving={savingBeforeExit}
-            onSaveAndExit={() => void handleSaveAndExit()}
-            onDiscardAndExit={handleDiscardAndExit}
+            onSaveAndExit={() => void handleSaveAndContinue()}
+            onDiscardAndExit={handleDiscardAndContinue}
             onCancel={() => {
-              if (!savingBeforeExit) setShowExitConfirmModal(false);
+              if (!savingBeforeExit) setPendingUnsavedAction(null);
             }}
           />
         );

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Cloud,
@@ -85,8 +85,13 @@ interface LyricsAcquireModalProps {
   title?: string;
   duration?: number;
   stemBundle?: StemBundleEntry | null;
-  onApplySyncedLyrics: (rawText: string, source: 'online' | 'ai-whisper', label: string) => void;
-  onApplyPlainLyrics: (plainText: string, label: string) => void;
+  onApplySyncedLyrics: (
+    rawText: string,
+    source: 'online' | 'ai-whisper',
+    label: string,
+    targetFilePath?: string
+  ) => void;
+  onApplyPlainLyrics: (plainText: string, label: string, targetFilePath?: string) => void;
   onClose: () => void;
 }
 
@@ -103,6 +108,14 @@ export const LyricsAcquireModal: React.FC<LyricsAcquireModalProps> = ({
 }) => {
   const [tab, setTab] = useState<'online' | 'ai'>(initialTab);
   const [config, setConfig] = useState<AiLyricsConfig>(() => loadAiLyricsConfig());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Online LRCLIB state
   const fileName = filePath ? filePath.split(/[\\/]/).pop() ?? filePath : '';
@@ -136,11 +149,13 @@ export const LyricsAcquireModal: React.FC<LyricsAcquireModalProps> = ({
     setLoadingStatus(true);
     try {
       const st = await window.vdjApi.getAiLyricsStatus();
+      if (!mountedRef.current) return;
       setAiStatus(st);
     } catch (err) {
+      if (!mountedRef.current) return;
       setAiError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoadingStatus(false);
+      if (mountedRef.current) setLoadingStatus(false);
     }
   };
 
@@ -155,15 +170,17 @@ export const LyricsAcquireModal: React.FC<LyricsAcquireModalProps> = ({
         fileName: fileName || undefined,
         duration: duration && duration > 0 ? duration : undefined,
       });
+      if (!mountedRef.current) return;
       setCandidates(res);
       setSelectedCandId(res[0]?.id ?? null);
       if (res.length === 0) {
         setSearchError('No matching lyrics found on LRCLIB — try simplifying the title or switch to AI Transcribe.');
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       setSearchError(err instanceof Error ? err.message : String(err));
     } finally {
-      setSearching(false);
+      if (mountedRef.current) setSearching(false);
     }
   };
 
@@ -227,12 +244,13 @@ export const LyricsAcquireModal: React.FC<LyricsAcquireModalProps> = ({
 
   const handleTranscribe = async () => {
     if (!window.vdjApi || !filePath) return;
+    const requestFilePath = filePath;
     setAiError(null);
     setTranscribing(true);
     setTranscribeProgress({ percent: 2, stage: 'preparing', message: 'Starting transcription…' });
     try {
       const res = await window.vdjApi.transcribeTrackLyrics({
-        filePath,
+        filePath: requestFilePath,
         provider: config.provider,
         modelId: config.modelId,
         useGpu: config.useGpu,
@@ -244,12 +262,14 @@ export const LyricsAcquireModal: React.FC<LyricsAcquireModalProps> = ({
         cloudModel: config.cloudModel,
         cloudApiKey: config.cloudApiKey,
       });
-      onApplySyncedLyrics(res.vdjWordsText, 'ai-whisper', res.message);
+      if (!mountedRef.current) return;
+      onApplySyncedLyrics(res.vdjWordsText, 'ai-whisper', res.message, requestFilePath);
       onClose();
     } catch (err) {
+      if (!mountedRef.current) return;
       setAiError(err instanceof Error ? err.message : String(err));
     } finally {
-      setTranscribing(false);
+      if (mountedRef.current) setTranscribing(false);
     }
   };
 
@@ -388,7 +408,8 @@ export const LyricsAcquireModal: React.FC<LyricsAcquireModalProps> = ({
                             onApplySyncedLyrics(
                               selectedCandidate.syncedLyrics!,
                               'online',
-                              `Loaded synced lyrics from LRCLIB (${selectedCandidate.artistName} — ${selectedCandidate.trackName})`
+                              `Loaded synced lyrics from LRCLIB (${selectedCandidate.artistName} — ${selectedCandidate.trackName})`,
+                              filePath
                             );
                             onClose();
                           }}
@@ -415,7 +436,8 @@ export const LyricsAcquireModal: React.FC<LyricsAcquireModalProps> = ({
                             onClick={() => {
                               onApplyPlainLyrics(
                                 selectedCandidate.plainLyrics!,
-                                `Imported plain lyrics from LRCLIB (${selectedCandidate.trackName})`
+                                `Imported plain lyrics from LRCLIB (${selectedCandidate.trackName})`,
+                                filePath
                               );
                               onClose();
                             }}
