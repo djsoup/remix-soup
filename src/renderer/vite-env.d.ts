@@ -157,6 +157,8 @@ export interface VdjDesktopApi {
   toggleFullscreen: () => Promise<boolean>;
   minimizeWindow: () => Promise<void>;
   closeWindow: () => Promise<void>;
+  confirmCloseWindow: () => Promise<void>;
+  onCloseRequested: (callback: () => void) => () => void;
   onFullscreenChanged: (callback: (isFs: boolean) => void) => () => void;
 }
 

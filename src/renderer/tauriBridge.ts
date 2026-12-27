@@ -245,6 +245,11 @@ export function installTauriVdjApi(): void {
 
     closeWindow: () => invokeTauri<void>('window_close'),
 
+    confirmCloseWindow: () => invokeTauri<void>('window_confirm_close'),
+
+    onCloseRequested: (callback) =>
+      subscribeTauriEvent<void>('app://close-requested', callback),
+
     onFullscreenChanged: (callback) =>
       subscribeTauriEvent<boolean>('window:fullscreenChanged', (isFs) => callback(Boolean(isFs))),
   };

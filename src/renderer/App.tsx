@@ -104,6 +104,7 @@ import {
   ProjectLoadingBar,
   type ProjectOpeningState,
 } from './components/ProjectLoadingBar';
+import { ExitConfirmModal } from './components/ExitConfirmModal';
 
 const XmlModal = lazy(() =>
   import('./components/XmlModal').then((m) => ({ default: m.XmlModal }))
@@ -152,6 +153,19 @@ export const App: React.FC = () => {
   const [future, setFuture] = useState<VdjEditDocument[]>([]);
   const [currentFilePath, setCurrentFilePath] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [showExitConfirmModal, setShowExitConfirmModal] = useState(false);
+  const [savingBeforeExit, setSavingBeforeExit] = useState(false);
+
+  const isLyricsOnlySong =
+    !currentFilePath &&
+    Boolean(doc.source) &&
+    doc.videoClips.length === 0 &&
+    doc.audioEdits.length === 0 &&
+    (doc.videoFxClips?.length ?? 0) === 0 &&
+    (doc.lyrics?.lines.length ?? 0) > 0;
+  const hasUnsavedChanges = dirty || Boolean(doc.lyricsEdited);
+  const hasUnsavedChangesRef = useRef(false);
+  hasUnsavedChangesRef.current = hasUnsavedChanges;
 
   const [videoLayers, setVideoLayers] = useState<VideoLayerState[]>(() =>
     buildDefaultLayers(2)
@@ -1248,16 +1262,16 @@ export const App: React.FC = () => {
     [doc.lyricsEdited, doc.lyrics, doc.source, doc.meta.audioSig, refreshPendingDraftCount]
   );
 
-  const handleSyncLyricsToVdj = useCallback(async () => {
-    if (!window.vdjApi) return;
+  const handleSyncLyricsToVdj = useCallback(async (): Promise<'synced' | 'draft-saved' | 'failed'> => {
+    if (!window.vdjApi) return 'failed';
     if (!doc.lyrics || doc.lyrics.lines.length === 0) {
       showToast('No lyrics to sync — add or load lyrics on the LY lane first.');
-      return;
+      return 'failed';
     }
     const vdjWordsText = serializeLyricsToVdjWords(doc.lyrics);
     if (!vdjWordsText) {
       showToast('No lyric words to sync to VirtualDJ.');
-      return;
+      return 'failed';
     }
 
     const res = await window.vdjApi.syncLyricsToVdj({
@@ -1271,7 +1285,16 @@ export const App: React.FC = () => {
 
     if (!res.ok) {
       showToast(res.message);
-      return;
+      if (
+        res.reason === 'vdj-running' ||
+        res.reason === 'no-audiosig' ||
+        res.reason === 'no-db' ||
+        res.reason === 'db-busy'
+      ) {
+        if (isLyricsOnlySong) setDirty(false);
+        return 'draft-saved';
+      }
+      return 'failed';
     }
 
     lyricsReqIdRef.current++;
@@ -1287,6 +1310,7 @@ export const App: React.FC = () => {
           }
         : prev.lyrics,
     }));
+    if (isLyricsOnlySong) setDirty(false);
     const cleanedNote =
       res.removedSidecarLrcCount && res.removedSidecarLrcCount > 0
         ? ' • cleaned up sidecar .lrc so VDJ keeps it as Video'
@@ -1294,11 +1318,13 @@ export const App: React.FC = () => {
     showToast(
       `Synced ${res.wordCount ?? doc.lyrics.words.length} lyric words to VirtualDJ extra.db (backup saved)${cleanedNote}`
     );
+    return 'synced';
   }, [
     doc.lyrics,
     doc.source,
     doc.meta.audioSig,
     currentFilePath,
+    isLyricsOnlySong,
     showToast,
     refreshPendingDraftCount,
   ]);
@@ -1346,15 +1372,15 @@ export const App: React.FC = () => {
     [doc.lyrics, doc.source, doc.meta.title, doc.meta.author, currentFilePath, showToast]
   );
 
-  const handleSaveAs = useCallback(async () => {
-    if (!window.vdjApi) return;
+  const handleSaveAs = useCallback(async (): Promise<boolean> => {
+    if (!window.vdjApi) return false;
     const defaultPath =
       currentFilePath ??
       (doc.source
         ? doc.source.replace(/\.[^.]+$/, ' (Video Edit).vdjedit')
         : 'Untitled.vdjedit');
     const picked = await window.vdjApi.pickSaveVdjEditPath({ defaultPath });
-    if (!picked) return;
+    if (!picked) return false;
 
     const { xml, updatedDbi, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount } =
       await prepareXmlForSave(picked.filePath);
@@ -1381,6 +1407,7 @@ export const App: React.FC = () => {
     showToast(
       `${formatSaveToast(shortName, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount)}${lyricsSuffix}`
     );
+    return true;
   }, [
     doc.source,
     currentFilePath,
@@ -1390,21 +1417,14 @@ export const App: React.FC = () => {
     showToast,
   ]);
 
-  const handleSave = useCallback(async () => {
-    if (!window.vdjApi) return;
+  const handleSave = useCallback(async (): Promise<boolean> => {
+    if (!window.vdjApi) return false;
     if (!currentFilePath) {
-      if (
-        doc.source &&
-        doc.videoClips.length === 0 &&
-        doc.audioEdits.length === 0 &&
-        (doc.videoFxClips?.length ?? 0) === 0 &&
-        (doc.lyrics?.lines.length ?? 0) > 0
-      ) {
-        await handleSyncLyricsToVdj();
-        return;
+      if (isLyricsOnlySong) {
+        const outcome = await handleSyncLyricsToVdj();
+        return outcome !== 'failed';
       }
-      await handleSaveAs();
-      return;
+      return await handleSaveAs();
     }
     const { xml, updatedDbi, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount } =
       await prepareXmlForSave(currentFilePath);
@@ -1430,13 +1450,10 @@ export const App: React.FC = () => {
     showToast(
       `${formatSaveToast(shortName, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount)}${lyricsSuffix}`
     );
+    return true;
   }, [
     currentFilePath,
-    doc.source,
-    doc.videoClips.length,
-    doc.audioEdits.length,
-    doc.videoFxClips,
-    doc.lyrics,
+    isLyricsOnlySong,
     handleSyncLyricsToVdj,
     handleSaveAs,
     prepareXmlForSave,
@@ -1444,6 +1461,52 @@ export const App: React.FC = () => {
     formatSaveToast,
     showToast,
   ]);
+
+  const handleRequestExit = useCallback(() => {
+    if (!hasUnsavedChangesRef.current) {
+      if (window.vdjApi?.confirmCloseWindow) {
+        void window.vdjApi.confirmCloseWindow().catch(() => {});
+      } else {
+        window.close();
+      }
+      return;
+    }
+    setShowExitConfirmModal(true);
+  }, []);
+
+  const handleSaveAndExit = useCallback(async () => {
+    setSavingBeforeExit(true);
+    try {
+      const saved = await handleSave();
+      setShowExitConfirmModal(false);
+      if (saved) {
+        await window.vdjApi?.confirmCloseWindow();
+      }
+    } finally {
+      setSavingBeforeExit(false);
+    }
+  }, [handleSave]);
+
+  const handleDiscardAndExit = useCallback(() => {
+    setShowExitConfirmModal(false);
+    void window.vdjApi?.confirmCloseWindow().catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!window.vdjApi?.onCloseRequested) return;
+    return window.vdjApi.onCloseRequested(handleRequestExit);
+  }, [handleRequestExit]);
+
+  useEffect(() => {
+    if (IS_TAURI) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!hasUnsavedChangesRef.current) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, []);
 
   // Save as an auto-incremented brand-new filename (v2, v3, ...) so VirtualDJ immediately
   // imports every updated Remix Point & Video FX Action POI from <dbi>!
@@ -3034,6 +3097,10 @@ export const App: React.FC = () => {
         return;
       }
       if (e.key === 'Escape') {
+        if (showExitConfirmModal) {
+          if (!savingBeforeExit) setShowExitConfirmModal(false);
+          return;
+        }
         setShowManualModal(false);
         setShowXmlModal(false);
         setShowLibraryModal(false);
@@ -3162,6 +3229,8 @@ export const App: React.FC = () => {
     handleSplitAtPlayhead,
     handleDeleteSelection,
     beatDuration,
+    showExitConfirmModal,
+    savingBeforeExit,
   ]);
 
   const activeSourceBinItem =
@@ -3407,9 +3476,7 @@ export const App: React.FC = () => {
         onMinimizeWindow={() => {
           window.vdjApi?.minimizeWindow().catch(() => {});
         }}
-        onCloseWindow={() => {
-          window.vdjApi?.closeWindow().catch(() => {});
-        }}
+        onCloseWindow={handleRequestExit}
       />
 
       <ProjectLoadingBar
@@ -3821,6 +3888,33 @@ export const App: React.FC = () => {
           />
         )}
       </Suspense>
+
+      {showExitConfirmModal && (() => {
+        const activeDisplayTitle = currentFilePath
+          ? (currentFilePath.split(/[\\/]/).pop() ?? currentFilePath)
+          : doc.source
+            ? doc.meta.title
+              ? `${doc.meta.author ? `${doc.meta.author} — ` : ''}${doc.meta.title}`
+              : (doc.source.split(/[\\/]/).pop() ?? doc.source)
+            : 'Untitled.vdjedit';
+        return (
+          <ExitConfirmModal
+            title={isLyricsOnlySong ? 'Unsaved Lyrics Changes' : 'Unsaved Project Changes'}
+            message={
+              isLyricsOnlySong
+                ? `You have unsaved lyrics changes for "${activeDisplayTitle}". Save them to VirtualDJ extra.db (or as a pending draft if VirtualDJ is running) before exiting?`
+                : `You have unsaved changes in "${activeDisplayTitle}". Save before exiting?`
+            }
+            saveLabel={isLyricsOnlySong ? 'Save Lyrics & Exit' : 'Save & Exit'}
+            saving={savingBeforeExit}
+            onSaveAndExit={() => void handleSaveAndExit()}
+            onDiscardAndExit={handleDiscardAndExit}
+            onCancel={() => {
+              if (!savingBeforeExit) setShowExitConfirmModal(false);
+            }}
+          />
+        );
+      })()}
 
       {toast && <div className="toast">{toast}</div>}
     </div>
