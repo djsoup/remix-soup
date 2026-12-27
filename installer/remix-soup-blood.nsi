@@ -1,4 +1,4 @@
-; Remix Soup (Blood Edition) — Per-User Windows Installer (NSIS 3.x)
+; Remix Soup (Blood Edition) - Per-User Windows Installer (NSIS 3.x)
 ; Uses only stock MUI2.nsh and FileFunc.nsh (no third-party plugins).
 
 Unicode True

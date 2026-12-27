@@ -80,7 +80,8 @@ if ($env:LOCALAPPDATA) { $NsisCandidates += Join-Path $env:LOCALAPPDATA 'tauri\N
 $NsisCandidates += 'C:\Program Files (x86)\NSIS'
 $NsisCandidates += 'C:\Program Files\NSIS'
 $NsisDir = Resolve-ToolDir -ExeName 'makensis.exe' -EnvOverride $env:NSIS_MAKENSIS -CandidateDirs $NsisCandidates -WildcardExes @(
-    'C:\Users\*\AppData\Local\tauri\NSIS\makensis.exe'
+    'C:\Users\*\AppData\Local\tauri\NSIS\makensis.exe',
+    'C:\Users\*\AppData\Local\Programs\NSIS\makensis.exe'
 )
 if (-not $NsisDir) {
     throw 'makensis.exe not found. Install NSIS 3.x or set NSIS_MAKENSIS.'
@@ -132,8 +133,15 @@ try {
     }
 
     Write-Host '[blood-release] Smoke-testing remix-soup-blood.exe --help...'
-    $helpOut = (& $serverExe --help 2>&1 | Out-String)
-    if ($LASTEXITCODE -ne 0) { throw "remix-soup-blood.exe --help failed with exit code $LASTEXITCODE" }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $helpOut = (& $serverExe --help 2>&1 | Out-String)
+        $helpCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if ($helpCode -ne 0) { throw "remix-soup-blood.exe --help failed with exit code $helpCode" }
     if (-not $SkipStamp) {
         if ($helpOut -notmatch [regex]::Escape("v$Version-blood")) {
             throw "Unexpected --help version output:`n$helpOut"
@@ -153,7 +161,7 @@ try {
     Copy-Item $iconPath (Join-Path $stageDir 'icon.ico') -Force
 
     $readmeLines = @(
-        "Remix Soup (Blood Edition) — $Tag",
+        "Remix Soup (Blood Edition) - $Tag",
         "====================================",
         "",
         "Usage:",
