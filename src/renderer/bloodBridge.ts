@@ -35,6 +35,7 @@ function getBloodConfig(): BloodBootstrapConfig | null {
     apiBase: cfg.apiBase.replace(/\/+$/, ''),
     mediaBase: (cfg.mediaBase || cfg.apiBase).replace(/\/+$/, ''),
     token: fallbackToken,
+    queryToken: cfg.queryToken ?? fallbackToken,
     version: cfg.version || '1.0.0-blood',
   };
 }
@@ -86,10 +87,10 @@ const boundEventNames = new Set<string>();
 
 function ensureEventSource(): EventSource | null {
   const cfg = getBloodConfig();
-  if (!cfg || !cfg.token || typeof EventSource === 'undefined') return null;
+  if (!cfg || !(cfg.queryToken || cfg.token) || typeof EventSource === 'undefined') return null;
   if (sharedEventSource) return sharedEventSource;
 
-  const url = `${cfg.apiBase}/events?token=${encodeURIComponent(cfg.token)}`;
+  const url = `${cfg.apiBase}/events?token=${encodeURIComponent(cfg.queryToken || cfg.token)}`;
   const es = new EventSource(url);
   sharedEventSource = es;
 
@@ -285,7 +286,7 @@ export function installBloodVdjApi(): void {
       const live = getBloodConfig();
       if (!live) return filePath;
       const base = live.mediaBase || live.apiBase;
-      const qs = `path=${encodeURIComponent(filePath)}&token=${encodeURIComponent(live.token)}`;
+      const qs = `path=${encodeURIComponent(filePath)}&token=${encodeURIComponent(live.queryToken || live.token)}`;
       return `${base}/media?${qs}`;
     },
 

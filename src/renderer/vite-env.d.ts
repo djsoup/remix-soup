@@ -176,6 +176,8 @@ export interface BloodBootstrapConfig {
   apiBase: string;
   mediaBase: string;
   token: string;
+  /** Scoped token for query-string media/SSE URLs; never grants RPC access. */
+  queryToken?: string;
   version: string;
 }
 

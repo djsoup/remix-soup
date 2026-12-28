@@ -3,7 +3,10 @@
   "productName": "Blood Soup",
   "version": "1.0.0",
   "private": true,
-  "description": "Blood Soup — Non-linear desktop video, audio & lyrics studio for VirtualDJ (.vdjedit) files",
+  "description": "Blood Soup - Non-linear desktop video, audio & lyrics studio for VirtualDJ (.vdjedit) files",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev:renderer": "vite",
     "build:renderer": "vite build",

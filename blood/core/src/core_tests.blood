@@ -69,7 +69,22 @@ test "paths: validation and media MIME types" {
     assert is_allowed_media_extension("cover.webp")
     assert !is_allowed_media_extension("secret.txt")
     assert !is_allowed_media_extension("script.ps1")
+}
 
+test "video cache: media path allowlist" {
+    provide { std.sys.MemFs } {
+        let st: VideoCacheState = VideoCacheState.new("/appdata", .None)
+        assert !is_media_path_allowed(st, "C:\\Music\\unpicked.mp3")
+        allow_media_path(mut st, "C:\\Music\\Picked.MP3")
+        assert is_media_path_allowed(st, "C:\\music\\picked.mp3")
+        assert is_media_path_allowed(st, "C:\\Music\\picked.mp3")
+        assert !is_media_path_allowed(st, "C:\\Music\\other.mp3")
+        assert is_media_path_allowed(st, "/appdata/video-cache/proxy_720p_deadbeef.mp4")
+        assert !is_media_path_allowed(st, "/appdata/other/secret.mp4")
+    }
+}
+
+test "paths: media MIME types" {
     assert mime_type_for_path("clip.MP4") == "video/mp4"
     assert mime_type_for_path("song.mp3") == "audio/mpeg"
     assert mime_type_for_path("stem.m4a") == "audio/mp4"

@@ -3,6 +3,7 @@ namespace remix_server
 priv fn make_test_state(dist_dir: str, app_data_dir: str) -> ServerState needs { std.sys.Fs } {
     ServerState {
         token: "abcdef0123456789abcdef0123456789"
+        query_token: "querytok1234"
         port: 14200u16
         dist_dir: dist_dir.clone()
         app_data_dir: app_data_dir.clone()
@@ -37,10 +38,12 @@ test "server: token verification, bootstrap injection, and static path sanitizat
         api_base: "http://127.0.0.1:9999"
         media_base: "http://127.0.0.1:9999"
         token: "tok123"
+        query_token: "query123"
         version: "1.0.0-blood"
     })
     assert out.contains("window.__REMIX_SOUP_BLOOD__")
     assert out.contains("\"token\":\"tok123\"")
+    assert out.contains("\"queryToken\":\"query123\"")
     assert out.contains("\"version\":\"1.0.0-blood\"")
 
     assert sanitize_static_rel_path("/") == .Some("index.html")
@@ -173,6 +176,7 @@ test "server: live loopback HTTP 200/206/401/403 end-to-end" {
                     if (try std.sys.Net.local_port(listener)) is .Ok(bound_port) {
                         let srv_state: ServerState = ServerState {
                             token: "testtok1234567890"
+                            query_token: "querytok1234567890"
                             port: bound_port
                             dist_dir: dist_dir.clone()
                             app_data_dir: base_app_data.clone()
@@ -196,7 +200,7 @@ test "server: live loopback HTTP 200/206/401/403 end-to-end" {
                         }
                         defer srv_state.release()
                         if port_ch.send(bound_port) is .Ok(()) {
-                            for _ in 0u64..5u64 {
+                            for _ in 0u64..12u64 {
                                 if (try std.sys.Net.accept(listener)) is .Ok(cfd) {
                                     handle_connection(move cfd, srv_state)
                                 }
@@ -209,34 +213,69 @@ test "server: live loopback HTTP 200/206/401/403 end-to-end" {
 
             let port: u16 = port_ch.recv()?
 
-            // 1. GET /?token=... injects bootstrap
-            let r_root: str = send_raw_http(port, "GET /?token=testtok1234567890 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?
+            // 1. GET / injects bootstrap with session token (no query token required)
+            let r_root: str = send_raw_http(port, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?
             assert r_root.starts_with("HTTP/1.1 200 OK")
             assert r_root.contains("window.__REMIX_SOUP_BLOOD__")
             assert r_root.contains("testtok1234567890")
+            assert r_root.contains("\"queryToken\":\"querytok1234567890\"")
+
+            // 1b. Invalid query token on / is rejected with 401
+            let r_badtok: str = send_raw_http(port, "GET /?token=wrong HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?
+            assert r_badtok.starts_with("HTTP/1.1 401 Unauthorized")
 
             // 2. Unauthorized RPC -> 401
             let r_401: str = send_raw_http(port, "POST /api/get_app_version HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")?
             assert r_401.starts_with("HTTP/1.1 401 Unauthorized")
 
-            // 3. Authorized RPC -> 200 "1.0.0-blood"
+            // 3. Authorized RPC -> 200 "1.0.0-blood"; GET /api -> 405 with Allow header
             let r_ver: str = send_raw_http(port, "POST /api/get_app_version HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Remix-Token: testtok1234567890\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")?
             assert r_ver.starts_with("HTTP/1.1 200 OK")
             assert r_ver.ends_with("\"${remix_core.version()}\"")
+            let r_api_get: str = send_raw_http(port, "GET /api/get_app_version HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Remix-Token: testtok1234567890\r\nConnection: close\r\n\r\n")?
+            assert r_api_get.starts_with("HTTP/1.1 405 Method Not Allowed")
+            assert r_api_get.contains("Allow: POST")
+
+            // Scoped query token cannot invoke RPC commands
+            let r_query_api: str = send_raw_http(port, "POST /api/get_app_version HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Remix-Token: querytok1234567890\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")?
+            assert r_query_api.starts_with("HTTP/1.1 401 Unauthorized")
+
+            // Allow the sample media file through the authenticated stat_file RPC
+            let jw: std.json.Writer = std.json.Writer.new()
+            jw.begin_object()
+            jw.field_str("filePath", sample_mp3)
+            jw.end_object()
+            let stat_body: str = jw.finish()
+            let r_stat: str = send_raw_http(port, "POST /api/stat_file HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Remix-Token: testtok1234567890\r\nContent-Length: ${stat_body.len()}\r\nConnection: close\r\n\r\n${stat_body}")?
+            assert r_stat.starts_with("HTTP/1.1 200 OK")
 
             // 4. Media Range 206 Partial Content
             let enc_mp3: str = ""
             std.url.encode_component(mut enc_mp3, sample_mp3)
-            let r_206: str = send_raw_http(port, "GET /media?path=${enc_mp3}&token=testtok1234567890 HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=4-7\r\nConnection: close\r\n\r\n")?
+            let r_206: str = send_raw_http(port, "GET /media?path=${enc_mp3}&token=querytok1234567890 HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=4-7\r\nConnection: close\r\n\r\n")?
             assert r_206.starts_with("HTTP/1.1 206 Partial Content")
             assert r_206.contains("Content-Range: bytes 4-7/16")
             assert r_206.ends_with("4567")
+
+            // 4b. POST /media -> 405 with Allow header
+            let r_media_post: str = send_raw_http(port, "POST /media?path=${enc_mp3}&token=testtok1234567890 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?
+            assert r_media_post.starts_with("HTTP/1.1 405 Method Not Allowed")
+            assert r_media_post.contains("Allow: GET, HEAD")
 
             // 5. Media non-allowlisted extension -> 403
             let enc_txt: str = ""
             std.url.encode_component(mut enc_txt, secret_txt)
             let r_403: str = send_raw_http(port, "GET /media?path=${enc_txt}&token=testtok1234567890 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?
             assert r_403.starts_with("HTTP/1.1 403 Forbidden")
+
+            // 6. Allowed extension but never allowlisted -> 403
+            let other_mp3: str = tmp.join("unpicked.mp3")?
+            std.sys.Fs.write(other_mp3, std.bytes.of_str("0123456789abcdef"))?
+            let enc_other: str = ""
+            std.url.encode_component(mut enc_other, other_mp3)
+            let r_unlisted: str = send_raw_http(port, "GET /media?path=${enc_other}&token=testtok1234567890 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?
+            assert r_unlisted.starts_with("HTTP/1.1 403 Forbidden")
+            assert r_unlisted.contains("Media path not allowed")
 
             std.tasks.Task.join_ok(move srv_task)
         }
@@ -285,6 +324,7 @@ test "server: Stage 1B RPC endpoints over isolated TempDir database.xml and extr
 
         let state: ServerState = ServerState {
             token: "tok"
+            query_token: "querytok"
             port: 14201u16
             dist_dir: tmp.path().clone()
             app_data_dir: app_dir.clone()
