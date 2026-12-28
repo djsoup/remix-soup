@@ -47,6 +47,10 @@ test "paths: normalize_path_str handles Windows drives, dotdot, and POSIX roots"
     assert normalize_path_str("c:/Music/Pop/../Rock/./song.mp3") == "C:\\Music\\Rock\\song.mp3"
     assert normalize_path_str("D:\\VirtualDJ\\Plugins64\\VideoEffect\\") == "D:\\VirtualDJ\\Plugins64\\VideoEffect"
     assert normalize_path_str("/edits/sub/../main.vdjedit") == "/edits/main.vdjedit"
+    assert normalize_path_str("\\\\?\\C:\\Users\\dj\\AppData\\Local\\Programs\\Blood Soup\\blood-soup.exe") == "C:\\Users\\dj\\AppData\\Local\\Programs\\Blood Soup\\blood-soup.exe"
+    assert normalize_path_str("\\\\?\\c:/Apps/Blood Soup/") == "C:\\Apps\\Blood Soup"
+    assert normalize_path_str("\\\\?\\UNC\\server\\share\\Blood Soup\\blood-soup.exe") == "\\\\server\\share\\Blood Soup\\blood-soup.exe"
+    assert normalize_path_str("\\\\?\\unc\\server\\share\\sub\\..\\file.mp3") == "\\\\server\\share\\file.mp3"
     assert file_name_of("C:\\Music\\Track.vdjedit") == "Track.vdjedit"
     assert parent_dir_of("C:\\Music\\Track.vdjedit") == .Some("C:\\Music")
     assert path_extension_lower("C:\\Clips\\CLIP.MP4") == "mp4"
@@ -938,9 +942,12 @@ test "updater: semver, sha256sums, release json, install mode, and pure-ASCII ps
         assert o.can_install
         assert o.install_mode == "nsis"
         if o.pending is .Some(p) {
-            let ps_nsis: str = build_updater_powershell_script(p, "C:\\tmp\\Blood-Soup-Setup-v1.0.17.exe", "C:\\tmp\\updater.log", "C:\\tmp\\stage")
+            let ps_nsis: str = build_updater_powershell_script(p, "C:\\tmp\\Blood-Soup-Setup-v1.0.17.exe", "C:\\tmp\\updater.log", "C:\\tmp\\stage", "C:\\tmp\\updater.started")
             assert ps_nsis.contains("/S /D=$$InstallDir")
             assert ps_nsis.contains("$$ErrorActionPreference = 'Stop'")
+            assert ps_nsis.contains("$$StartedPath")
+            assert ps_nsis.contains("Set-Content -LiteralPath $$StartedPath")
+            assert ps_nsis.contains("-WindowStyle Minimized")
             for i in 0u64..ps_nsis.len() {
                 assert ps_nsis.byte(i) <= 127u8
             }
@@ -956,7 +963,7 @@ test "updater: semver, sha256sums, release json, install mode, and pure-ASCII ps
         assert o.can_install
         assert o.install_mode == "portable"
         if o.pending is .Some(p) {
-            let ps_port: str = build_updater_powershell_script(p, "D:\\tmp\\Blood-Soup-Portable-v1.0.17-win-x64.zip", "D:\\tmp\\updater.log", "D:\\tmp\\stage")
+            let ps_port: str = build_updater_powershell_script(p, "D:\\tmp\\Blood-Soup-Portable-v1.0.17-win-x64.zip", "D:\\tmp\\updater.log", "D:\\tmp\\stage", "D:\\tmp\\updater.started")
             assert ps_port.contains("blood-soup.exe.bak")
             assert ps_port.contains("dist.bak")
             assert ps_port.contains("$$bakExe")
@@ -966,6 +973,16 @@ test "updater: semver, sha256sums, release json, install mode, and pure-ASCII ps
         } else {
             assert false
         }
+    }
+
+    let launcher: str = build_updater_launcher_command("C:\\Users\\O'Brien\\AppData\\Local\\Blood Soup\\updates\\apply-update.ps1")
+    assert launcher.contains("Start-Process")
+    assert launcher.contains("-WindowStyle Hidden")
+    assert launcher.contains("[char]34")
+    assert !launcher.contains("\"")
+    assert launcher.contains("O''Brien")
+    for i in 0u64..launcher.len() {
+        assert launcher.byte(i) <= 127u8
     }
 
     let out_dev = parse_github_release_for_update(rel_json, "1.0.16-blood", "C:\\repo\\blood-soup.exe", "dev-repo", "C:\\repo", .None)
@@ -989,5 +1006,48 @@ test "updater: semver, sha256sums, release json, install mode, and pure-ASCII ps
     if out_pre is .Ok(o) {
         assert !o.available
         assert !o.can_install
+    }
+}
+
+test "updater: detached PowerShell script executes from space-containing path" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("WINDIR").is_none() {
+            return
+        }
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("remix_soup_ps_")?
+        defer {
+            match (try tmp.close()) {
+                .Ok(()) => {}
+                .Err(_) => {}
+            }
+        }
+        let sub_dir: str = normalize_path_str(tmp.join("Blood Soup Test")?)
+        std.sys.Fs.make_dir_all(sub_dir)?
+        let script_path: str = join_win_path(sub_dir, "hello.ps1")
+        let started_path: str = join_win_path(sub_dir, "updater.started")
+        let log_path: str = join_win_path(sub_dir, "hello.log")
+        let e_started: str = escape_ps_single_quoted(started_path)
+        let e_log: str = escape_ps_single_quoted(log_path)
+        let ps_body: str = "Set-Content -LiteralPath '${e_started}' -Value \"$$PID\" -Encoding ASCII\r\nSet-Content -LiteralPath '${e_log}' -Value 'OK' -Encoding ASCII\r\n"
+        std.sys.write_text(script_path, ps_body)?
+
+        let res = launch_updater_script_detached(script_path, started_path)
+        assert res is .Ok(_)
+        if res is .Ok(pid) {
+            assert pid > 0u64
+        }
+        assert is_file(started_path)
+
+        let saw_ok: bool = false
+        for _ in 0u64..30u64 {
+            if (try std.sys.Fs.read_text(log_path)) is .Some(txt) {
+                if txt.contains("OK") {
+                    saw_ok = true
+                    break
+                }
+            }
+            std.sys.Clock.sleep(std.time.millis(100i64))
+        }
+        assert saw_ok
     }
 }

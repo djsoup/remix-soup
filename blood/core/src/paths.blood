@@ -90,6 +90,16 @@ pub fn normalize_path_str(raw: str) -> str {
     let trimmed: str = raw.trim()
     if trimmed.is_empty() { return "" }
 
+    // Strip Windows extended-length verbatim prefixes so NSIS, PowerShell, and Start-Process receive normal paths.
+    if trimmed.len() >= 8u64 && (trimmed.starts_with("\\\\?\\UNC\\") || trimmed.starts_with("\\\\?\\unc\\")) {
+        trimmed = "\\\\${trimmed[8u64..]}"
+    } else if trimmed.len() >= 6u64
+        && trimmed.starts_with("\\\\?\\")
+        && std.text.is_ascii_alpha(trimmed.byte(4u64))
+        && trimmed.byte(5u64) == ':' {
+        trimmed = trimmed[4u64..].clone()
+    }
+
     let is_drive: bool = trimmed.len() >= 2u64
         && std.text.is_ascii_alpha(trimmed.byte(0u64))
         && trimmed.byte(1u64) == ':'

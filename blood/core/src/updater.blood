@@ -486,12 +486,14 @@ pub fn build_updater_powershell_script(
     asset_path: str,
     log_path: str,
     staging_dir: str,
+    started_marker_path: str,
 ) -> str {
     let e_install_dir: str = escape_ps_single_quoted(pending.install_dir)
     let e_exe_path: str = escape_ps_single_quoted(pending.exe_path)
     let e_asset_path: str = escape_ps_single_quoted(asset_path)
     let e_log_path: str = escape_ps_single_quoted(log_path)
     let e_staging_dir: str = escape_ps_single_quoted(staging_dir)
+    let e_started_path: str = escape_ps_single_quoted(started_marker_path)
     let e_tag: str = escape_ps_single_quoted(pending.tag)
 
     let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
@@ -511,6 +513,9 @@ pub fn build_updater_powershell_script(
     b.push_str("$$StagingDir = '")
     b.push_str(e_staging_dir)
     b.push_str("'\r\n")
+    b.push_str("$$StartedPath = '")
+    b.push_str(e_started_path)
+    b.push_str("'\r\n")
     b.push_str("$$TargetTag = '")
     b.push_str(e_tag)
     b.push_str("'\r\n")
@@ -518,7 +523,10 @@ pub fn build_updater_powershell_script(
     b.push_str("  $$ts = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')\r\n")
     b.push_str("  Add-Content -LiteralPath $$LogPath -Value \"[$$ts] $$msg\" -Encoding ASCII -ErrorAction SilentlyContinue\r\n")
     b.push_str("}\r\n")
-    b.push_str("Write-Log \"Starting Blood Soup update to $$TargetTag\"\r\n")
+    b.push_str("Set-Content -LiteralPath $$StartedPath -Value \"$$PID\" -Encoding ASCII -ErrorAction SilentlyContinue\r\n")
+    b.push_str("Write-Log \"Starting Blood Soup update to $$TargetTag (pid=$$PID, mode=")
+    b.push_str(pending.install_mode)
+    b.push_str(", installDir=$$InstallDir)\"\r\n")
     b.push_str("for ($$i = 0; $$i -lt 40; $$i++) {\r\n")
     b.push_str("  $$procs = @(Get-Process -Name 'blood-soup' -ErrorAction SilentlyContinue | Where-Object { try { $$_.Path -ieq $$ExePath } catch { $$false } })\r\n")
     b.push_str("  if ($$procs.Count -eq 0) { break }\r\n")
@@ -538,7 +546,9 @@ pub fn build_updater_powershell_script(
         b.push_str("  $$psi.UseShellExecute = $$false\r\n")
         b.push_str("  $$psi.CreateNoWindow = $$true\r\n")
         b.push_str("  $$proc = [System.Diagnostics.Process]::Start($$psi)\r\n")
+        b.push_str("  if (-not $$proc) { throw 'Failed to start NSIS installer process' }\r\n")
         b.push_str("  $$proc.WaitForExit()\r\n")
+        b.push_str("  Write-Log \"NSIS exited with code $$($$proc.ExitCode)\"\r\n")
         b.push_str("  if ($$proc.ExitCode -ne 0) { throw \"NSIS exited with code $$($$proc.ExitCode)\" }\r\n")
         b.push_str("  Remove-Item -LiteralPath $$AssetPath -Force -ErrorAction SilentlyContinue\r\n")
     } else {
@@ -583,14 +593,80 @@ pub fn build_updater_powershell_script(
     }
 
     b.push_str("  $$launchExe = Join-Path $$InstallDir 'blood-soup.exe'\r\n")
+    b.push_str("  if (-not (Test-Path -LiteralPath $$launchExe)) { throw \"Updated blood-soup.exe not found at $$launchExe\" }\r\n")
     b.push_str("  Write-Log \"Relaunching $$launchExe\"\r\n")
-    b.push_str("  Start-Process -FilePath $$launchExe -WorkingDirectory $$InstallDir\r\n")
+    b.push_str("  Start-Process -FilePath $$launchExe -WorkingDirectory $$InstallDir -WindowStyle Minimized\r\n")
+    b.push_str("  Remove-Item -LiteralPath $$StartedPath -Force -ErrorAction SilentlyContinue\r\n")
     b.push_str("  Write-Log \"Update to $$TargetTag completed\"\r\n")
     b.push_str("} catch {\r\n")
     b.push_str("  Write-Log \"ERROR: $$($$_.Exception.Message)\"\r\n")
+    b.push_str("  Remove-Item -LiteralPath $$StartedPath -Force -ErrorAction SilentlyContinue\r\n")
     b.push_str("  exit 1\r\n")
     b.push_str("}\r\n")
     b.to_str() ?? ""
+}
+
+/// Builds a quote-free PowerShell command that launches `script_path` via `Start-Process -WindowStyle Hidden`
+/// so the child `powershell.exe` receives its own hidden console (`CONOUT$`) instead of `DETACHED_PROCESS`.
+pub fn build_updater_launcher_command(script_path: str) -> str {
+    let e_script: str = escape_ps_single_quoted(script_path)
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
+    b.push_str("$$ErrorActionPreference = 'Stop'; ")
+    b.push_str("$$psExe = Join-Path $$env:WINDIR 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'; ")
+    b.push_str("if (-not (Test-Path -LiteralPath $$psExe)) { $$psExe = 'powershell.exe' }; ")
+    b.push_str("$$q = [char]34; ")
+    b.push_str("$$script = '")
+    b.push_str(e_script)
+    b.push_str("'; ")
+    b.push_str("$$argStr = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ' + $$q + $$script + $$q; ")
+    b.push_str("$$p = Start-Process -FilePath $$psExe -ArgumentList $$argStr -WindowStyle Hidden -PassThru; ")
+    b.push_str("if (-not $$p) { throw 'Start-Process returned null' }; ")
+    b.push_str("[Console]::Write($$p.Id)")
+    b.to_str() ?? ""
+}
+
+/// Launches the updater `.ps1` script detached with its own hidden console and waits until it writes `started_marker_path`.
+pub fn launch_updater_script_detached(
+    script_path: str,
+    started_marker_path: str,
+) -> Result<u64, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    remove_file_best_effort(started_marker_path)
+    let launcher_cmd: str = build_updater_launcher_command(script_path)
+
+    let ps_cmd: std.sys.Command = std.sys.command("powershell.exe")
+    std.sys.arg(mut ps_cmd, "-NoProfile")
+    std.sys.arg(mut ps_cmd, "-NonInteractive")
+    std.sys.arg(mut ps_cmd, "-WindowStyle")
+    std.sys.arg(mut ps_cmd, "Hidden")
+    std.sys.arg(mut ps_cmd, "-ExecutionPolicy")
+    std.sys.arg(mut ps_cmd, "Bypass")
+    std.sys.arg(mut ps_cmd, "-Command")
+    std.sys.arg(mut ps_cmd, launcher_cmd)
+
+    let out: std.sys.Output = match (try std.sys.Process.run_status(ps_cmd)) {
+        .Ok(o) => move o,
+        .Err(err) => return .Err("Failed to launch updater script: ${err.kind}"),
+    }
+    if !(out.status is .Code { code: 0u8 }) {
+        let stderr_txt: str = std.text.from_utf8_lossy(out.stderr).trim()
+        return .Err(if stderr_txt.is_empty() {
+            "Failed to launch updater script."
+        } else {
+            "Failed to launch updater script: ${stderr_txt}"
+        })
+    }
+
+    let pid_txt: str = std.text.from_utf8_lossy(out.stdout).trim()
+    let pid_opt: Option<u64> = try std.num.parse_u64(pid_txt)
+    let pid: u64 = pid_opt ?? 0u64
+
+    for _ in 0u64..80u64 {
+        if is_file(started_marker_path) {
+            return .Ok(pid)
+        }
+        std.sys.Clock.sleep(std.time.millis(100i64))
+    }
+    .Err("Updater script process (PID ${pid}) did not start within 8 seconds. Check updater.log or install manually from GitHub Releases.")
 }
 
 priv fn format_mb_1dp_u(bytes: u64) -> str {
@@ -733,10 +809,11 @@ pub fn check_for_blood_update(
     app_data_dir: str,
     explicit_token: Option<str>,
 ) -> Result<UpdateCheckOutcome, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    let exe_path: str = match (try std.sys.Process.self_path()) {
+    let raw_exe: str = match (try std.sys.Process.self_path()) {
         .Ok(p) => move p,
         .Err(_) => "",
     }
+    let exe_path: str = normalize_path_str(raw_exe)
     let (install_mode, install_dir) = detect_install_mode(exe_path)
     let cur_ver: str = version()
     let clean_tok: Option<str> = match explicit_token {
@@ -978,46 +1055,20 @@ pub fn download_verify_and_launch_update(
         return .Err("Failed to finalize downloaded update file: ${err.kind}")
     }
 
-    // Step D: Write pure-ASCII PowerShell updater script and launch detached
+    // Step D: Write pure-ASCII PowerShell updater script and launch detached with a hidden console
     let staging_dir: str = join_win_path(updates_dir, "stage_${pending.tag}")
     let script_path: str = join_win_path(updates_dir, "apply-update.ps1")
     let log_path: str = join_win_path(app_data_dir, "updater.log")
-    let ps_script: str = build_updater_powershell_script(pending, dest_file, log_path, staging_dir)
+    let started_path: str = join_win_path(updates_dir, "updater.started")
+    let ps_script: str = build_updater_powershell_script(pending, dest_file, log_path, staging_dir, started_path)
     if (try std.sys.Fs.write(script_path, std.bytes.of_str(ps_script))) is .Err(err) {
         return .Err("Failed to write updater script: ${err.kind}")
     }
 
     emit_sse("app://update-progress", encode_update_progress_json("installing", final_size, pending.asset_size, "Applying update and restarting Blood Soup..."))
 
-    let ps_cmd: std.sys.Command = std.sys.command("powershell.exe")
-    std.sys.arg(mut ps_cmd, "-NoProfile")
-    std.sys.arg(mut ps_cmd, "-NonInteractive")
-    std.sys.arg(mut ps_cmd, "-WindowStyle")
-    std.sys.arg(mut ps_cmd, "Hidden")
-    std.sys.arg(mut ps_cmd, "-ExecutionPolicy")
-    std.sys.arg(mut ps_cmd, "Bypass")
-    std.sys.arg(mut ps_cmd, "-File")
-    std.sys.arg(mut ps_cmd, script_path)
-
-    let ps_opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
-        stdin: .Null,
-        stdout: .Null,
-        stderr: .Null,
-        own_group: true,
-        reset_sigpipe: false,
-        detached: true,
-    }
-    match (try std.sys.spawn_io(ps_cmd, ps_opts)) {
-        .Ok(ps_child) => {
-            match std.sys.IoChild.detach(move ps_child) {
-                .Ok(_) => .Ok("Update verified and installer launched."),
-                .Err(err) => {
-                    let std.sys.IoDetachError { child: leftover, error: _ } = move err
-                    std.sys.IoChild.abort(move leftover)
-                    .Err("Failed to detach updater process.")
-                }
-            }
-        }
-        .Err(err) => .Err("Failed to launch updater script: ${err.kind}"),
+    match launch_updater_script_detached(script_path, started_path) {
+        .Ok(_) => .Ok("Update verified and installer launched."),
+        .Err(err) => .Err(move err),
     }
 }
