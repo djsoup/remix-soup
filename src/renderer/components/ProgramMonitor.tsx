@@ -674,6 +674,13 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
                       <span
                         key={w.id}
                         className={`lyrics-overlay-word ${isCurrent ? 'current' : isSung ? 'sung' : ''} ${w.explicit ? 'explicit' : ''} ${muted ? 'muted' : ''}`}
+                        style={
+                          isCurrent
+                            ? ({
+                                '--word-progress': `${Math.round(activeLyric.wordProgress * 100)}%`,
+                              } as React.CSSProperties)
+                            : undefined
+                        }
                       >
                         {w.text}{' '}
                       </span>

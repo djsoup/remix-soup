@@ -3,6 +3,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Crosshair,
   Database,
   Film,
   Flag,
@@ -30,6 +31,7 @@ import type {
   AutomixPoiMarker,
   AutomixPointKind,
   LyricWord,
+  SelectionItem,
   SelectionTarget,
   SongPhaseKind,
   SongPhaseMarker,
@@ -66,6 +68,10 @@ import { formatVdjNumber } from '../../shared/vdjedit';
 
 interface InspectorPanelProps {
   selection: SelectionTarget;
+  multiSelection: SelectionItem[];
+  onNudgeMultiSelection: (deltaSec: number) => void;
+  onDeleteMultiSelection: () => void;
+  onMergeSelectedLyrics: () => void;
   videoClips: VideoEditClip[];
   videoFxClips: VideoFxActionClip[];
   videoFxPresets?: VideoFxPresetDef[];
@@ -113,6 +119,15 @@ interface InspectorPanelProps {
     wordId: string,
     patch: Partial<Pick<LyricWord, 'text' | 'start' | 'end'>>
   ) => void;
+  onDeleteLyricWord: (lineId: string, wordId: string) => void;
+  onSplitLyricAt: (lineId: string, splitPos: number) => void;
+  onSplitLyricAtWord: (lineId: string, wordIndex: number) => void;
+  onExplodeLyricLine: (lineId: string) => void;
+  onMergeLyricWithNext: (lineId: string) => void;
+  onRedistributeLyricWords: (lineId: string) => void;
+  tapSyncLineId: string | null;
+  onStartTapSync: (lineId: string) => void;
+  onFinishTapSync: (commit: boolean) => void;
   onDeleteLyricLine: (id: string) => void;
   onDuplicateLyricNext: (id: string) => void;
   onMuteLyricSpan: (start: number, end: number, label: string) => void;
@@ -138,6 +153,10 @@ const AUDIO_KINDS: { kind: AudioEditKind; label: string; icon: React.ReactNode }
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   selection,
+  multiSelection,
+  onNudgeMultiSelection,
+  onDeleteMultiSelection,
+  onMergeSelectedLyrics,
   videoClips,
   videoFxClips,
   videoFxPresets,
@@ -174,6 +193,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onDeleteAutomixPoi,
   onUpdateLyricLine,
   onUpdateLyricWord,
+  onDeleteLyricWord,
+  onSplitLyricAt,
+  onSplitLyricAtWord,
+  onExplodeLyricLine,
+  onMergeLyricWithNext,
+  onRedistributeLyricWords,
+  tapSyncLineId,
+  onStartTapSync,
+  onFinishTapSync,
   onDeleteLyricLine,
   onDuplicateLyricNext,
   onMuteLyricSpan,
@@ -325,6 +353,77 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       </div>
 
       <div className="inspector-body">
+        {multiSelection.length > 1 && (() => {
+          const counts = {
+            video: 0,
+            vfx: 0,
+            audio: 0,
+            phase: 0,
+            automix: 0,
+            lyricLine: 0,
+            lyricWord: 0,
+          };
+          for (const item of multiSelection) {
+            if (item.kind === 'lyric') {
+              if (item.wordId) counts.lyricWord++;
+              else counts.lyricLine++;
+            } else {
+              counts[item.kind]++;
+            }
+          }
+          const summaryParts: string[] = [];
+          if (counts.video) summaryParts.push(`${counts.video} video`);
+          if (counts.vfx) summaryParts.push(`${counts.vfx} VFX`);
+          if (counts.audio) summaryParts.push(`${counts.audio} audio`);
+          if (counts.phase) summaryParts.push(`${counts.phase} phase${counts.phase === 1 ? '' : 's'}`);
+          if (counts.automix) summaryParts.push(`${counts.automix} automix`);
+          if (counts.lyricLine) summaryParts.push(`${counts.lyricLine} lyric line${counts.lyricLine === 1 ? '' : 's'}`);
+          if (counts.lyricWord) summaryParts.push(`${counts.lyricWord} word${counts.lyricWord === 1 ? '' : 's'}`);
+          const canMergeSelectedLyrics = counts.lyricLine >= 2;
+          return (
+            <div className="insp-section insp-multi-section">
+              <div className="insp-heading">
+                <Layers size={14} className="text-brass" />
+                <span>Multi-Selection ({multiSelection.length})</span>
+              </div>
+              <div className="insp-body">
+                <div className="insp-label">{summaryParts.join(' • ')}</div>
+                <div className="insp-block">
+                  <span className="insp-label">Nudge All Selected</span>
+                  <div className="insp-actions">
+                    {[-0.5, -0.1, 0.1, 0.5].map((delta) => (
+                      <button
+                        key={`ms_${delta}`}
+                        className="btn btn-xs btn-ghost"
+                        onClick={() => onNudgeMultiSelection(delta)}
+                      >
+                        {delta > 0 ? `+${delta}s` : `${delta}s`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="insp-actions">
+                  {canMergeSelectedLyrics && (
+                    <button
+                      className="btn btn-xs btn-accent-soft"
+                      onClick={onMergeSelectedLyrics}
+                      title="Merge selected lyric sentences into one while keeping word timings"
+                    >
+                      <Layers size={12} /> Merge Selected Lyrics
+                    </button>
+                  )}
+                  <button
+                    className="btn btn-xs btn-danger-soft"
+                    onClick={onDeleteMultiSelection}
+                  >
+                    <Trash2 size={12} /> Delete All ({multiSelection.length})
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
         {selectedVideo && (
           <div className="insp-section">
             <button type="button" className="insp-heading insp-heading-btn" onClick={() => toggleSection('video')}>
@@ -1455,59 +1554,164 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </div>
             </div>
 
+            <div className="insp-block">
+              <span className="insp-label">Sentence Timing Tools</span>
+              <div className="insp-actions">
+                <button
+                  className={`btn btn-xs ${tapSyncLineId === selectedLyric.id ? 'btn-primary' : 'btn-accent-soft'}`}
+                  disabled={selectedLyric.words.length === 0}
+                  onClick={() =>
+                    tapSyncLineId === selectedLyric.id
+                      ? onFinishTapSync(true)
+                      : onStartTapSync(selectedLyric.id)
+                  }
+                  title="Play from 0.5s before this sentence and press T on each spoken word"
+                >
+                  <Sparkles size={12} />{' '}
+                  {tapSyncLineId === selectedLyric.id ? 'Finish Tap' : 'Tap Sync (T)'}
+                </button>
+                <button
+                  className="btn btn-xs btn-ghost"
+                  disabled={
+                    currentTime <= selectedLyric.start + 0.05 ||
+                    currentTime >= selectedLyric.end - 0.05
+                  }
+                  onClick={() => onSplitLyricAt(selectedLyric.id, currentTime)}
+                  title="Split this sentence at the current playhead"
+                >
+                  <Scissors size={12} /> Split Here
+                </button>
+                <button
+                  className="btn btn-xs btn-ghost"
+                  disabled={(() => {
+                    const sorted = [...(lyrics?.lines ?? [])].sort((a, b) => a.start - b.start);
+                    const idx = sorted.findIndex((l) => l.id === selectedLyric.id);
+                    return idx < 0 || idx >= sorted.length - 1;
+                  })()}
+                  onClick={() => onMergeLyricWithNext(selectedLyric.id)}
+                  title="Merge this sentence with the next lyric sentence"
+                >
+                  <Layers size={12} /> Merge Next
+                </button>
+                <button
+                  className="btn btn-xs btn-ghost"
+                  disabled={selectedLyric.words.length < 2}
+                  onClick={() => onExplodeLyricLine(selectedLyric.id)}
+                  title="Turn each word into its own independent timeline clip"
+                >
+                  Explode Words
+                </button>
+                <button
+                  className="btn btn-xs btn-ghost"
+                  disabled={selectedLyric.words.length < 2}
+                  onClick={() => onRedistributeLyricWords(selectedLyric.id)}
+                  title="Evenly redistribute word timestamps across this sentence's span"
+                >
+                  Even Timing
+                </button>
+              </div>
+            </div>
+
             {selectedLyric.words.length > 0 && (
               <div className="insp-block">
                 <span className="insp-label">
                   Word-by-Word Karaoke Timing ({selectedLyric.words.length})
                 </span>
                 <div className="lyric-words-editor">
-                  {selectedLyric.words.map((w) => (
-                    <div
-                      key={w.id}
-                      className={`lyric-word-row ${w.explicit ? 'explicit' : ''}`}
-                    >
-                      <input
-                        className="lyric-word-text-in"
-                        type="text"
-                        defaultValue={w.text}
-                        key={`${w.id}_${w.text}`}
-                        onBlur={(e) => {
-                          const next = e.target.value.trim();
-                          if (next !== w.text) {
-                            onUpdateLyricWord(selectedLyric.id, w.id, { text: next });
+                  {selectedLyric.words.map((w, idx) => {
+                    const isWordFocused =
+                      selection?.kind === 'lyric' && selection.wordId === w.id;
+                    const isWordPlaying =
+                      currentTime >= w.start - 0.03 && currentTime <= w.end + 0.03;
+                    return (
+                      <div
+                        key={w.id}
+                        className={`lyric-word-row ${w.explicit ? 'explicit' : ''} ${isWordFocused ? 'focused' : ''} ${isWordPlaying ? 'playing' : ''}`}
+                      >
+                        <button
+                          type="button"
+                          className="lyric-word-mini-btn"
+                          title={`Seek to "${w.text}" (${w.start.toFixed(2)}s)`}
+                          onClick={() => onJumpToTime(w.start)}
+                        >
+                          <Crosshair size={10} />
+                        </button>
+                        <input
+                          className="lyric-word-text-in"
+                          type="text"
+                          defaultValue={w.text}
+                          key={`${w.id}_${w.text}`}
+                          onBlur={(e) => {
+                            const next = e.target.value.trim();
+                            if (next !== w.text) {
+                              onUpdateLyricWord(selectedLyric.id, w.id, { text: next });
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') e.currentTarget.blur();
+                          }}
+                        />
+                        <NumericInput
+                          className="lyric-word-time-in"
+                          step="0.05"
+                          min={0}
+                          decimals={2}
+                          title="Word start (s)"
+                          value={w.start}
+                          onCommit={(v) =>
+                            onUpdateLyricWord(selectedLyric.id, w.id, { start: Math.max(0, v) })
                           }
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') e.currentTarget.blur();
-                        }}
-                      />
-                      <NumericInput
-                        className="lyric-word-time-in"
-                        step="0.05"
-                        min={0}
-                        decimals={2}
-                        title="Word start (s)"
-                        value={w.start}
-                        onCommit={(v) =>
-                          onUpdateLyricWord(selectedLyric.id, w.id, { start: Math.max(0, v) })
-                        }
-                      />
-                      <span className="lyric-word-dash">–</span>
-                      <NumericInput
-                        className="lyric-word-time-in"
-                        step="0.05"
-                        min={0}
-                        decimals={2}
-                        title="Word end (s)"
-                        value={w.end}
-                        onCommit={(v) =>
-                          onUpdateLyricWord(selectedLyric.id, w.id, {
-                            end: Math.max(w.start + 0.03, v),
-                          })
-                        }
-                      />
-                    </div>
-                  ))}
+                        />
+                        <span className="lyric-word-dash">–</span>
+                        <NumericInput
+                          className="lyric-word-time-in"
+                          step="0.05"
+                          min={0}
+                          decimals={2}
+                          title="Word end (s)"
+                          value={w.end}
+                          onCommit={(v) =>
+                            onUpdateLyricWord(selectedLyric.id, w.id, {
+                              end: Math.max(w.start + 0.03, v),
+                            })
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="lyric-word-mini-btn"
+                          title={`Snap "${w.text}" start to playhead (${currentTime.toFixed(2)}s)`}
+                          onClick={() =>
+                            onUpdateLyricWord(selectedLyric.id, w.id, {
+                              start: Math.max(0, currentTime),
+                            })
+                          }
+                        >
+                          <SkipBack size={10} />
+                        </button>
+                        <button
+                          type="button"
+                          className="lyric-word-mini-btn"
+                          disabled={idx < 1}
+                          title={
+                            idx < 1
+                              ? 'Cannot split before the first word'
+                              : `Split sentence before "${w.text}"`
+                          }
+                          onClick={() => onSplitLyricAtWord(selectedLyric.id, idx)}
+                        >
+                          <Scissors size={10} />
+                        </button>
+                        <button
+                          type="button"
+                          className="lyric-word-mini-btn danger"
+                          title={`Delete word "${w.text}"`}
+                          onClick={() => onDeleteLyricWord(selectedLyric.id, w.id)}
+                        >
+                          <Trash2 size={10} />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}

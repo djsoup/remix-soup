@@ -169,9 +169,35 @@ export function parseVdjLyricsText(rawText: string): {
 }
 
 const MIN_LYRIC_DURATION = 0.15;
+const MIN_WORD_DURATION = 0.04;
+const WORD_GAP_EPS = 0.01;
 
 function roundLyricTime(t: number): number {
   return Math.max(0, Math.round(t * 1000) / 1000);
+}
+
+/**
+ * Recomputes a lyric line's start/end bounds, text, and explicit flag strictly from its words.
+ * Tightens line bounds when first/last words move inward.
+ */
+function syncLineBoundsFromWords(line: LyricLine, words: LyricWord[]): LyricLine {
+  const sorted = [...words]
+    .filter((w) => w.text.trim().length > 0)
+    .sort((a, b) => a.start - b.start);
+  if (sorted.length === 0) {
+    return { ...line, words: [], text: '', hasExplicit: false };
+  }
+  const start = roundLyricTime(Math.max(0, sorted[0].start));
+  const rawEnd = sorted[sorted.length - 1].end;
+  const end = roundLyricTime(Math.max(start + MIN_LYRIC_DURATION, rawEnd));
+  return {
+    ...line,
+    start,
+    end,
+    text: sorted.map((w) => w.text).join(' '),
+    words: sorted,
+    hasExplicit: sorted.some((w) => Boolean(w.explicit)),
+  };
 }
 
 function distributeWordsAcrossSpan(
@@ -372,23 +398,175 @@ export function updateLyricWord(
         explicit: isExplicitLyricWord(text),
       };
     })
-    .filter((w) => w.text.length > 0)
-    .sort((a, b) => a.start - b.start);
+    .filter((w) => w.text.length > 0);
 
-  if (nextWords.length === 0) {
-    return { ...line, words: [], text: '', hasExplicit: false };
+  return syncLineBoundsFromWords(line, nextWords);
+}
+
+/**
+ * Deletes a single word from a lyric line. Returns null if no words remain.
+ */
+export function deleteLyricWord(line: LyricLine, wordId: string): LyricLine | null {
+  const remaining = line.words.filter((w) => w.id !== wordId);
+  if (remaining.length === 0) return null;
+  return syncLineBoundsFromWords(line, remaining);
+}
+
+/**
+ * Slides a single word (or ripple-slides it and all following words in the sentence).
+ * Keeps parent line bounds synced to its words.
+ */
+export function moveLyricWord(
+  line: LyricLine,
+  wordId: string,
+  newStart: number,
+  options?: { ripple?: boolean; preventOverlap?: boolean }
+): LyricLine {
+  const words = [...line.words].sort((a, b) => a.start - b.start);
+  const idx = words.findIndex((w) => w.id === wordId);
+  if (idx < 0) return line;
+
+  const preventOverlap = options?.preventOverlap ?? true;
+  const ripple = options?.ripple ?? false;
+  const orig = words[idx];
+  const dur = Math.max(MIN_WORD_DURATION, orig.end - orig.start);
+  const minStart = preventOverlap && idx > 0 ? words[idx - 1].end + WORD_GAP_EPS : 0;
+
+  let nextWords: LyricWord[];
+  if (ripple) {
+    const clampedStart = roundLyricTime(Math.max(minStart, newStart));
+    const delta = clampedStart - orig.start;
+    nextWords = words.map((w, i) => {
+      if (i < idx) return w;
+      const ws = roundLyricTime(Math.max(0, w.start + delta));
+      const wDur = Math.max(MIN_WORD_DURATION, w.end - w.start);
+      return { ...w, start: ws, end: roundLyricTime(ws + wDur) };
+    });
+  } else {
+    const maxStart =
+      preventOverlap && idx < words.length - 1
+        ? Math.max(minStart, words[idx + 1].start - dur - WORD_GAP_EPS)
+        : Infinity;
+    const clampedStart = roundLyricTime(Math.min(maxStart, Math.max(minStart, newStart)));
+    nextWords = words.map((w, i) =>
+      i === idx
+        ? { ...w, start: clampedStart, end: roundLyricTime(clampedStart + dur) }
+        : w
+    );
   }
 
-  const nextStart = Math.min(line.start, nextWords[0].start);
-  const nextEnd = Math.max(line.end, nextWords[nextWords.length - 1].end);
-  return {
-    ...line,
-    start: roundLyricTime(nextStart),
-    end: roundLyricTime(Math.max(nextStart + MIN_LYRIC_DURATION, nextEnd)),
-    text: nextWords.map((w) => w.text).join(' '),
-    words: nextWords,
-    hasExplicit: nextWords.some((w) => w.explicit),
-  };
+  return syncLineBoundsFromWords(line, nextWords);
+}
+
+/**
+ * Slides a selected subset of words inside a sentence together by deltaSec,
+ * clamping against unselected neighboring words and timeline start (0s).
+ */
+export function moveLyricWordsGroup(
+  line: LyricLine,
+  wordIds: Set<string>,
+  deltaSec: number
+): LyricLine {
+  const words = [...line.words].sort((a, b) => a.start - b.start);
+  let minDelta = -Infinity;
+  let maxDelta = Infinity;
+  let hasSelected = false;
+
+  for (let i = 0; i < words.length; i++) {
+    if (!wordIds.has(words[i].id)) continue;
+    hasSelected = true;
+    minDelta = Math.max(minDelta, -words[i].start);
+    if (i > 0 && !wordIds.has(words[i - 1].id)) {
+      minDelta = Math.max(minDelta, words[i - 1].end + WORD_GAP_EPS - words[i].start);
+    }
+    if (i < words.length - 1 && !wordIds.has(words[i + 1].id)) {
+      maxDelta = Math.min(maxDelta, words[i + 1].start - WORD_GAP_EPS - words[i].end);
+    }
+  }
+
+  if (!hasSelected || Math.abs(deltaSec) < 0.0001) return line;
+  const low = Math.min(0, minDelta);
+  const high = Math.max(0, maxDelta);
+  const applied = Math.min(high, Math.max(low, deltaSec));
+
+  const nextWords = words.map((w) => {
+    if (!wordIds.has(w.id)) return w;
+    const dur = Math.max(MIN_WORD_DURATION, w.end - w.start);
+    const ws = roundLyricTime(Math.max(0, w.start + applied));
+    return { ...w, start: ws, end: roundLyricTime(ws + dur) };
+  });
+
+  return syncLineBoundsFromWords(line, nextWords);
+}
+
+/**
+ * Resizes a single word's start/end bounds, clamping against neighboring words
+ * and syncing parent sentence bounds.
+ */
+export function resizeLyricWord(
+  line: LyricLine,
+  wordId: string,
+  newStart: number,
+  newEnd: number,
+  options?: { preventOverlap?: boolean }
+): LyricLine {
+  const words = [...line.words].sort((a, b) => a.start - b.start);
+  const idx = words.findIndex((w) => w.id === wordId);
+  if (idx < 0) return line;
+
+  const preventOverlap = options?.preventOverlap ?? true;
+  const minBound = preventOverlap && idx > 0 ? words[idx - 1].end + WORD_GAP_EPS : 0;
+  const maxBound =
+    preventOverlap && idx < words.length - 1 ? words[idx + 1].start - WORD_GAP_EPS : Infinity;
+
+  if (maxBound < minBound + MIN_WORD_DURATION) {
+    return line;
+  }
+
+  const safeStart = roundLyricTime(
+    Math.max(minBound, Math.min(newStart, maxBound - MIN_WORD_DURATION))
+  );
+  const safeEnd = roundLyricTime(
+    Math.min(maxBound, Math.max(newEnd, safeStart + MIN_WORD_DURATION))
+  );
+
+  const nextWords = words.map((w, i) =>
+    i === idx ? { ...w, start: safeStart, end: safeEnd } : w
+  );
+  return syncLineBoundsFromWords(line, nextWords);
+}
+
+/**
+ * Splits a lyric sentence cleanly into two sentences immediately before `wordIndex`.
+ * Preserves exact timestamps on every word.
+ */
+export function splitLyricLineAtWord(
+  line: LyricLine,
+  wordIndex: number,
+  newLineId: string
+): [LyricLine, LyricLine] | null {
+  const sortedWords = [...line.words].sort((a, b) => a.start - b.start);
+  if (wordIndex < 1 || wordIndex >= sortedWords.length) {
+    return null;
+  }
+  const leftWords = sortedWords.slice(0, wordIndex);
+  const rightWords = sortedWords.slice(wordIndex).map((w, idx) => ({
+    ...w,
+    id: `${newLineId}_w${idx}`,
+  }));
+
+  const leftLine = syncLineBoundsFromWords(line, leftWords);
+  const rightLine = syncLineBoundsFromWords(
+    {
+      id: newLineId,
+      start: rightWords[0].start,
+      end: rightWords[rightWords.length - 1].end,
+      words: rightWords,
+      text: '',
+    },
+    rightWords
+  );
+  return [leftLine, rightLine];
 }
 
 /**
@@ -419,36 +597,98 @@ export function splitLyricLineAt(
   if (splitIdx <= 0) splitIdx = 1;
   if (splitIdx >= words.length) splitIdx = words.length - 1;
 
-  const leftWords = words.slice(0, splitIdx);
-  const rightWords = words.slice(splitIdx).map((w, idx) => ({
-    ...w,
-    id: `${newLineId}_w${idx}`,
-  }));
+  return splitLyricLineAtWord(line, splitIdx, newLineId);
+}
 
-  const leftEnd = roundLyricTime(
-    Math.max(line.start + MIN_LYRIC_DURATION, leftWords[leftWords.length - 1].end)
-  );
-  const rightStart = roundLyricTime(Math.min(rightWords[0].start, line.end - MIN_LYRIC_DURATION));
+/**
+ * Explodes a multi-word lyric sentence into standalone 1-word lyric clips so every
+ * word can be moved independently anywhere on the timeline.
+ */
+export function explodeLyricLineToWords(
+  line: LyricLine,
+  createId: () => string
+): LyricLine[] {
+  const sortedWords = [...line.words].sort((a, b) => a.start - b.start);
+  if (sortedWords.length <= 1) return [line];
+  return sortedWords.map((w, idx) => {
+    const id = idx === 0 ? line.id : createId();
+    const start = roundLyricTime(Math.max(0, w.start));
+    const end = roundLyricTime(Math.max(start + MIN_LYRIC_DURATION, w.end));
+    return {
+      id,
+      start,
+      end,
+      text: w.text,
+      words: [{ ...w, id: `${id}_w0` }],
+      hasExplicit: Boolean(w.explicit),
+    };
+  });
+}
 
-  const leftLine: LyricLine = {
-    ...line,
-    start: line.start,
-    end: leftEnd,
-    words: leftWords,
-    text: leftWords.map((w) => w.text).join(' '),
-    hasExplicit: leftWords.some((w) => w.explicit),
-  };
+/**
+ * Merges two lyric sentences into one while preserving every word's exact timestamp.
+ */
+export function mergeLyricLines(first: LyricLine, second: LyricLine): LyricLine {
+  const [a, b] = first.start <= second.start ? [first, second] : [second, first];
+  const combined = [...a.words, ...b.words]
+    .sort((x, y) => x.start - y.start)
+    .map((w, idx) => ({ ...w, id: `${a.id}_w${idx}` }));
+  return syncLineBoundsFromWords(a, combined);
+}
 
-  const rightLine: LyricLine = {
-    id: newLineId,
-    start: rightStart,
-    end: roundLyricTime(Math.max(rightStart + MIN_LYRIC_DURATION, line.end)),
-    words: rightWords,
-    text: rightWords.map((w) => w.text).join(' '),
-    hasExplicit: rightWords.some((w) => w.explicit),
-  };
+/**
+ * Resets word timestamps inside a sentence using character-weighted even distribution
+ * across the sentence's current [start, end] span.
+ */
+export function redistributeLineWords(line: LyricLine): LyricLine {
+  const tokens =
+    line.words.length > 0
+      ? line.words.map((w) => w.text)
+      : line.text.trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return line;
+  const words = distributeWordsAcrossSpan(tokens, line.start, line.end, line.id);
+  return syncLineBoundsFromWords(line, words);
+}
 
-  return [leftLine, rightLine];
+/**
+ * Live Tap-to-Sync helper: stamps `wordIndex` start at `tapTime`, closes the
+ * preceding word cleanly just before `tapTime`, and nudges any colliding subsequent
+ * untapped words forward so timeline pills stay ordered while tapping.
+ */
+export function stampLyricWordTap(
+  line: LyricLine,
+  wordIndex: number,
+  tapTime: number
+): LyricLine {
+  const words = [...line.words].sort((a, b) => a.start - b.start).map((w) => ({ ...w }));
+  if (wordIndex < 0 || wordIndex >= words.length) return line;
+
+  const safeTap = roundLyricTime(Math.max(0, tapTime));
+  let curStart = safeTap;
+  if (wordIndex > 0) {
+    const prev = words[wordIndex - 1];
+    const minCurStart = roundLyricTime(prev.start + MIN_WORD_DURATION + WORD_GAP_EPS);
+    curStart = Math.max(curStart, minCurStart);
+    const prevEnd = roundLyricTime(
+      Math.max(prev.start + MIN_WORD_DURATION, Math.min(prev.end > curStart - 0.02 ? curStart - 0.02 : curStart - 0.02, curStart - WORD_GAP_EPS))
+    );
+    words[wordIndex - 1] = { ...prev, end: prevEnd };
+  }
+
+  const origDur = Math.max(0.25, words[wordIndex].end - words[wordIndex].start);
+  const curEnd = roundLyricTime(curStart + origDur);
+  words[wordIndex] = { ...words[wordIndex], start: curStart, end: curEnd };
+
+  for (let i = wordIndex + 1; i < words.length; i++) {
+    const prev = words[i - 1];
+    if (words[i].start < prev.end + 0.02) {
+      const dur = Math.max(MIN_WORD_DURATION, words[i].end - words[i].start);
+      const nextStart = roundLyricTime(prev.end + 0.02);
+      words[i] = { ...words[i], start: nextStart, end: roundLyricTime(nextStart + dur) };
+    }
+  }
+
+  return syncLineBoundsFromWords(line, words);
 }
 
 /**
@@ -547,17 +787,19 @@ export interface ActiveLyricState {
   line: LyricLine | null;
   nextLine: LyricLine | null;
   activeWordIndex: number;
+  /** 0..1 elapsed progress across the currently active word */
+  wordProgress: number;
 }
 
 /**
- * Finds the active lyric line + active word index at the given timeline position.
+ * Finds the active lyric line + active word index + fill progress at the given timeline position.
  */
 export function findActiveLyricAtTime(
   lyrics: TrackLyricsData | null | undefined,
   time: number
 ): ActiveLyricState {
   if (!lyrics || lyrics.lines.length === 0) {
-    return { lineIndex: -1, line: null, nextLine: null, activeWordIndex: -1 };
+    return { lineIndex: -1, line: null, nextLine: null, activeWordIndex: -1, wordProgress: 0 };
   }
 
   const lines = lyrics.lines;
@@ -569,11 +811,17 @@ export function findActiveLyricAtTime(
     if (time >= line.start - 0.12 && time <= holdEnd) {
       let activeWordIndex = -1;
       for (let w = 0; w < line.words.length; w++) {
-        if (time >= line.words[w].start - 0.04) {
+        if (time >= line.words[w].start - 0.03) {
           activeWordIndex = w;
         }
       }
-      return { lineIndex: i, line, nextLine: next, activeWordIndex };
+      let wordProgress = 0;
+      if (activeWordIndex >= 0) {
+        const aw = line.words[activeWordIndex];
+        const span = Math.max(MIN_WORD_DURATION, aw.end - aw.start);
+        wordProgress = Math.max(0, Math.min(1, (time - aw.start) / span));
+      }
+      return { lineIndex: i, line, nextLine: next, activeWordIndex, wordProgress };
     }
   }
 
@@ -585,10 +833,11 @@ export function findActiveLyricAtTime(
       line: null,
       nextLine: lines[upcomingIdx],
       activeWordIndex: -1,
+      wordProgress: 0,
     };
   }
 
-  return { lineIndex: -1, line: null, nextLine: null, activeWordIndex: -1 };
+  return { lineIndex: -1, line: null, nextLine: null, activeWordIndex: -1, wordProgress: 0 };
 }
 
 /**

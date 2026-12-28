@@ -11,6 +11,7 @@ import type {
   LyricLine,
   LyricWord,
   MediaBinItem,
+  SelectionItem,
   SelectionTarget,
   SnapDivision,
   SongPhaseKind,
@@ -50,18 +51,32 @@ import {
 import {
   alignFirstLyricLineToTime,
   createLyricLine,
+  deleteLyricWord,
+  explodeLyricLineToWords,
+  mergeLyricLines,
   moveLyricLine,
+  moveLyricWord,
+  moveLyricWordsGroup,
   parsePlainLyricsToLines,
   parseVdjLyricsText,
   rebuildLyricsData,
+  redistributeLineWords,
   resizeLyricLine,
+  resizeLyricWord,
   serializeLyricsToLrc,
   serializeLyricsToVdjWords,
   shiftAllLyrics,
   splitLyricLineAt,
+  splitLyricLineAtWord,
+  stampLyricWordTap,
   updateLyricLineText,
   updateLyricWord,
 } from '../shared/lyrics';
+import {
+  normalizeMarqueeSelection,
+  selectionItemKey,
+  toggleSelectionItem,
+} from '../shared/selection';
 import {
   buildDbiXmlForSave,
   computeNextVersionedPath,
@@ -259,6 +274,33 @@ export const App: React.FC = () => {
   );
 
   const [selection, setSelection] = useState<SelectionTarget>(null);
+  const [multiSelection, setMultiSelection] = useState<SelectionItem[]>([]);
+  const [tapSyncState, setTapSyncState] = useState<{
+    lineId: string;
+    wordIndex: number;
+    origLyrics: TrackLyricsData;
+    origLyricsEdited: boolean;
+  } | null>(null);
+
+  const selectSingle = useCallback((sel: SelectionTarget) => {
+    setSelection(sel);
+    setMultiSelection(sel ? [sel] : []);
+  }, []);
+
+  const handleSetMultiSelection = useCallback((items: SelectionItem[]) => {
+    const normalized = normalizeMarqueeSelection(items);
+    setMultiSelection(normalized);
+    setSelection(normalized[0] ?? null);
+  }, []);
+
+  const handleToggleSelectItem = useCallback(
+    (item: SelectionItem) => {
+      const next = toggleSelectionItem(multiSelection, item);
+      setMultiSelection(next);
+      setSelection(next.length > 0 ? next[next.length - 1] : null);
+    },
+    [multiSelection]
+  );
   const [clipboard, setClipboard] = useState<TimelineClipboardItem | null>(null);
   const [tool, setTool] = useState<EditTool>('select');
   const [snapDivision, setSnapDivision] = useState<SnapDivision>(1);
@@ -832,6 +874,8 @@ export const App: React.FC = () => {
         setVideoLayers(buildDefaultLayers(layerCount));
         setCurrentFilePath(filePath);
         setSelection(null);
+        setMultiSelection([]);
+        setTapSyncState(null);
         setMediaDuration(enrichedMeta.songLength ?? 0);
         setBpm(enrichedMeta.bpm ? Number(enrichedMeta.bpm.toFixed(3)) : 120);
         setPhase(enrichedMeta.phase ?? enrichedMeta.beatgridPos ?? 0);
@@ -954,6 +998,8 @@ export const App: React.FC = () => {
     setLibrarySongQueue([]);
     setLibrarySongIndex(-1);
     setSelection(null);
+    setMultiSelection([]);
+    setTapSyncState(null);
     setMediaBin([]);
     setActiveSourceBinId(null);
     setMediaDuration(0);
@@ -2416,6 +2462,63 @@ export const App: React.FC = () => {
     [playback.currentTime, snapDivision, beatDuration, phase, sourceDuration, commitDoc, showToast]
   );
 
+  const handleMoveResizeLyricWord = useCallback(
+    (
+      lineId: string,
+      wordId: string,
+      patch: { moveStart?: number; ripple?: boolean; start?: number; end?: number },
+      commitHistory: boolean
+    ) => {
+      if (commitHistory) {
+        commitDocDrag();
+        return;
+      }
+      updateDocDrag((prev) => {
+        if (!prev.lyrics) return prev;
+        const nextLines = prev.lyrics.lines.map((line) => {
+          if (line.id !== lineId) return line;
+          if (patch.moveStart !== undefined) {
+            return moveLyricWord(line, wordId, patch.moveStart, { ripple: patch.ripple });
+          }
+          const origW = line.words.find((w) => w.id === wordId);
+          if (!origW) return line;
+          return resizeLyricWord(line, wordId, patch.start ?? origW.start, patch.end ?? origW.end);
+        });
+        return {
+          ...prev,
+          lyrics: rebuildLyricsData(prev.lyrics, nextLines),
+          lyricsEdited: true,
+        };
+      });
+    },
+    [commitDocDrag, updateDocDrag]
+  );
+
+  const handleDeleteLyricWord = useCallback(
+    (lineId: string, wordId: string) => {
+      commitDoc((prev) => {
+        if (!prev.lyrics) return prev;
+        const nextLines: LyricLine[] = [];
+        for (const line of prev.lyrics.lines) {
+          if (line.id !== lineId) {
+            nextLines.push(line);
+            continue;
+          }
+          const updated = deleteLyricWord(line, wordId);
+          if (updated) nextLines.push(updated);
+        }
+        return {
+          ...prev,
+          lyrics: rebuildLyricsData(prev.lyrics, nextLines),
+          lyricsEdited: true,
+        };
+      });
+      selectSingle({ kind: 'lyric', id: lineId });
+      showToast('Deleted lyric word');
+    },
+    [commitDoc, selectSingle, showToast]
+  );
+
   const handleSplitLyricAt = useCallback(
     (lineId: string, splitPos: number) => {
       const target = doc.lyrics?.lines.find((l) => l.id === lineId);
@@ -2431,10 +2534,360 @@ export const App: React.FC = () => {
           lyricsEdited: true,
         };
       });
-      setSelection({ kind: 'lyric', id: parts[1].id });
+      selectSingle({ kind: 'lyric', id: parts[1].id });
       showToast('Split lyric line');
     },
-    [doc.lyrics, commitDoc, showToast]
+    [doc.lyrics, commitDoc, selectSingle, showToast]
+  );
+
+  const handleSplitLyricAtWord = useCallback(
+    (lineId: string, wordIndex: number) => {
+      const target = doc.lyrics?.lines.find((l) => l.id === lineId);
+      if (!target) return;
+      const parts = splitLyricLineAtWord(target, wordIndex, createClipId('lyr'));
+      if (!parts) return;
+      commitDoc((prev) => {
+        if (!prev.lyrics) return prev;
+        const nextLines = prev.lyrics.lines.flatMap((l) => (l.id === lineId ? parts : [l]));
+        return {
+          ...prev,
+          lyrics: rebuildLyricsData(prev.lyrics, nextLines),
+          lyricsEdited: true,
+        };
+      });
+      selectSingle({ kind: 'lyric', id: parts[1].id });
+      showToast(`Split sentence before "${parts[1].words[0]?.text ?? 'word'}"`);
+    },
+    [doc.lyrics, commitDoc, selectSingle, showToast]
+  );
+
+  const handleExplodeLyricLine = useCallback(
+    (lineId: string) => {
+      const target = doc.lyrics?.lines.find((l) => l.id === lineId);
+      if (!target || target.words.length < 2) return;
+      const pieces = explodeLyricLineToWords(target, () => createClipId('lyr'));
+      commitDoc((prev) => {
+        if (!prev.lyrics) return prev;
+        const nextLines = prev.lyrics.lines.flatMap((l) => (l.id === lineId ? pieces : [l]));
+        return {
+          ...prev,
+          lyrics: rebuildLyricsData(prev.lyrics, nextLines),
+          lyricsEdited: true,
+        };
+      });
+      selectSingle({ kind: 'lyric', id: pieces[0].id });
+      showToast(`Exploded sentence into ${pieces.length} word clips`);
+    },
+    [doc.lyrics, commitDoc, selectSingle, showToast]
+  );
+
+  const handleMergeLyricWithNext = useCallback(
+    (lineId: string) => {
+      if (!doc.lyrics) return;
+      const sorted = [...doc.lyrics.lines].sort((a, b) => a.start - b.start);
+      const idx = sorted.findIndex((l) => l.id === lineId);
+      if (idx < 0 || idx >= sorted.length - 1) return;
+      const first = sorted[idx];
+      const second = sorted[idx + 1];
+      const merged = mergeLyricLines(first, second);
+      commitDoc((prev) => {
+        if (!prev.lyrics) return prev;
+        const nextLines = prev.lyrics.lines
+          .filter((l) => l.id !== second.id)
+          .map((l) => (l.id === first.id ? merged : l));
+        return {
+          ...prev,
+          lyrics: rebuildLyricsData(prev.lyrics, nextLines),
+          lyricsEdited: true,
+        };
+      });
+      selectSingle({ kind: 'lyric', id: merged.id });
+      showToast('Merged with next lyric line');
+    },
+    [doc.lyrics, commitDoc, selectSingle, showToast]
+  );
+
+  const handleMergeSelectedLyrics = useCallback(() => {
+    if (!doc.lyrics) return;
+    const selectedIds = new Set(
+      multiSelection
+        .filter((m): m is Extract<SelectionItem, { kind: 'lyric' }> => m.kind === 'lyric' && !m.wordId)
+        .map((m) => m.id)
+    );
+    if (selectedIds.size < 2) return;
+    const linesToMerge = [...doc.lyrics.lines]
+      .filter((l) => selectedIds.has(l.id))
+      .sort((a, b) => a.start - b.start);
+    if (linesToMerge.length < 2) return;
+    let merged = linesToMerge[0];
+    for (let i = 1; i < linesToMerge.length; i++) {
+      merged = mergeLyricLines(merged, linesToMerge[i]);
+    }
+    const dropIds = new Set(linesToMerge.slice(1).map((l) => l.id));
+    commitDoc((prev) => {
+      if (!prev.lyrics) return prev;
+      const nextLines = prev.lyrics.lines
+        .filter((l) => !dropIds.has(l.id))
+        .map((l) => (l.id === merged.id ? merged : l));
+      return {
+        ...prev,
+        lyrics: rebuildLyricsData(prev.lyrics, nextLines),
+        lyricsEdited: true,
+      };
+    });
+    selectSingle({ kind: 'lyric', id: merged.id });
+    showToast(`Merged ${linesToMerge.length} lyric sentences`);
+  }, [doc.lyrics, multiSelection, commitDoc, selectSingle, showToast]);
+
+  const handleRedistributeLyricWords = useCallback(
+    (lineId: string) => {
+      commitDoc((prev) => {
+        if (!prev.lyrics) return prev;
+        const nextLines = prev.lyrics.lines.map((l) =>
+          l.id === lineId ? redistributeLineWords(l) : l
+        );
+        return {
+          ...prev,
+          lyrics: rebuildLyricsData(prev.lyrics, nextLines),
+          lyricsEdited: true,
+        };
+      });
+      showToast('Evenly redistributed word timing');
+    },
+    [commitDoc, showToast]
+  );
+
+  const handleStartTapSync = useCallback(
+    (lineId: string) => {
+      if (!doc.lyrics) return;
+      const line = doc.lyrics.lines.find((l) => l.id === lineId);
+      if (!line || line.words.length === 0) return;
+      const origLyrics: TrackLyricsData = {
+        ...doc.lyrics,
+        lines: doc.lyrics.lines.map((l) => ({
+          ...l,
+          words: l.words.map((w) => ({ ...w })),
+        })),
+        words: doc.lyrics.words.map((w) => ({ ...w })),
+      };
+      setTapSyncState({
+        lineId,
+        wordIndex: 0,
+        origLyrics,
+        origLyricsEdited: Boolean(doc.lyricsEdited),
+      });
+      selectSingle({ kind: 'lyric', id: lineId, wordId: line.words[0].id });
+      playback.seek(Math.max(0, line.start - 0.5));
+      if (!playback.isPlaying) {
+        void playback.play();
+      }
+      showToast('Tap-Sync armed: press T on each word (Esc to cancel)');
+    },
+    [doc.lyrics, doc.lyricsEdited, playback, selectSingle, showToast]
+  );
+
+  const handleTapSyncStamp = useCallback(() => {
+    if (!tapSyncState || !doc.lyrics) return;
+    const line = doc.lyrics.lines.find((l) => l.id === tapSyncState.lineId);
+    if (!line || tapSyncState.wordIndex >= line.words.length) {
+      commitDocDrag();
+      setTapSyncState(null);
+      return;
+    }
+    const stampTime = playback.currentTime;
+    const curIdx = tapSyncState.wordIndex;
+    updateDocDrag((prev) => {
+      if (!prev.lyrics) return prev;
+      const nextLines = prev.lyrics.lines.map((l) =>
+        l.id === tapSyncState.lineId ? stampLyricWordTap(l, curIdx, stampTime) : l
+      );
+      return {
+        ...prev,
+        lyrics: rebuildLyricsData(prev.lyrics, nextLines),
+        lyricsEdited: true,
+      };
+    });
+    const nextIdx = curIdx + 1;
+    if (nextIdx < line.words.length) {
+      setTapSyncState((prev) => (prev ? { ...prev, wordIndex: nextIdx } : null));
+      selectSingle({ kind: 'lyric', id: line.id, wordId: line.words[nextIdx].id });
+    } else {
+      commitDocDrag();
+      setTapSyncState(null);
+      showToast(`Tap-Synced ${line.words.length} words!`);
+    }
+  }, [tapSyncState, doc.lyrics, playback.currentTime, updateDocDrag, commitDocDrag, selectSingle, showToast]);
+
+  const handleFinishTapSync = useCallback(
+    (commit: boolean) => {
+      if (!tapSyncState) return;
+      if (commit) {
+        commitDocDrag();
+        showToast('Saved Tap-Sync timings');
+      } else {
+        const { origLyrics, origLyricsEdited } = tapSyncState;
+        dispatchHistory({
+          type: 'REPLACE_SILENT',
+          updater: (prev) => ({
+            ...prev,
+            lyrics: origLyrics,
+            lyricsEdited: origLyricsEdited,
+          }),
+        });
+        showToast('Canceled Tap-Sync');
+      }
+      setTapSyncState(null);
+    },
+    [tapSyncState, commitDocDrag, showToast]
+  );
+
+  const applyMultiMoveToDoc = useCallback(
+    (
+      prev: VdjEditDocument,
+      items: SelectionItem[],
+      deltaSec: number,
+      snapSource: {
+        videoClips: VideoEditClip[];
+        videoFxClips: VideoFxActionClip[];
+        audioEdits: AudioEditClip[];
+        songPhases: SongPhaseMarker[];
+        automixPois: AutomixPoiMarker[];
+        lyrics: TrackLyricsData | null;
+      }
+    ): VdjEditDocument => {
+      const videoIds = new Set<string>();
+      const vfxIds = new Set<string>();
+      const audioIds = new Set<string>();
+      const phaseIds = new Set<string>();
+      const automixIds = new Set<string>();
+      const wholeLyricIds = new Set<string>();
+      const wordIdsByLine = new Map<string, Set<string>>();
+
+      for (const item of items) {
+        if (item.kind === 'video') videoIds.add(item.id);
+        else if (item.kind === 'vfx') vfxIds.add(item.id);
+        else if (item.kind === 'audio') audioIds.add(item.id);
+        else if (item.kind === 'phase') phaseIds.add(item.id);
+        else if (item.kind === 'automix') automixIds.add(item.id);
+        else if (item.kind === 'lyric') {
+          if (item.wordId) {
+            let bucket = wordIdsByLine.get(item.id);
+            if (!bucket) {
+              bucket = new Set<string>();
+              wordIdsByLine.set(item.id, bucket);
+            }
+            bucket.add(item.wordId);
+          } else {
+            wholeLyricIds.add(item.id);
+          }
+        }
+      }
+
+      const maxPos = sourceDuration > 0 ? sourceDuration : Infinity;
+      const nextVideoClips =
+        videoIds.size > 0
+          ? snapSource.videoClips.map((c) =>
+              videoIds.has(c.id) ? { ...c, pos: Math.max(0, Number((c.pos + deltaSec).toFixed(3))) } : c
+            )
+          : prev.videoClips;
+      const nextVfxClips =
+        vfxIds.size > 0
+          ? snapSource.videoFxClips.map((f) =>
+              vfxIds.has(f.id) ? { ...f, pos: Math.max(0, Number((f.pos + deltaSec).toFixed(3))) } : f
+            )
+          : prev.videoFxClips;
+      const nextAudioEdits =
+        audioIds.size > 0
+          ? snapSource.audioEdits.map((a) =>
+              audioIds.has(a.id) ? { ...a, pos: Math.max(0, Number((a.pos + deltaSec).toFixed(3))) } : a
+            )
+          : prev.audioEdits;
+      const nextPhases =
+        phaseIds.size > 0
+          ? snapSource.songPhases.map((p) =>
+              phaseIds.has(p.id)
+                ? { ...p, pos: Math.min(maxPos, Math.max(0, Number((p.pos + deltaSec).toFixed(3)))) }
+                : p
+            )
+          : prev.songPhases;
+      const nextAutomix =
+        automixIds.size > 0
+          ? snapSource.automixPois.map((a) =>
+              automixIds.has(a.id)
+                ? { ...a, pos: Math.min(maxPos, Math.max(0, Number((a.pos + deltaSec).toFixed(3)))) }
+                : a
+            )
+          : prev.automixPois;
+
+      let nextLyrics = prev.lyrics;
+      let nextLyricsEdited = prev.lyricsEdited;
+      if ((wholeLyricIds.size > 0 || wordIdsByLine.size > 0) && snapSource.lyrics) {
+        const nextLines = snapSource.lyrics.lines.map((line) => {
+          if (wholeLyricIds.has(line.id)) {
+            return moveLyricLine(line, Math.max(0, line.start + deltaSec));
+          }
+          const wIds = wordIdsByLine.get(line.id);
+          if (wIds && wIds.size > 0) {
+            return moveLyricWordsGroup(line, wIds, deltaSec);
+          }
+          return line;
+        });
+        nextLyrics = rebuildLyricsData(snapSource.lyrics, nextLines);
+        nextLyricsEdited = true;
+      }
+
+      return {
+        ...prev,
+        videoClips: nextVideoClips,
+        videoFxClips: nextVfxClips,
+        audioEdits: nextAudioEdits,
+        songPhases: nextPhases,
+        automixPois: nextAutomix,
+        lyrics: nextLyrics,
+        lyricsEdited: nextLyricsEdited,
+      };
+    },
+    [sourceDuration]
+  );
+
+  const handleMultiMove = useCallback(
+    (
+      items: SelectionItem[],
+      deltaSec: number,
+      origSnapshot: {
+        videoClips: VideoEditClip[];
+        videoFxClips: VideoFxActionClip[];
+        audioEdits: AudioEditClip[];
+        songPhases: SongPhaseMarker[];
+        automixPois: AutomixPoiMarker[];
+        lyrics: TrackLyricsData | null;
+      },
+      commitHistory: boolean
+    ) => {
+      if (commitHistory) {
+        commitDocDrag();
+        return;
+      }
+      updateDocDrag((prev) => applyMultiMoveToDoc(prev, items, deltaSec, origSnapshot));
+    },
+    [applyMultiMoveToDoc, commitDocDrag, updateDocDrag]
+  );
+
+  const handleNudgeMultiSelection = useCallback(
+    (deltaSec: number) => {
+      if (multiSelection.length === 0 || Math.abs(deltaSec) < 0.0005) return;
+      commitDoc((prev) =>
+        applyMultiMoveToDoc(prev, multiSelection, deltaSec, {
+          videoClips: prev.videoClips,
+          videoFxClips: prev.videoFxClips ?? [],
+          audioEdits: prev.audioEdits,
+          songPhases: prev.songPhases ?? [],
+          automixPois: prev.automixPois ?? [],
+          lyrics: prev.lyrics ?? null,
+        })
+      );
+    },
+    [multiSelection, applyMultiMoveToDoc, commitDoc]
   );
 
   const handleShiftAllLyrics = useCallback(
@@ -2627,6 +3080,22 @@ export const App: React.FC = () => {
       } else if (target.kind === 'lyric') {
         commitDoc((prev) => {
           if (!prev.lyrics) return prev;
+          if (target.wordId) {
+            const nextLines: LyricLine[] = [];
+            for (const line of prev.lyrics.lines) {
+              if (line.id !== target.id) {
+                nextLines.push(line);
+                continue;
+              }
+              const updated = deleteLyricWord(line, target.wordId);
+              if (updated) nextLines.push(updated);
+            }
+            return {
+              ...prev,
+              lyrics: rebuildLyricsData(prev.lyrics, nextLines),
+              lyricsEdited: true,
+            };
+          }
           const remaining = prev.lyrics.lines.filter((l) => l.id !== target.id);
           return {
             ...prev,
@@ -2640,19 +3109,102 @@ export const App: React.FC = () => {
           audioEdits: prev.audioEdits.filter((e) => e.id !== target.id),
         }));
       }
-      setSelection((prev) =>
-        prev?.kind === target.kind && prev.id === target.id ? null : prev
-      );
+      const delKey = selectionItemKey(target);
+      setSelection((prev) => (prev && selectionItemKey(prev) === delKey ? null : prev));
+      setMultiSelection((prev) => prev.filter((item) => selectionItemKey(item) !== delKey));
     },
     [tool, doc.videoClips, commitDoc, showToast]
   );
 
+  const handleDeleteMultiSelection = useCallback(() => {
+    if (multiSelection.length === 0) return;
+    const videoIds = new Set<string>();
+    const vfxIds = new Set<string>();
+    const audioIds = new Set<string>();
+    const phaseIds = new Set<string>();
+    const automixIds = new Set<string>();
+    const wholeLyricIds = new Set<string>();
+    const wordIdsByLine = new Map<string, Set<string>>();
+
+    for (const item of multiSelection) {
+      if (item.kind === 'video') videoIds.add(item.id);
+      else if (item.kind === 'vfx') vfxIds.add(item.id);
+      else if (item.kind === 'audio') audioIds.add(item.id);
+      else if (item.kind === 'phase') phaseIds.add(item.id);
+      else if (item.kind === 'automix') automixIds.add(item.id);
+      else if (item.kind === 'lyric') {
+        if (item.wordId) {
+          let bucket = wordIdsByLine.get(item.id);
+          if (!bucket) {
+            bucket = new Set<string>();
+            wordIdsByLine.set(item.id, bucket);
+          }
+          bucket.add(item.wordId);
+        } else {
+          wholeLyricIds.add(item.id);
+        }
+      }
+    }
+
+    const deletedCount = multiSelection.length;
+    commitDoc((prev) => {
+      let nextLyrics = prev.lyrics;
+      let nextLyricsEdited = prev.lyricsEdited;
+      if ((wholeLyricIds.size > 0 || wordIdsByLine.size > 0) && prev.lyrics) {
+        const nextLines: LyricLine[] = [];
+        for (const line of prev.lyrics.lines) {
+          if (wholeLyricIds.has(line.id)) continue;
+          const wIds = wordIdsByLine.get(line.id);
+          if (wIds && wIds.size > 0) {
+            let cur: LyricLine | null = line;
+            for (const wid of wIds) {
+              if (!cur) break;
+              cur = deleteLyricWord(cur, wid);
+            }
+            if (cur) nextLines.push(cur);
+          } else {
+            nextLines.push(line);
+          }
+        }
+        nextLyrics = rebuildLyricsData(prev.lyrics, nextLines);
+        nextLyricsEdited = true;
+      }
+
+      return {
+        ...prev,
+        videoClips: videoIds.size > 0 ? prev.videoClips.filter((c) => !videoIds.has(c.id)) : prev.videoClips,
+        videoFxClips:
+          vfxIds.size > 0
+            ? (prev.videoFxClips ?? []).filter((f) => !vfxIds.has(f.id))
+            : prev.videoFxClips,
+        audioEdits:
+          audioIds.size > 0 ? prev.audioEdits.filter((a) => !audioIds.has(a.id)) : prev.audioEdits,
+        songPhases:
+          phaseIds.size > 0
+            ? (prev.songPhases ?? []).filter((p) => !phaseIds.has(p.id))
+            : prev.songPhases,
+        automixPois:
+          automixIds.size > 0
+            ? (prev.automixPois ?? []).filter((a) => !automixIds.has(a.id))
+            : prev.automixPois,
+        lyrics: nextLyrics,
+        lyricsEdited: nextLyricsEdited,
+      };
+    });
+    selectSingle(null);
+    showToast(`Deleted ${deletedCount} selected items`);
+  }, [multiSelection, commitDoc, selectSingle, showToast]);
+
   const handleDeleteSelection = useCallback(
     (forceRipple = false) => {
+      if (multiSelection.length > 1) {
+        handleDeleteMultiSelection();
+        return;
+      }
       if (!selection) return;
       handleDeleteTarget(selection, forceRipple);
     },
-    [selection, handleDeleteTarget]
+    [multiSelection.length, handleDeleteMultiSelection, selection, handleDeleteTarget]
   );
 
   // Timeline Clipboard: Copy, Cut, Paste, Duplicate (Video, Video FX, Track Cleaner Audio, Song Phases)
@@ -3276,6 +3828,14 @@ export const App: React.FC = () => {
         if (!savingBeforeExit) setPendingUnsavedAction(null);
         return;
       }
+      if (tapSyncState) {
+        handleFinishTapSync(false);
+        return;
+      }
+      if (!anyModalOpen && multiSelection.length > 0) {
+        selectSingle(null);
+        return;
+      }
       setShowManualModal(false);
       setShowXmlModal(false);
       setShowLibraryModal(false);
@@ -3356,6 +3916,11 @@ export const App: React.FC = () => {
 
     if (e.altKey) return;
 
+    if (e.key.toLowerCase() === 't' && tapSyncState) {
+      e.preventDefault();
+      handleTapSyncStamp();
+      return;
+    }
     if (e.code === 'Space') {
       e.preventDefault();
       playback.togglePlay();
@@ -3768,6 +4333,10 @@ export const App: React.FC = () => {
 
         <InspectorPanel
           selection={selection}
+          multiSelection={multiSelection}
+          onNudgeMultiSelection={handleNudgeMultiSelection}
+          onDeleteMultiSelection={handleDeleteMultiSelection}
+          onMergeSelectedLyrics={handleMergeSelectedLyrics}
           videoClips={doc.videoClips}
           videoFxClips={doc.videoFxClips ?? []}
           videoFxPresets={videoFxPresets}
@@ -3807,7 +4376,7 @@ export const App: React.FC = () => {
               ...prev,
               videoClips: prev.videoClips.filter((c) => c.id !== id),
             }));
-            setSelection(null);
+            selectSingle(null);
           }}
           onDuplicateVideoNext={handleDuplicateVideoNext}
           onUpdateVideoFx={(id, patch) =>
@@ -3828,7 +4397,7 @@ export const App: React.FC = () => {
               ...prev,
               videoFxClips: (prev.videoFxClips ?? []).filter((f) => f.id !== id),
             }));
-            setSelection(null);
+            selectSingle(null);
           }}
           onDuplicateVideoFxNext={handleDuplicateVideoFxNext}
           onUpdateSongPhase={(id, patch) => {
@@ -3844,7 +4413,7 @@ export const App: React.FC = () => {
               ...prev,
               songPhases: (prev.songPhases ?? []).filter((p) => p.id !== id),
             }));
-            setSelection(null);
+            selectSingle(null);
           }}
           onUpdateAutomixPoi={(id, patch) => {
             commitDoc((prev) => {
@@ -3860,6 +4429,15 @@ export const App: React.FC = () => {
           onDeleteAutomixPoi={(id) => handleDeleteTarget({ kind: 'automix', id })}
           onUpdateLyricLine={handleUpdateLyricLine}
           onUpdateLyricWord={handleUpdateLyricWord}
+          onDeleteLyricWord={handleDeleteLyricWord}
+          onSplitLyricAt={handleSplitLyricAt}
+          onSplitLyricAtWord={handleSplitLyricAtWord}
+          onExplodeLyricLine={handleExplodeLyricLine}
+          onMergeLyricWithNext={handleMergeLyricWithNext}
+          onRedistributeLyricWords={handleRedistributeLyricWords}
+          tapSyncLineId={tapSyncState?.lineId ?? null}
+          onStartTapSync={handleStartTapSync}
+          onFinishTapSync={handleFinishTapSync}
           onDeleteLyricLine={(id) => handleDeleteTarget({ kind: 'lyric', id })}
           onDuplicateLyricNext={(id) => handleDuplicateClip({ kind: 'lyric', id })}
           onMuteLyricSpan={handleMuteLyricSpan}
@@ -3879,7 +4457,7 @@ export const App: React.FC = () => {
               ...prev,
               audioEdits: prev.audioEdits.filter((e) => e.id !== id),
             }));
-            setSelection(null);
+            selectSingle(null);
           }}
           onChangePhase={setPhase}
           onJumpToTime={(t) => playback.seek(t)}
@@ -3932,9 +4510,24 @@ export const App: React.FC = () => {
         lyricsEdited={Boolean(doc.lyricsEdited)}
         onMuteLyricSpan={handleMuteLyricSpan}
         onMoveResizeLyric={handleMoveResizeLyric}
+        onMoveResizeLyricWord={handleMoveResizeLyricWord}
+        onUpdateLyricWord={handleUpdateLyricWord}
+        onDeleteLyricWord={handleDeleteLyricWord}
         onUpdateLyricText={(id, text) => handleUpdateLyricLine(id, { text })}
         onAddLyricLine={handleAddLyricLine}
         onSplitLyricAt={handleSplitLyricAt}
+        onSplitLyricAtWord={handleSplitLyricAtWord}
+        onExplodeLyricLine={handleExplodeLyricLine}
+        onMergeLyricWithNext={handleMergeLyricWithNext}
+        onRedistributeLyricWords={handleRedistributeLyricWords}
+        tapSyncState={
+          tapSyncState
+            ? { lineId: tapSyncState.lineId, wordIndex: tapSyncState.wordIndex }
+            : null
+        }
+        onStartTapSync={handleStartTapSync}
+        onTapSyncStamp={handleTapSyncStamp}
+        onFinishTapSync={handleFinishTapSync}
         onShiftAllLyrics={handleShiftAllLyrics}
         onSaveLrcFile={handleSaveLrcFile}
         onSyncLyricsToVdj={handleSyncLyricsToVdj}
@@ -3954,6 +4547,7 @@ export const App: React.FC = () => {
         }
         audioEdits={doc.audioEdits}
         selection={selection}
+        multiSelection={multiSelection}
         clipboard={clipboard}
         baseAudioMuted={baseAudioMuted}
         baseAudioSolo={baseAudioSolo}
@@ -3967,7 +4561,10 @@ export const App: React.FC = () => {
         onToggleLayerVisible={handleToggleLayerVisible}
         onToggleLayerAudioMute={handleToggleLayerAudioMute}
         onToggleLayerAudioSolo={handleToggleLayerAudioSolo}
-        onSelect={setSelection}
+        onSelect={selectSingle}
+        onSetMultiSelection={handleSetMultiSelection}
+        onToggleSelectItem={handleToggleSelectItem}
+        onMultiMove={handleMultiMove}
         onChangeTool={setTool}
         onSeek={playback.seek}
         onAutoDetectPhases={handleAutoDetectPhases}

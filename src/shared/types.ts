@@ -288,8 +288,10 @@ export type SelectionTarget =
   | { kind: 'vfx'; id: string }
   | { kind: 'phase'; id: string }
   | { kind: 'automix'; id: string }
-  | { kind: 'lyric'; id: string }
+  | { kind: 'lyric'; id: string; wordId?: string }
   | null;
+
+export type SelectionItem = NonNullable<SelectionTarget>;
 
 export type TimelineClipboardItem =
   | { kind: 'video'; clip: VideoEditClip }

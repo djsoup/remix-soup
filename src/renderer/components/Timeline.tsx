@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  Check,
   ClipboardPaste,
   Copy,
   CopyPlus,
@@ -31,6 +32,7 @@ import {
   VolumeX,
   Wand2,
   Waves,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -42,6 +44,8 @@ import type {
   AutomixPointKind,
   EditTool,
   LyricLine,
+  LyricWord,
+  SelectionItem,
   SelectionTarget,
   SnapDivision,
   SongPhaseKind,
@@ -68,6 +72,7 @@ import {
   getAutomixPointDef,
   suggestNextAutomixPoint,
 } from '../../shared/automix';
+import { selectionItemKey } from '../../shared/selection';
 import type { WaveformEntry } from '../hooks/useWaveformStore';
 import {
   applyRippleMove,
@@ -199,9 +204,29 @@ interface TimelineProps {
     patch: { moveStart?: number; start?: number; end?: number },
     commitHistory: boolean
   ) => void;
+  onMoveResizeLyricWord: (
+    lineId: string,
+    wordId: string,
+    patch: { moveStart?: number; ripple?: boolean; start?: number; end?: number },
+    commitHistory: boolean
+  ) => void;
+  onUpdateLyricWord: (
+    lineId: string,
+    wordId: string,
+    patch: Partial<Pick<LyricWord, 'text' | 'start' | 'end'>>
+  ) => void;
+  onDeleteLyricWord: (lineId: string, wordId: string) => void;
   onUpdateLyricText: (lineId: string, text: string) => void;
   onAddLyricLine: (atPos?: number, initialText?: string) => string;
   onSplitLyricAt: (lineId: string, splitPos: number) => void;
+  onSplitLyricAtWord: (lineId: string, wordIndex: number) => void;
+  onExplodeLyricLine: (lineId: string) => void;
+  onMergeLyricWithNext: (lineId: string) => void;
+  onRedistributeLyricWords: (lineId: string) => void;
+  tapSyncState: { lineId: string; wordIndex: number } | null;
+  onStartTapSync: (lineId: string) => void;
+  onTapSyncStamp: () => void;
+  onFinishTapSync: (commit: boolean) => void;
   onShiftAllLyrics: (deltaSec: number) => void;
   onSaveLrcFile: () => void;
   onSyncLyricsToVdj: () => void;
@@ -211,6 +236,7 @@ interface TimelineProps {
   onToggleClearHotCuesForPhases: () => void;
   audioEdits: AudioEditClip[];
   selection: SelectionTarget;
+  multiSelection: SelectionItem[];
   clipboard: TimelineClipboardItem | null;
   baseAudioMuted: boolean;
   baseAudioSolo: boolean;
@@ -225,6 +251,21 @@ interface TimelineProps {
   onToggleLayerAudioMute: (layerIdx: number) => void;
   onToggleLayerAudioSolo: (layerIdx: number) => void;
   onSelect: (sel: SelectionTarget) => void;
+  onSetMultiSelection: (items: SelectionItem[]) => void;
+  onToggleSelectItem: (item: SelectionItem) => void;
+  onMultiMove: (
+    items: SelectionItem[],
+    deltaSec: number,
+    origSnapshot: {
+      videoClips: VideoEditClip[];
+      videoFxClips: VideoFxActionClip[];
+      audioEdits: AudioEditClip[];
+      songPhases: SongPhaseMarker[];
+      automixPois: AutomixPoiMarker[];
+      lyrics: TrackLyricsData | null;
+    },
+    commitHistory: boolean
+  ) => void;
   onChangeTool: (tool: EditTool) => void;
   onSeek: (time: number) => void;
   onAutoDetectPhases: () => void;
@@ -270,6 +311,7 @@ type TimelineContextMenuTarget =
   | { kind: 'phase'; clip: SongPhaseMarker }
   | { kind: 'automix'; clip: AutomixPoiMarker }
   | { kind: 'lyric'; clip: LyricLine }
+  | { kind: 'lyric-word'; line: LyricLine; word: LyricWord; wordIndex: number }
   | { kind: 'lane-video'; layerIndex: number }
   | { kind: 'lane-vfx' }
   | { kind: 'lane-audio' }
@@ -351,6 +393,38 @@ type DragOp =
       lineId: string;
       startX: number;
       orig: LyricLine;
+    }
+  | {
+      kind: 'lyric-word-move' | 'lyric-word-trim-left' | 'lyric-word-trim-right';
+      lineId: string;
+      wordId: string;
+      startX: number;
+      origLine: LyricLine;
+      origWord: LyricWord;
+    }
+  | {
+      kind: 'marquee';
+      startClientX: number;
+      startClientY: number;
+      startStackX: number;
+      startStackY: number;
+      additive: boolean;
+      baseSelection: SelectionItem[];
+      active: boolean;
+    }
+  | {
+      kind: 'multi-move';
+      startX: number;
+      anchorStart: number;
+      items: SelectionItem[];
+      origSnapshot: {
+        videoClips: VideoEditClip[];
+        videoFxClips: VideoFxActionClip[];
+        audioEdits: AudioEditClip[];
+        songPhases: SongPhaseMarker[];
+        automixPois: AutomixPoiMarker[];
+        lyrics: TrackLyricsData | null;
+      };
     };
 
 const VIDEO_LANE_HEIGHT = 64;
@@ -384,9 +458,20 @@ export const Timeline: React.FC<TimelineProps> = ({
   lyricsEdited = false,
   onMuteLyricSpan,
   onMoveResizeLyric,
+  onMoveResizeLyricWord,
+  onUpdateLyricWord,
+  onDeleteLyricWord,
   onUpdateLyricText,
   onAddLyricLine,
   onSplitLyricAt,
+  onSplitLyricAtWord,
+  onExplodeLyricLine,
+  onMergeLyricWithNext,
+  onRedistributeLyricWords,
+  tapSyncState,
+  onStartTapSync,
+  onTapSyncStamp,
+  onFinishTapSync,
   onShiftAllLyrics,
   onSaveLrcFile,
   onSyncLyricsToVdj,
@@ -396,6 +481,7 @@ export const Timeline: React.FC<TimelineProps> = ({
   onToggleClearHotCuesForPhases,
   audioEdits,
   selection,
+  multiSelection,
   clipboard,
   baseAudioMuted,
   baseAudioSolo,
@@ -410,6 +496,9 @@ export const Timeline: React.FC<TimelineProps> = ({
   onToggleLayerAudioMute,
   onToggleLayerAudioSolo,
   onSelect,
+  onSetMultiSelection,
+  onToggleSelectItem,
+  onMultiMove,
   onChangeTool,
   onSeek,
   onAutoDetectPhases,
@@ -439,6 +528,17 @@ export const Timeline: React.FC<TimelineProps> = ({
   const [newEditBeats, setNewEditBeats] = useState(4);
   const [editingLyricId, setEditingLyricId] = useState<string | null>(null);
   const [editingLyricText, setEditingLyricText] = useState<string>('');
+  const [editingWordKey, setEditingWordKey] = useState<string | null>(null);
+  const [editingWordText, setEditingWordText] = useState<string>('');
+  const [showLyricWordsLane, setShowLyricWordsLane] = useState<boolean>(true);
+  const [marqueeBox, setMarqueeBox] = useState<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+  } | null>(null);
+  const canvasStackRef = useRef<HTMLDivElement | null>(null);
+  const justFinishedMarqueeRef = useRef<boolean>(false);
   const [contextMenu, setContextMenu] = useState<TimelineContextMenuState | null>(null);
   const [menuPos, setMenuPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
@@ -454,6 +554,58 @@ export const Timeline: React.FC<TimelineProps> = ({
     width: 1400,
   });
 
+  const selectedKeys = useMemo(
+    () => new Set(multiSelection.map(selectionItemKey)),
+    [multiSelection]
+  );
+  const isItemSelected = useCallback(
+    (item: SelectionItem) => selectedKeys.has(selectionItemKey(item)),
+    [selectedKeys]
+  );
+  const makeMultiSnapshot = useCallback(
+    () => ({
+      videoClips: videoClips.map((c) => ({ ...c })),
+      videoFxClips: videoFxClips.map((f) => ({ ...f })),
+      audioEdits: audioEdits.map((a) => ({ ...a })),
+      songPhases: songPhases.map((ph) => ({ ...ph })),
+      automixPois: automixPois.map((am) => ({ ...am })),
+      lyrics: lyrics
+        ? {
+            ...lyrics,
+            lines: lyrics.lines.map((l) => ({
+              ...l,
+              words: l.words.map((w) => ({ ...w })),
+            })),
+            words: lyrics.words.map((w) => ({ ...w })),
+          }
+        : null,
+    }),
+    [videoClips, videoFxClips, audioEdits, songPhases, automixPois, lyrics]
+  );
+  const tryStartMultiMove = useCallback(
+    (e: React.MouseEvent, item: SelectionItem, anchorStart: number): boolean => {
+      if (
+        multiSelection.length > 1 &&
+        isItemSelected(item) &&
+        !e.shiftKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        tool !== 'razor'
+      ) {
+        dragRef.current = {
+          kind: 'multi-move',
+          startX: e.clientX,
+          anchorStart,
+          items: multiSelection,
+          origSnapshot: makeMultiSnapshot(),
+        };
+        return true;
+      }
+      return false;
+    },
+    [multiSelection, isItemSelected, tool, makeMultiSnapshot]
+  );
+  const lyricsExpanded = Boolean(showLyricWordsLane && lyrics && lyrics.lines.length > 0);
   const safeDuration = Math.max(duration, 60);
   const contentWidth = Math.max(900, Math.ceil((safeDuration + 8) * pxPerSec));
 
@@ -900,6 +1052,51 @@ export const Timeline: React.FC<TimelineProps> = ({
         onSeek(timeFromClientX(e.clientX));
         return;
       }
+      if (op.kind === 'marquee') {
+        const moved = Math.hypot(e.clientX - op.startClientX, e.clientY - op.startClientY);
+        if (!op.active && moved < 4) return;
+        op.active = true;
+        const stackEl = canvasStackRef.current;
+        if (!stackEl) return;
+        const stackRect = stackEl.getBoundingClientRect();
+        const curStackX = clamp(e.clientX - stackRect.left, 0, stackRect.width);
+        const curStackY = clamp(e.clientY - stackRect.top, 0, stackRect.height);
+        setMarqueeBox({
+          x1: op.startStackX,
+          y1: op.startStackY,
+          x2: curStackX,
+          y2: curStackY,
+        });
+        const boxLeft = Math.min(op.startClientX, e.clientX);
+        const boxRight = Math.max(op.startClientX, e.clientX);
+        const boxTop = Math.min(op.startClientY, e.clientY);
+        const boxBottom = Math.max(op.startClientY, e.clientY);
+        const hits: SelectionItem[] = [];
+        const nodes = stackEl.querySelectorAll<HTMLElement>('[data-sel-kind]');
+        nodes.forEach((el) => {
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return;
+          if (r.right >= boxLeft && r.left <= boxRight && r.bottom >= boxTop && r.top <= boxBottom) {
+            const kind = el.dataset.selKind;
+            const id = el.dataset.selId;
+            if (!kind || !id) return;
+            if (kind === 'lyric') {
+              const wordId = el.dataset.selWordId;
+              hits.push(wordId ? { kind: 'lyric', id, wordId } : { kind: 'lyric', id });
+            } else if (
+              kind === 'video' ||
+              kind === 'vfx' ||
+              kind === 'audio' ||
+              kind === 'phase' ||
+              kind === 'automix'
+            ) {
+              hits.push({ kind, id });
+            }
+          }
+        });
+        onSetMultiSelection(op.additive ? [...op.baseSelection, ...hits] : hits);
+        return;
+      }
 
       const dxSec = (e.clientX - op.startX) / pxPerSec;
       const disableSnap = e.altKey;
@@ -1119,6 +1316,37 @@ export const Timeline: React.FC<TimelineProps> = ({
           e.altKey ? rawStart : snap(rawStart, [op.orig.start])
         );
         onMoveResizeLyric(op.lineId, { start: snappedStart, end: op.orig.end }, false);
+      } else if (op.kind === 'lyric-word-move') {
+        const rawStart = Math.max(0, op.origWord.start + dxSec);
+        onMoveResizeLyricWord(
+          op.lineId,
+          op.wordId,
+          { moveStart: rawStart, ripple: e.shiftKey },
+          false
+        );
+      } else if (op.kind === 'lyric-word-trim-right') {
+        const rawEnd = Math.max(op.origWord.start + 0.04, op.origWord.end + dxSec);
+        onMoveResizeLyricWord(
+          op.lineId,
+          op.wordId,
+          { start: op.origWord.start, end: rawEnd },
+          false
+        );
+      } else if (op.kind === 'lyric-word-trim-left') {
+        const rawStart = clamp(op.origWord.start + dxSec, 0, op.origWord.end - 0.04);
+        onMoveResizeLyricWord(
+          op.lineId,
+          op.wordId,
+          { start: rawStart, end: op.origWord.end },
+          false
+        );
+      } else if (op.kind === 'multi-move') {
+        const lyricsOnly = op.items.every((it) => it.kind === 'lyric');
+        const deltaSec =
+          e.altKey || lyricsOnly || snapDivision === 0 || beatDuration <= 0
+            ? dxSec
+            : snap(Math.max(0, op.anchorStart + dxSec), []) - op.anchorStart;
+        onMultiMove(op.items, deltaSec, op.origSnapshot, false);
       }
     };
 
@@ -1163,6 +1391,22 @@ export const Timeline: React.FC<TimelineProps> = ({
         op.kind === 'lyric-trim-right'
       ) {
         onMoveResizeLyric(op.lineId, {}, true);
+      } else if (
+        op.kind === 'lyric-word-move' ||
+        op.kind === 'lyric-word-trim-left' ||
+        op.kind === 'lyric-word-trim-right'
+      ) {
+        onMoveResizeLyricWord(op.lineId, op.wordId, {}, true);
+      } else if (op.kind === 'multi-move') {
+        onMultiMove(op.items, 0, op.origSnapshot, true);
+      } else if (op.kind === 'marquee') {
+        if (op.active) {
+          justFinishedMarqueeRef.current = true;
+          window.setTimeout(() => {
+            justFinishedMarqueeRef.current = false;
+          }, 0);
+        }
+        setMarqueeBox(null);
       }
     };
 
@@ -1188,6 +1432,9 @@ export const Timeline: React.FC<TimelineProps> = ({
     onMoveSongPhase,
     onMoveAutomixPoi,
     onMoveResizeLyric,
+    onMoveResizeLyricWord,
+    onSetMultiSelection,
+    onMultiMove,
     videoClips,
   ]);
 
@@ -1505,6 +1752,23 @@ export const Timeline: React.FC<TimelineProps> = ({
           </select>
         </div>
 
+        {multiSelection.length > 1 && (
+          <div
+            className="tl-multi-pill"
+            title="Drag any selected item to move all together • Press Delete to remove • Esc to clear"
+          >
+            <span>{multiSelection.length} selected</span>
+            <button
+              type="button"
+              className="tl-multi-clear"
+              onClick={() => onSelect(null)}
+              title="Clear multi-selection (Esc)"
+            >
+              <X size={11} />
+            </button>
+          </div>
+        )}
+
         <div className="timeline-zoom">
           <button
             className="btn btn-icon-xs"
@@ -1667,7 +1931,7 @@ export const Timeline: React.FC<TimelineProps> = ({
             );
           })}
 
-          <div className="track-header-cell track-h-lyrics">
+          <div className={`track-header-cell track-h-lyrics ${lyricsExpanded ? 'expanded' : ''}`}>
             <span className="track-badge badge-lyrics">LY</span>
             <div className="track-header-meta">
               <div className="track-name">
@@ -1675,11 +1939,19 @@ export const Timeline: React.FC<TimelineProps> = ({
               </div>
               <div className="track-sub">
                 {lyrics && lyrics.lines.length > 0
-                  ? `${lyrics.lines.length} lines`
+                  ? `${lyrics.lines.length}L • ${lyrics.words.length}W`
                   : 'Double-click lane'}
               </div>
             </div>
             <div className="track-header-toggles">
+              <button
+                className={`mini-toggle mini-words-toggle ${showLyricWordsLane ? 'on-audio' : ''}`}
+                disabled={!lyrics || lyrics.lines.length === 0}
+                onClick={() => setShowLyricWordsLane((v) => !v)}
+                title="Toggle expandable Word-by-Word timing sub-lane right above the A1 waveform"
+              >
+                W
+              </button>
               <button
                 className="mini-toggle"
                 onClick={() => {
@@ -1786,13 +2058,81 @@ export const Timeline: React.FC<TimelineProps> = ({
           className={`timeline-scroll ${tool === 'razor' ? 'cursor-razor' : tool === 'slip' ? 'cursor-slip' : ''}`}
           ref={scrollRef}
         >
-          <div className="timeline-canvas-stack" style={{ width: `${contentWidth}px` }}>
+          {tapSyncState && (() => {
+            const tsLine = lyrics?.lines.find((l) => l.id === tapSyncState.lineId);
+            if (!tsLine) return null;
+            const prevWord = tapSyncState.wordIndex > 0 ? tsLine.words[tapSyncState.wordIndex - 1] : null;
+            const curWord = tsLine.words[tapSyncState.wordIndex] ?? null;
+            const nextWords = tsLine.words.slice(tapSyncState.wordIndex + 1, tapSyncState.wordIndex + 4);
+            return (
+              <div className="tl-tapsync-bar">
+                <span className="tl-tapsync-badge">TAP SYNC</span>
+                <div className="tl-tapsync-words">
+                  {prevWord && <span className="ts-prev">{prevWord.text}</span>}
+                  {curWord && <span className="ts-cur">{curWord.text}</span>}
+                  {nextWords.map((nw) => (
+                    <span key={nw.id} className="ts-next">{nw.text}</span>
+                  ))}
+                </div>
+                <span className="tl-tapsync-count">
+                  {Math.min(tapSyncState.wordIndex + 1, tsLine.words.length)}/{tsLine.words.length}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-primary"
+                  onClick={onTapSyncStamp}
+                >
+                  Tap (T)
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-accent-soft"
+                  onClick={() => onFinishTapSync(true)}
+                >
+                  <Check size={11} /> Done
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-ghost"
+                  onClick={() => onFinishTapSync(false)}
+                >
+                  <X size={11} /> Cancel (Esc)
+                </button>
+              </div>
+            );
+          })()}
+
+          <div
+            ref={canvasStackRef}
+            className="timeline-canvas-stack"
+            style={{ width: `${contentWidth}px` }}
+            onMouseDown={(e) => {
+              if (e.button !== 0 || tool === 'razor') return;
+              const targetEl = e.target as HTMLElement;
+              if (targetEl.closest('input, textarea, button, select')) return;
+              if (targetEl.closest('[data-sel-kind], .timeline-ruler, .lane-wave')) return;
+              const stackEl = canvasStackRef.current;
+              if (!stackEl) return;
+              const rect = stackEl.getBoundingClientRect();
+              dragRef.current = {
+                kind: 'marquee',
+                startClientX: e.clientX,
+                startClientY: e.clientY,
+                startStackX: e.clientX - rect.left,
+                startStackY: e.clientY - rect.top,
+                additive: e.shiftKey,
+                baseSelection: multiSelection,
+                active: false,
+              };
+            }}
+          >
             {/* Ruler */}
             <div
               className="timeline-ruler"
               title="Click/drag to scrub • Right-click a Hot Cue flag on the ruler to delete it"
               onMouseDown={(e) => {
                 if (e.button !== 0) return;
+                e.stopPropagation();
                 dragRef.current = { kind: 'scrub' };
                 onSeek(timeFromClientX(e.clientX));
               }}
@@ -1816,6 +2156,7 @@ export const Timeline: React.FC<TimelineProps> = ({
             <div
               className="track-lane lane-phases"
               onClick={(e) => {
+                if (justFinishedMarqueeRef.current) return;
                 if (e.target === e.currentTarget) {
                   if (tool === 'razor') {
                     onAddSongPhase('verse', timeFromClientX(e.clientX));
@@ -1846,12 +2187,14 @@ export const Timeline: React.FC<TimelineProps> = ({
                     const dur = Math.max(0.1, nextPos - ph.pos);
                     const left = ph.pos * pxPerSec;
                     const width = Math.max(18, dur * pxPerSec);
-                    const isSelected = selection?.kind === 'phase' && selection.id === ph.id;
+                    const isSelected = isItemSelected({ kind: 'phase', id: ph.id });
                     const bars = beatDuration > 0 ? dur / (beatDuration * 4) : null;
                     return (
                       <div
                         key={ph.id}
-                        className={`tl-phase-block ${isSelected ? 'selected' : ''}`}
+                        data-sel-kind="phase"
+                        data-sel-id={ph.id}
+                        className={`tl-phase-block ${isSelected ? 'selected' : ''} ${isSelected && multiSelection.length > 1 ? 'multi-selected' : ''}`}
                         style={{
                           left: `${left}px`,
                           width: `${width}px`,
@@ -1875,6 +2218,11 @@ export const Timeline: React.FC<TimelineProps> = ({
                             onAddSongPhase(ph.kind === 'verse' ? 'chorus' : 'verse', timeFromClientX(e.clientX));
                             return;
                           }
+                          if (e.shiftKey || e.ctrlKey || e.metaKey) {
+                            onToggleSelectItem({ kind: 'phase', id: ph.id });
+                            return;
+                          }
+                          if (tryStartMultiMove(e, { kind: 'phase', id: ph.id }, ph.pos)) return;
                           onSelect({ kind: 'phase', id: ph.id });
                           dragRef.current = {
                             kind: 'phase-move',
@@ -1902,6 +2250,7 @@ export const Timeline: React.FC<TimelineProps> = ({
             <div
               className="track-lane lane-automix"
               onClick={(e) => {
+                if (justFinishedMarqueeRef.current) return;
                 if (e.target === e.currentTarget) {
                   onSelect(null);
                   onSeek(timeFromClientX(e.clientX));
@@ -1970,7 +2319,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                       sortedAm.map((am) => {
                         const def = getAutomixPointDef(am.point);
                         const x = am.pos * pxPerSec;
-                        const isSelected = selection?.kind === 'automix' && selection.id === am.id;
+                        const isSelected = isItemSelected({ kind: 'automix', id: am.id });
                         const estW = 66;
                         let row = 0;
                         if (x < lastRow0Right + 2 && x >= lastRow1Right + 2) {
@@ -1987,7 +2336,9 @@ export const Timeline: React.FC<TimelineProps> = ({
                         return (
                           <div
                             key={am.id}
-                            className={`tl-automix-pin row-${row} side-${def.side} ${isSelected ? 'selected' : ''}`}
+                            data-sel-kind="automix"
+                            data-sel-id={am.id}
+                            className={`tl-automix-pin row-${row} side-${def.side} ${isSelected ? 'selected' : ''} ${isSelected && multiSelection.length > 1 ? 'multi-selected' : ''}`}
                             style={{ left: `${x}px`, '--amx-color': def.color } as React.CSSProperties}
                             title={`${def.label} (Type="automix" Point="${am.point}")\n${def.description}\nPos: ${formatTimecode(am.pos)} (${am.pos.toFixed(3)}s)\nDrag to move (Alt = free) • Double-click to jump • Right-click for menu`}
                             onDoubleClick={(e) => {
@@ -2001,6 +2352,11 @@ export const Timeline: React.FC<TimelineProps> = ({
                             onMouseDown={(e) => {
                               if (e.button !== 0) return;
                               e.stopPropagation();
+                              if (e.shiftKey || e.ctrlKey || e.metaKey) {
+                                onToggleSelectItem({ kind: 'automix', id: am.id });
+                                return;
+                              }
+                              if (tryStartMultiMove(e, { kind: 'automix', id: am.id }, am.pos)) return;
                               onSelect({ kind: 'automix', id: am.id });
                               dragRef.current = {
                                 kind: 'automix-move',
@@ -2028,6 +2384,7 @@ export const Timeline: React.FC<TimelineProps> = ({
             <div
               className="track-lane lane-vfx"
               onClick={(e) => {
+                if (justFinishedMarqueeRef.current) return;
                 if (e.target === e.currentTarget) {
                   onSelect(null);
                   onSeek(timeFromClientX(e.clientX));
@@ -2042,13 +2399,15 @@ export const Timeline: React.FC<TimelineProps> = ({
               {videoFxClips.map((fx) => {
                 const left = fx.pos * pxPerSec;
                 const width = Math.max(14, fx.length * pxPerSec);
-                const isSelected = selection?.kind === 'vfx' && selection.id === fx.id;
+                const isSelected = isItemSelected({ kind: 'vfx', id: fx.id });
                 const presetDef = getVideoFxPreset(fx.preset);
                 const beats = beatDuration > 0 ? fx.length / beatDuration : null;
                 return (
                   <div
                     key={fx.id}
-                    className={`tl-clip tl-vfx-clip ${isSelected ? 'selected' : ''}`}
+                    data-sel-kind="vfx"
+                    data-sel-id={fx.id}
+                    className={`tl-clip tl-vfx-clip ${isSelected ? 'selected' : ''} ${isSelected && multiSelection.length > 1 ? 'multi-selected' : ''}`}
                     style={{
                       left: `${left}px`,
                       width: `${width}px`,
@@ -2063,6 +2422,11 @@ export const Timeline: React.FC<TimelineProps> = ({
                     onMouseDown={(e) => {
                       if (e.button !== 0) return;
                       e.stopPropagation();
+                      if (e.shiftKey || e.ctrlKey || e.metaKey) {
+                        onToggleSelectItem({ kind: 'vfx', id: fx.id });
+                        return;
+                      }
+                      if (tryStartMultiMove(e, { kind: 'vfx', id: fx.id }, fx.pos)) return;
                       onSelect({ kind: 'vfx', id: fx.id });
                       dragRef.current = {
                         kind: 'vfx-move',
@@ -2146,6 +2510,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                     onDropBinItemAt(binId, dropT, layer.index);
                   }}
                   onClick={(e) => {
+                    if (justFinishedMarqueeRef.current) return;
                     if (e.target === e.currentTarget) {
                       onSelect(null);
                       onSeek(timeFromClientX(e.clientX));
@@ -2160,8 +2525,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                   {clipsOnLayer.map((clip) => {
                     const left = clip.pos * pxPerSec;
                     const width = Math.max(10, clip.length * pxPerSec);
-                    const isSelected =
-                      selection?.kind === 'video' && selection.id === clip.id;
+                    const isSelected = isItemSelected({ kind: 'video', id: clip.id });
                     const name = clip.source.split(/[\\/]/).pop() ?? 'Video Clip';
                     const rate = getClipPlaybackRate(clip);
                     const beats = beatDuration > 0 ? clip.length / beatDuration : null;
@@ -2173,7 +2537,9 @@ export const Timeline: React.FC<TimelineProps> = ({
                     return (
                       <div
                         key={clip.id}
-                        className={`tl-clip tl-video-clip layer-color-${layer.index % 3} ${isSelected ? 'selected' : ''} ${clip.mode === 'stretch' ? 'is-stretch' : ''}`}
+                        data-sel-kind="video"
+                        data-sel-id={clip.id}
+                        className={`tl-clip tl-video-clip layer-color-${layer.index % 3} ${isSelected ? 'selected' : ''} ${isSelected && multiSelection.length > 1 ? 'multi-selected' : ''} ${clip.mode === 'stretch' ? 'is-stretch' : ''}`}
                         style={{ left: `${left}px`, width: `${width}px` }}
                         title={`${name} (V${layer.index + 1})\nPos: ${formatTimecode(clip.pos)} • Len: ${clip.length.toFixed(3)}s\nSrc In: ${formatTimecode(clip.sourcepos)} • Rate: ${rate.toFixed(2)}×\nTip: Right-click for menu • Ctrl+C/X/V/D • Hold Shift+Drag to slip sync`}
                         onContextMenu={(e) => {
@@ -2193,6 +2559,11 @@ export const Timeline: React.FC<TimelineProps> = ({
                             onSplitVideoAt(clip.id, splitT);
                             return;
                           }
+                          if (e.ctrlKey || e.metaKey) {
+                            onToggleSelectItem({ kind: 'video', id: clip.id });
+                            return;
+                          }
+                          if (tryStartMultiMove(e, { kind: 'video', id: clip.id }, clip.pos)) return;
                           onSelect({ kind: 'video', id: clip.id });
                           const isSlip = tool === 'slip' || e.shiftKey;
                           const isRipple = !isSlip && tool === 'ripple';
@@ -2297,17 +2668,25 @@ export const Timeline: React.FC<TimelineProps> = ({
               );
             })}
 
-            {/* LY: Editable VirtualDJ Synced Lyrics Lane (aligned directly over Base Audio waveform!) */}
+            {/* LY: Expandable 2-Row Synced Lyrics Lane (Sentences + Word-by-Word timing directly above A1 waveform) */}
             <div
-              className="track-lane lane-lyrics"
+              className={`track-lane lane-lyrics ${lyricsExpanded ? 'expanded' : ''}`}
               onClick={(e) => {
-                if (e.target === e.currentTarget) {
+                if (justFinishedMarqueeRef.current) return;
+                if (
+                  e.target === e.currentTarget ||
+                  (e.target as HTMLElement).classList.contains('lane-lyrics-sentences') ||
+                  (e.target as HTMLElement).classList.contains('lane-lyrics-words')
+                ) {
                   onSelect(null);
                   onSeek(timeFromClientX(e.clientX));
                 }
               }}
               onDoubleClick={(e) => {
-                if (e.target === e.currentTarget) {
+                if (
+                  e.target === e.currentTarget ||
+                  (e.target as HTMLElement).classList.contains('lane-lyrics-sentences')
+                ) {
                   const t = timeFromClientX(e.clientX);
                   const newId = onAddLyricLine(t, 'New lyric line');
                   setEditingLyricId(newId);
@@ -2315,7 +2694,11 @@ export const Timeline: React.FC<TimelineProps> = ({
                 }
               }}
               onContextMenu={(e) => {
-                if (e.target === e.currentTarget) {
+                if (
+                  e.target === e.currentTarget ||
+                  (e.target as HTMLElement).classList.contains('lane-lyrics-sentences') ||
+                  (e.target as HTMLElement).classList.contains('lane-lyrics-words')
+                ) {
                   openContextMenu(e, { kind: 'lane-lyrics' });
                 }
               }}
@@ -2335,138 +2718,366 @@ export const Timeline: React.FC<TimelineProps> = ({
                   Double-click or right-click to add synced lyrics (or load a track with VirtualDJ lyrics)
                 </div>
               ) : (
-                lyrics.lines.map((line) => {
-                  const left = line.start * pxPerSec;
-                  const width = Math.max(24, (line.end - line.start) * pxPerSec);
-                  const isEditing = editingLyricId === line.id;
-                  const isSelected = selection?.kind === 'lyric' && selection.id === line.id;
-                  // Virtualize: only mount pills inside the visible scroll viewport (always keep active edit mounted)
-                  if (
-                    !isEditing &&
-                    (left + width < viewport.scrollLeft - 240 ||
-                      left > viewport.scrollLeft + viewport.width + 240)
-                  ) {
-                    return null;
-                  }
-                  const isActive =
-                    currentTime >= line.start - 0.08 && currentTime <= line.end + 0.15;
+                <>
+                  <div className="lane-lyrics-sentences">
+                    {lyrics.lines.map((line) => {
+                      const left = line.start * pxPerSec;
+                      const width = Math.max(24, (line.end - line.start) * pxPerSec);
+                      const isEditing = editingLyricId === line.id;
+                      const isLineSelected = isItemSelected({ kind: 'lyric', id: line.id });
+                      const isChildFocused =
+                        selection?.kind === 'lyric' && selection.id === line.id && Boolean(selection.wordId);
+                      const isSelected = isLineSelected || isChildFocused;
+                      if (
+                        !isEditing &&
+                        (left + width < viewport.scrollLeft - 240 ||
+                          left > viewport.scrollLeft + viewport.width + 240)
+                      ) {
+                        return null;
+                      }
+                      const isActive =
+                        currentTime >= line.start - 0.08 && currentTime <= line.end + 0.15;
+                      const lineSpan = Math.max(0.05, line.end - line.start);
 
-                  const commitInlineEdit = () => {
-                    const trimmed = editingLyricText.trim();
-                    if (trimmed && trimmed !== line.text) {
-                      onUpdateLyricText(line.id, trimmed);
-                    }
-                    setEditingLyricId(null);
-                  };
-
-                  return (
-                    <div
-                      key={line.id}
-                      className={`tl-lyric-pill ${isActive ? 'active' : ''} ${isSelected ? 'selected' : ''} ${line.hasExplicit ? 'explicit' : ''} ${isEditing ? 'editing' : ''}`}
-                      style={{
-                        left: `${left}px`,
-                        width: isEditing ? `${Math.max(width, 210)}px` : `${width}px`,
-                      }}
-                      title={`${line.text}\n${formatTimecode(line.start)} – ${formatTimecode(line.end)}\nDrag to move • Drag edges to resize • Double-click to edit text • Right-click for menu`}
-                      onDoubleClick={(e) => {
-                        e.stopPropagation();
-                        onSelect({ kind: 'lyric', id: line.id });
-                        setEditingLyricId(line.id);
-                        setEditingLyricText(line.text);
-                      }}
-                      onMouseDown={(e) => {
-                        if (isEditing || e.button !== 0) return;
-                        e.stopPropagation();
-                        if (tool === 'razor') {
-                          const splitT = snapTime(timeFromClientX(e.clientX), {
-                            snapDivision,
-                            beatDuration,
-                            phase,
-                            maxDuration: safeDuration,
-                          });
-                          onSplitLyricAt(line.id, splitT);
-                          return;
+                      const commitInlineEdit = () => {
+                        const trimmed = editingLyricText.trim();
+                        if (trimmed && trimmed !== line.text) {
+                          onUpdateLyricText(line.id, trimmed);
                         }
-                        onSelect({ kind: 'lyric', id: line.id });
-                        dragRef.current = {
-                          kind: 'lyric-move',
-                          lineId: line.id,
-                          startX: e.clientX,
-                          orig: { ...line, words: line.words.map((w) => ({ ...w })) },
-                        };
-                      }}
-                      onContextMenu={(e) => {
-                        onSelect({ kind: 'lyric', id: line.id });
-                        openContextMenu(e, { kind: 'lyric', clip: line });
-                      }}
-                    >
-                      {!isEditing && (
+                        setEditingLyricId(null);
+                      };
+
+                      return (
                         <div
-                          className="lyric-handle handle-left"
-                          title="Drag to adjust lyric start time (Alt for free timing)"
-                          onMouseDown={(e) => {
-                            if (e.button !== 0) return;
+                          key={line.id}
+                          data-sel-kind="lyric"
+                          data-sel-id={line.id}
+                          className={`tl-lyric-pill ${isActive ? 'active' : ''} ${isSelected ? 'selected' : ''} ${isLineSelected && multiSelection.length > 1 ? 'multi-selected' : ''} ${line.hasExplicit ? 'explicit' : ''} ${isEditing ? 'editing' : ''}`}
+                          style={{
+                            left: `${left}px`,
+                            width: isEditing ? `${Math.max(width, 210)}px` : `${width}px`,
+                          }}
+                          title={`${line.text}\n${formatTimecode(line.start)} – ${formatTimecode(line.end)}\nDrag to move • Drag edges to scale • Double-click to edit text • Right-click for Tap-Sync / Split / Merge / Explode`}
+                          onDoubleClick={(e) => {
                             e.stopPropagation();
                             onSelect({ kind: 'lyric', id: line.id });
-                            dragRef.current = {
-                              kind: 'lyric-trim-left',
-                              lineId: line.id,
-                              startX: e.clientX,
-                              orig: { ...line, words: line.words.map((w) => ({ ...w })) },
-                            };
+                            setEditingLyricId(line.id);
+                            setEditingLyricText(line.text);
                           }}
-                        />
-                      )}
-
-                      {isEditing ? (
-                        <input
-                          className="tl-lyric-inline-input"
-                          type="text"
-                          value={editingLyricText}
-                          autoFocus
-                          onFocus={(e) => e.currentTarget.select()}
-                          onChange={(e) => setEditingLyricText(e.target.value)}
-                          onMouseDown={(e) => e.stopPropagation()}
-                          onClick={(e) => e.stopPropagation()}
-                          onBlur={commitInlineEdit}
-                          onKeyDown={(e) => {
+                          onMouseDown={(e) => {
+                            if (isEditing || e.button !== 0) return;
                             e.stopPropagation();
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              commitInlineEdit();
-                            } else if (e.key === 'Escape') {
-                              e.preventDefault();
-                              setEditingLyricId(null);
+                            if (tool === 'razor') {
+                              const splitT = snapTime(timeFromClientX(e.clientX), {
+                                snapDivision,
+                                beatDuration,
+                                phase,
+                                maxDuration: safeDuration,
+                              });
+                              onSplitLyricAt(line.id, splitT);
+                              return;
                             }
-                          }}
-                        />
-                      ) : (
-                        <>
-                          {line.hasExplicit && <span className="lyric-exp-dot" />}
-                          <span className="tl-lyric-text">{line.text}</span>
-                        </>
-                      )}
-
-                      {!isEditing && (
-                        <div
-                          className="lyric-handle handle-right"
-                          title="Drag to adjust lyric end time (Alt for free timing)"
-                          onMouseDown={(e) => {
-                            if (e.button !== 0) return;
-                            e.stopPropagation();
+                            if (e.shiftKey || e.ctrlKey || e.metaKey) {
+                              onToggleSelectItem({ kind: 'lyric', id: line.id });
+                              return;
+                            }
+                            if (tryStartMultiMove(e, { kind: 'lyric', id: line.id }, line.start)) {
+                              return;
+                            }
                             onSelect({ kind: 'lyric', id: line.id });
                             dragRef.current = {
-                              kind: 'lyric-trim-right',
+                              kind: 'lyric-move',
                               lineId: line.id,
                               startX: e.clientX,
                               orig: { ...line, words: line.words.map((w) => ({ ...w })) },
                             };
                           }}
-                        />
-                      )}
+                          onContextMenu={(e) => {
+                            onSelect({ kind: 'lyric', id: line.id });
+                            openContextMenu(e, { kind: 'lyric', clip: line });
+                          }}
+                        >
+                          {!isEditing && line.words.slice(1).map((w) => {
+                            const pct = clamp(((w.start - line.start) / lineSpan) * 100, 1, 99);
+                            return (
+                              <span
+                                key={`tk_${w.id}`}
+                                className="tl-lyric-word-tick"
+                                style={{ left: `${pct}%` }}
+                              />
+                            );
+                          })}
+
+                          {!isEditing && (
+                            <div
+                              className="lyric-handle handle-left"
+                              title="Drag to adjust lyric start time (Alt for free timing)"
+                              onMouseDown={(e) => {
+                                if (e.button !== 0) return;
+                                e.stopPropagation();
+                                onSelect({ kind: 'lyric', id: line.id });
+                                dragRef.current = {
+                                  kind: 'lyric-trim-left',
+                                  lineId: line.id,
+                                  startX: e.clientX,
+                                  orig: { ...line, words: line.words.map((w) => ({ ...w })) },
+                                };
+                              }}
+                            />
+                          )}
+
+                          {isEditing ? (
+                            <input
+                              className="tl-lyric-inline-input"
+                              type="text"
+                              value={editingLyricText}
+                              autoFocus
+                              onFocus={(e) => e.currentTarget.select()}
+                              onChange={(e) => setEditingLyricText(e.target.value)}
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onClick={(e) => e.stopPropagation()}
+                              onBlur={commitInlineEdit}
+                              onKeyDown={(e) => {
+                                e.stopPropagation();
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  commitInlineEdit();
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  setEditingLyricId(null);
+                                }
+                              }}
+                            />
+                          ) : (
+                            <>
+                              {line.hasExplicit && <span className="lyric-exp-dot" />}
+                              <span className="tl-lyric-text">{line.text}</span>
+                            </>
+                          )}
+
+                          {!isEditing && (
+                            <div
+                              className="lyric-handle handle-right"
+                              title="Drag to adjust lyric end time (Alt for free timing)"
+                              onMouseDown={(e) => {
+                                if (e.button !== 0) return;
+                                e.stopPropagation();
+                                onSelect({ kind: 'lyric', id: line.id });
+                                dragRef.current = {
+                                  kind: 'lyric-trim-right',
+                                  lineId: line.id,
+                                  startX: e.clientX,
+                                  orig: { ...line, words: line.words.map((w) => ({ ...w })) },
+                                };
+                              }}
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {lyricsExpanded && (
+                    <div className="lane-lyrics-words">
+                      {lyrics.lines.map((line) => {
+                        const lineLeft = line.start * pxPerSec;
+                        const lineWidth = Math.max(24, (line.end - line.start) * pxPerSec);
+                        const isParentSelected =
+                          selection?.kind === 'lyric' && selection.id === line.id;
+                        const isLineWholeSelected = isItemSelected({ kind: 'lyric', id: line.id });
+                        const hasEditingWord = line.words.some(
+                          (w) => editingWordKey === `${line.id}:${w.id}`
+                        );
+                        if (
+                          !hasEditingWord &&
+                          (lineLeft + lineWidth < viewport.scrollLeft - 240 ||
+                            lineLeft > viewport.scrollLeft + viewport.width + 240)
+                        ) {
+                          return null;
+                        }
+                        return line.words.map((w, wordIdx) => {
+                          const wLeft = w.start * pxPerSec;
+                          const wWidth = Math.max(10, (w.end - w.start) * pxPerSec);
+                          const wKey = `${line.id}:${w.id}`;
+                          const isEditingW = editingWordKey === wKey;
+                          const isWordSel = isItemSelected({ kind: 'lyric', id: line.id, wordId: w.id });
+                          const isWordFocused =
+                            selection?.kind === 'lyric' &&
+                            selection.id === line.id &&
+                            selection.wordId === w.id;
+                          const isWordActive =
+                            currentTime >= w.start - 0.03 && currentTime <= w.end + 0.03;
+                          const isTapTarget =
+                            tapSyncState?.lineId === line.id &&
+                            tapSyncState.wordIndex === wordIdx;
+
+                          const commitWordEdit = () => {
+                            const trimmed = editingWordText.trim();
+                            if (trimmed && trimmed !== w.text) {
+                              onUpdateLyricWord(line.id, w.id, { text: trimmed });
+                            }
+                            setEditingWordKey(null);
+                          };
+
+                          const prevWord = wordIdx > 0 ? line.words[wordIdx - 1] : null;
+                          const showGapSplit =
+                            isParentSelected &&
+                            !isEditingW &&
+                            wordIdx >= 1 &&
+                            prevWord !== null &&
+                            pxPerSec >= 24;
+                          const splitMidX = prevWord
+                            ? ((prevWord.end + w.start) / 2) * pxPerSec
+                            : wLeft;
+
+                          return (
+                            <React.Fragment key={w.id}>
+                              {showGapSplit && (
+                                <button
+                                  type="button"
+                                  className="tl-word-split-btn"
+                                  style={{ left: `${splitMidX}px` }}
+                                  title={`Split sentence before "${w.text}"`}
+                                  onMouseDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onSplitLyricAtWord(line.id, wordIdx);
+                                  }}
+                                >
+                                  <Scissors size={9} />
+                                </button>
+                              )}
+                              <div
+                                data-sel-kind="lyric"
+                                data-sel-id={line.id}
+                                data-sel-word-id={w.id}
+                                className={`tl-word-pill ${isWordActive ? 'active' : ''} ${isWordSel || isLineWholeSelected ? 'selected' : ''} ${isWordFocused ? 'word-focused' : ''} ${w.explicit ? 'explicit' : ''} ${isEditingW ? 'editing' : ''} ${wWidth < 22 ? 'compact' : ''} ${isTapTarget ? 'tap-target' : ''}`}
+                                style={{
+                                  left: `${wLeft}px`,
+                                  width: isEditingW ? `${Math.max(wWidth, 92)}px` : `${wWidth}px`,
+                                }}
+                                title={`"${w.text}" (${formatTimecode(w.start)} – ${formatTimecode(w.end)})\nDrag: slide word • Shift+Drag: ripple-slide rest of sentence • Drag edges: resize • Double-click: edit • Right-click: menu`}
+                                onDoubleClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelect({ kind: 'lyric', id: line.id, wordId: w.id });
+                                  setEditingWordKey(wKey);
+                                  setEditingWordText(w.text);
+                                }}
+                                onMouseDown={(e) => {
+                                  if (isEditingW || e.button !== 0) return;
+                                  e.stopPropagation();
+                                  if (tool === 'razor') {
+                                    if (wordIdx >= 1) {
+                                      onSplitLyricAtWord(line.id, wordIdx);
+                                    } else {
+                                      onSplitLyricAt(line.id, timeFromClientX(e.clientX));
+                                    }
+                                    return;
+                                  }
+                                  if (e.ctrlKey || e.metaKey) {
+                                    onToggleSelectItem({ kind: 'lyric', id: line.id, wordId: w.id });
+                                    return;
+                                  }
+                                  if (
+                                    tryStartMultiMove(
+                                      e,
+                                      { kind: 'lyric', id: line.id, wordId: w.id },
+                                      w.start
+                                    )
+                                  ) {
+                                    return;
+                                  }
+                                  onSelect({ kind: 'lyric', id: line.id, wordId: w.id });
+                                  dragRef.current = {
+                                    kind: 'lyric-word-move',
+                                    lineId: line.id,
+                                    wordId: w.id,
+                                    startX: e.clientX,
+                                    origLine: { ...line, words: line.words.map((lw) => ({ ...lw })) },
+                                    origWord: { ...w },
+                                  };
+                                }}
+                                onContextMenu={(e) => {
+                                  onSelect({ kind: 'lyric', id: line.id, wordId: w.id });
+                                  openContextMenu(e, {
+                                    kind: 'lyric-word',
+                                    line,
+                                    word: w,
+                                    wordIndex: wordIdx,
+                                  });
+                                }}
+                              >
+                                {!isEditingW && wWidth >= 18 && (
+                                  <div
+                                    className="word-handle handle-left"
+                                    title="Drag to adjust word start"
+                                    onMouseDown={(e) => {
+                                      if (e.button !== 0) return;
+                                      e.stopPropagation();
+                                      onSelect({ kind: 'lyric', id: line.id, wordId: w.id });
+                                      dragRef.current = {
+                                        kind: 'lyric-word-trim-left',
+                                        lineId: line.id,
+                                        wordId: w.id,
+                                        startX: e.clientX,
+                                        origLine: { ...line, words: line.words.map((lw) => ({ ...lw })) },
+                                        origWord: { ...w },
+                                      };
+                                    }}
+                                  />
+                                )}
+                                {isEditingW ? (
+                                  <input
+                                    className="tl-word-inline-input"
+                                    type="text"
+                                    value={editingWordText}
+                                    autoFocus
+                                    onFocus={(e) => e.currentTarget.select()}
+                                    onChange={(e) => setEditingWordText(e.target.value)}
+                                    onMouseDown={(e) => e.stopPropagation()}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onBlur={commitWordEdit}
+                                    onKeyDown={(e) => {
+                                      e.stopPropagation();
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        commitWordEdit();
+                                      } else if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        setEditingWordKey(null);
+                                      }
+                                    }}
+                                  />
+                                ) : (
+                                  wWidth >= 18 && <span className="tl-word-text">{w.text}</span>
+                                )}
+                                {!isEditingW && wWidth >= 18 && (
+                                  <div
+                                    className="word-handle handle-right"
+                                    title="Drag to adjust word end"
+                                    onMouseDown={(e) => {
+                                      if (e.button !== 0) return;
+                                      e.stopPropagation();
+                                      onSelect({ kind: 'lyric', id: line.id, wordId: w.id });
+                                      dragRef.current = {
+                                        kind: 'lyric-word-trim-right',
+                                        lineId: line.id,
+                                        wordId: w.id,
+                                        startX: e.clientX,
+                                        origLine: { ...line, words: line.words.map((lw) => ({ ...lw })) },
+                                        origWord: { ...w },
+                                      };
+                                    }}
+                                  />
+                                )}
+                              </div>
+                            </React.Fragment>
+                          );
+                        });
+                      })}
                     </div>
-                  );
-                })
+                  )}
+                </>
               )}
             </div>
 
@@ -2475,6 +3086,7 @@ export const Timeline: React.FC<TimelineProps> = ({
               className="track-lane lane-wave"
               onMouseDown={(e) => {
                 if (e.button !== 0) return;
+                e.stopPropagation();
                 dragRef.current = { kind: 'scrub' };
                 onSeek(timeFromClientX(e.clientX));
               }}
@@ -2487,6 +3099,7 @@ export const Timeline: React.FC<TimelineProps> = ({
             <div
               className="track-lane lane-audio-edits"
               onClick={(e) => {
+                if (justFinishedMarqueeRef.current) return;
                 if (e.target === e.currentTarget) {
                   onSelect(null);
                   onSeek(timeFromClientX(e.clientX));
@@ -2501,7 +3114,7 @@ export const Timeline: React.FC<TimelineProps> = ({
               {audioEdits.map((edit) => {
                 const left = edit.pos * pxPerSec;
                 const width = Math.max(10, edit.length * pxPerSec);
-                const isSelected = selection?.kind === 'audio' && selection.id === edit.id;
+                const isSelected = isItemSelected({ kind: 'audio', id: edit.id });
                 const label =
                   edit.kind === 'cut'
                     ? 'CUT'
@@ -2514,7 +3127,9 @@ export const Timeline: React.FC<TimelineProps> = ({
                 return (
                   <div
                     key={edit.id}
-                    className={`tl-clip tl-audio-clip tl-kind-${edit.kind} ${isSelected ? 'selected' : ''}`}
+                    data-sel-kind="audio"
+                    data-sel-id={edit.id}
+                    className={`tl-clip tl-audio-clip tl-kind-${edit.kind} ${isSelected ? 'selected' : ''} ${isSelected && multiSelection.length > 1 ? 'multi-selected' : ''}`}
                     style={{ left: `${left}px`, width: `${width}px` }}
                     title={`${label}\nPos: ${formatTimecode(edit.pos)} • Len: ${edit.length.toFixed(3)}s\nRight-click for menu • Ctrl+C/X/V/D`}
                     onContextMenu={(e) => {
@@ -2534,6 +3149,11 @@ export const Timeline: React.FC<TimelineProps> = ({
                         onSplitAudioAt(edit.id, splitT);
                         return;
                       }
+                      if (e.shiftKey || e.ctrlKey || e.metaKey) {
+                        onToggleSelectItem({ kind: 'audio', id: edit.id });
+                        return;
+                      }
+                      if (tryStartMultiMove(e, { kind: 'audio', id: edit.id }, edit.pos)) return;
                       onSelect({ kind: 'audio', id: edit.id });
                       dragRef.current = {
                         kind: 'audio-move',
@@ -2581,6 +3201,19 @@ export const Timeline: React.FC<TimelineProps> = ({
                 );
               })}
             </div>
+
+            {/* Marquee Multi-Selection Box */}
+            {marqueeBox && (
+              <div
+                className="tl-marquee-box"
+                style={{
+                  left: `${Math.min(marqueeBox.x1, marqueeBox.x2)}px`,
+                  top: `${Math.min(marqueeBox.y1, marqueeBox.y2)}px`,
+                  width: `${Math.abs(marqueeBox.x2 - marqueeBox.x1)}px`,
+                  height: `${Math.abs(marqueeBox.y2 - marqueeBox.y1)}px`,
+                }}
+              />
+            )}
 
             {/* Global Playhead Needle */}
             <div
@@ -2636,6 +3269,9 @@ export const Timeline: React.FC<TimelineProps> = ({
         } else if (target.kind === 'lyric') {
           headerTitle = `Lyric • "${target.clip.text}"`;
           headerTime = formatTimecode(target.clip.start);
+        } else if (target.kind === 'lyric-word') {
+          headerTitle = `Word • "${target.word.text}"`;
+          headerTime = formatTimecode(target.word.start);
         } else if (target.kind === 'lane-video') {
           headerTitle = `Video Lane V${target.layerIndex + 1}`;
         } else if (target.kind === 'lane-vfx') {
@@ -3129,6 +3765,46 @@ export const Timeline: React.FC<TimelineProps> = ({
                     type="button"
                     className="tl-ctx-item"
                     role="menuitem"
+                    disabled={clip.words.length === 0}
+                    onClick={() => runMenuAction(() => onStartTapSync(clip.id))}
+                  >
+                    <Sparkles size={13} />
+                    <span className="tl-ctx-label">Tap-Sync Words (Live)</span>
+                    <span className="tl-ctx-shortcut">T</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    onClick={() => runMenuAction(() => onMergeLyricWithNext(clip.id))}
+                  >
+                    <Layers size={13} />
+                    <span className="tl-ctx-label">Merge with Next Line</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    disabled={clip.words.length < 2}
+                    onClick={() => runMenuAction(() => onExplodeLyricLine(clip.id))}
+                  >
+                    <Scissors size={13} />
+                    <span className="tl-ctx-label">Explode into Individual Words</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    disabled={clip.words.length < 2}
+                    onClick={() => runMenuAction(() => onRedistributeLyricWords(clip.id))}
+                  >
+                    <Repeat size={13} />
+                    <span className="tl-ctx-label">Reset Even Word Timing</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
                     onClick={() => runMenuAction(() => onSeek(clip.start))}
                   >
                     <Crosshair size={13} />
@@ -3158,6 +3834,93 @@ export const Timeline: React.FC<TimelineProps> = ({
                   >
                     <Trash2 size={13} />
                     <span className="tl-ctx-label">Delete Lyric Line</span>
+                    <span className="tl-ctx-shortcut">Del</span>
+                  </button>
+                </>
+              );
+            })()}
+
+            {target.kind === 'lyric-word' && (() => {
+              const { line, word, wordIndex } = target;
+              return (
+                <>
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    onClick={() =>
+                      runMenuAction(() => {
+                        onSelect({ kind: 'lyric', id: line.id, wordId: word.id });
+                        setEditingWordKey(`${line.id}:${word.id}`);
+                        setEditingWordText(word.text);
+                      })
+                    }
+                  >
+                    <Pencil size={13} />
+                    <span className="tl-ctx-label">Edit Word Text</span>
+                    <span className="tl-ctx-shortcut">Dbl-Click</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    onClick={() =>
+                      runMenuAction(() =>
+                        onUpdateLyricWord(line.id, word.id, { start: currentTimeRef.current })
+                      )
+                    }
+                  >
+                    <SkipBack size={13} />
+                    <span className="tl-ctx-label">Snap Word Start to Playhead</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    disabled={currentTimeRef.current <= word.start + 0.04}
+                    onClick={() =>
+                      runMenuAction(() =>
+                        onUpdateLyricWord(line.id, word.id, {
+                          end: Math.max(word.start + 0.04, currentTimeRef.current),
+                        })
+                      )
+                    }
+                  >
+                    <Crosshair size={13} />
+                    <span className="tl-ctx-label">Snap Word End to Playhead</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tl-ctx-item"
+                    role="menuitem"
+                    disabled={wordIndex < 1}
+                    onClick={() => runMenuAction(() => onSplitLyricAtWord(line.id, wordIndex))}
+                  >
+                    <SplitSquareHorizontal size={13} />
+                    <span className="tl-ctx-label">Split Sentence Before Word</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tl-ctx-item tl-ctx-warn"
+                    role="menuitem"
+                    onClick={() =>
+                      runMenuAction(() =>
+                        onMuteLyricSpan(word.start, word.end, word.text.slice(0, 24))
+                      )
+                    }
+                  >
+                    <VolumeX size={13} />
+                    <span className="tl-ctx-label">Mute Vocals on Word (&lt;mutevocal&gt;)</span>
+                  </button>
+                  <div className="tl-ctx-sep" />
+                  <button
+                    type="button"
+                    className="tl-ctx-item tl-ctx-danger"
+                    role="menuitem"
+                    onClick={() => runMenuAction(() => onDeleteLyricWord(line.id, word.id))}
+                  >
+                    <Trash2 size={13} />
+                    <span className="tl-ctx-label">Delete Word</span>
                     <span className="tl-ctx-shortcut">Del</span>
                   </button>
                 </>
