@@ -171,9 +171,16 @@ Every push to `main` builds and publishes **Blood Soup** for **Windows (x64)** a
 
 ---
 
-## Signed Auto-Updates
+## In-App Auto-Updater
 
-One minisign keypair signs legacy Tauri updater artifacts (`src-tauri/tauri.conf.json`, `plugins.updater.pubkey`). Blood Edition releases currently use manual updates from GitHub Releases.
+Blood Soup includes a built-in auto-updater supporting both **NSIS Installer** and **Portable** installs (auto-detected via `Uninstall.exe`, with self-overwrite blocked inside `.git` source checkouts):
+
+- **Zero-auth public releases** by default, with automatic `gh auth token` fallback and a collapsible **Private Repo Token** field in the **Updates** modal while a repository is private.
+- **Startup check & masthead badge:** Checks stable releases quietly ~3 seconds after launch and turns the **Updates** button into a crimson **`Update v1.0.X`** pill when a newer release is available.
+- **SHA-256 verification:** Downloads `SHA256SUMS-v1.0.<N>.txt` alongside the update package and verifies the digest before applying.
+- **Unsaved-work protection & safe swap:** Prompts to Save/Discard unsaved edits before closing the Edge window, runs silent NSIS `/S /D=<dir>` upgrades or atomic portable swaps with `.bak` rollback, and relaunches `blood-soup.exe` automatically (logs saved to `%LOCALAPPDATA%\Blood Soup\updater.log`).
+
+One minisign keypair continues to sign legacy Tauri updater artifacts (`src-tauri/tauri.conf.json`, `plugins.updater.pubkey`).
 
 - **Rotating or regenerating keys** (`signing/` is gitignored):
   ```bash

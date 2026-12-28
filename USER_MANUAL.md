@@ -275,3 +275,14 @@ Automate VirtualDJ Video Effects directly on the timeline as paired **ON → OFF
 - **Newly installed custom VFX plugin not showing in the dropdown:** Click the **`↻` Refresh** button right beside **`+ Add Video FX…`** (or right-click the **`VFX`** lane → **Rescan VirtualDJ VFX Plugins**) to re-read `Plugins64\VideoEffect\*.dll` and companion `.ini` sliders.
 - **`.vdjcache` base source files:** VirtualDJ cache files cannot be decoded directly for waveform preview. Click **Relink** on `BASE TRACK` to point to the original `.mp3`/`.mp4`.
 - **Auto-Align / Auto-Stretch Fit didn't lock:** Wait for waveforms to finish decoding, try switching both tracks to **Acapella** (or **Instrumental**) if the remix changed the beat/vocals, or click **Match BPM** before running **Auto-Stretch Fit**.
+
+---
+
+## In-App Auto-Updates
+
+- Click **Updates** in the masthead (next to **Manual**) anytime to check for newer stable **Blood Soup** releases on GitHub.
+- Blood Soup checks silently ~3 seconds after startup and highlights the button as a crimson **`Update v1.0.X`** pill when a newer build is ready.
+- Both **NSIS Installer** (`Uninstall.exe` detected) and **Portable** folder installs are upgraded automatically and relaunched after verifying the download against `SHA256SUMS`. Portable updates keep temporary `.bak` backups and roll back automatically if anything fails.
+- Auto-overwrite is safely disabled inside `.git` source checkouts.
+- If you have unsaved `.vdjedit` or lyrics edits when clicking **Install & Restart**, Blood Soup prompts you to Save or Discard first.
+- Public releases need no token; if the repository is still private and `gh` CLI is not signed in locally, expand **Private Repo Token (optional)** inside the Updates modal.

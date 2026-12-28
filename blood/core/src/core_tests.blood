@@ -835,3 +835,133 @@ test "ai_lyrics: pinned SHA-256 model specs, streaming file SHA-256 verification
     assert parse_whisper_progress_percent("progress = 100%") == .Some(100u32)
     assert parse_whisper_progress_percent("no progress here").is_none()
 }
+
+test "updater: semver, sha256sums, release json, install mode, and pure-ASCII ps1 generation" {
+    assert parse_semver_tuple("1.0.16-blood") == .Some((1u64, 0u64, 16u64))
+    assert parse_semver_tuple("v1.0.17") == .Some((1u64, 0u64, 17u64))
+    assert parse_semver_tuple("invalid").is_none()
+    assert is_newer_version("1.0.16-blood", "v1.0.17")
+    assert !is_newer_version("1.0.16-blood", "v1.0.16")
+    assert !is_newer_version("1.0.16-blood", "v1.0.15")
+
+    assert is_safe_asset_filename("Blood-Soup-Setup-v1.0.17.exe")
+    assert !is_safe_asset_filename("../evil.exe")
+    assert !is_safe_asset_filename("sub/file.exe")
+    assert !is_safe_asset_filename("C:\\file.exe")
+
+    assert is_allowed_github_download_url("https://api.github.com/repos/djsoup/remix-soup/releases/latest")
+    assert is_allowed_github_download_url("https://github.com/djsoup/remix-soup/releases/download/v1.0.17/Blood-Soup-Setup-v1.0.17.exe")
+    assert is_allowed_github_download_url("https://objects.githubusercontent.com/some/blob")
+    assert !is_allowed_github_download_url("http://github.com/insecure")
+    assert !is_allowed_github_download_url("https://evil.example.com/payload.exe")
+
+    let sums: str = "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898  Blood-Soup-Setup-v1.0.17.exe\nAE85E4A935D7A567BD102FE55AFC16BB595BDB618E11B2FC7591BC08120411BB *blood-soup-portable-v1.0.17-win-x64.zip\n"
+    assert parse_sha256sums_for_file(sums, "Blood-Soup-Setup-v1.0.17.exe") == .Some("422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898")
+    assert parse_sha256sums_for_file(sums, "Blood-Soup-Portable-v1.0.17-win-x64.zip") == .Some("ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb")
+    assert parse_sha256sums_for_file(sums, "missing.exe").is_none()
+
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/portable")?
+        std.sys.write_text("/portable/blood-soup.exe", "bin")?
+        let (m_port, _) = detect_install_mode("/portable/blood-soup.exe")
+        assert m_port == "portable"
+
+        std.sys.Fs.make_dir_all("/installed")?
+        std.sys.write_text("/installed/blood-soup.exe", "bin")?
+        std.sys.write_text("/installed/Uninstall.exe", "un")?
+        let (m_nsis, _) = detect_install_mode("/installed/blood-soup.exe")
+        assert m_nsis == "nsis"
+
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        std.sys.write_text("/repo/blood-soup.exe", "bin")?
+        let (m_dev, _) = detect_install_mode("/repo/blood-soup.exe")
+        assert m_dev == "dev-repo"
+    }
+
+    let rel_json: str = """
+{
+  "tag_name": "v1.0.17",
+  "html_url": "https://github.com/djsoup/remix-soup/releases/tag/v1.0.17",
+  "body": "Bug fixes",
+  "draft": false,
+  "prerelease": false,
+  "assets": [
+    {
+      "name": "Blood-Soup-Setup-v1.0.17.exe",
+      "browser_download_url": "https://github.com/djsoup/remix-soup/releases/download/v1.0.17/Blood-Soup-Setup-v1.0.17.exe",
+      "url": "https://api.github.com/repos/djsoup/remix-soup/releases/assets/101",
+      "size": 12345678
+    },
+    {
+      "name": "Blood-Soup-Portable-v1.0.17-win-x64.zip",
+      "browser_download_url": "https://github.com/djsoup/remix-soup/releases/download/v1.0.17/Blood-Soup-Portable-v1.0.17-win-x64.zip",
+      "url": "https://api.github.com/repos/djsoup/remix-soup/releases/assets/102",
+      "size": 23456789
+    },
+    {
+      "name": "SHA256SUMS-v1.0.17.txt",
+      "browser_download_url": "https://github.com/djsoup/remix-soup/releases/download/v1.0.17/SHA256SUMS-v1.0.17.txt",
+      "url": "https://api.github.com/repos/djsoup/remix-soup/releases/assets/103",
+      "size": 200
+    }
+  ]
+}
+"""
+    let out_nsis = parse_github_release_for_update(rel_json, "1.0.16-blood", "C:\\Program Files\\Blood Soup\\blood-soup.exe", "nsis", "C:\\Program Files\\Blood Soup", .None)
+    assert out_nsis is .Ok(_)
+    if out_nsis is .Ok(o) {
+        assert o.available
+        assert o.can_install
+        assert o.install_mode == "nsis"
+        if o.pending is .Some(p) {
+            let ps_nsis: str = build_updater_powershell_script(p, "C:\\tmp\\Blood-Soup-Setup-v1.0.17.exe", "C:\\tmp\\updater.log", "C:\\tmp\\stage")
+            assert ps_nsis.contains("/S /D=$InstallDir")
+            for i in 0u64..ps_nsis.len() {
+                assert ps_nsis.byte(i) <= 127u8
+            }
+        } else {
+            assert false
+        }
+    }
+
+    let out_port = parse_github_release_for_update(rel_json, "1.0.16-blood", "D:\\Apps\\Blood Soup\\blood-soup.exe", "portable", "D:\\Apps\\Blood Soup", .None)
+    assert out_port is .Ok(_)
+    if out_port is .Ok(o) {
+        assert o.available
+        assert o.can_install
+        assert o.install_mode == "portable"
+        if o.pending is .Some(p) {
+            let ps_port: str = build_updater_powershell_script(p, "D:\\tmp\\Blood-Soup-Portable-v1.0.17-win-x64.zip", "D:\\tmp\\updater.log", "D:\\tmp\\stage")
+            assert ps_port.contains("blood-soup.exe.bak")
+            assert ps_port.contains("dist.bak")
+            for i in 0u64..ps_port.len() {
+                assert ps_port.byte(i) <= 127u8
+            }
+        } else {
+            assert false
+        }
+    }
+
+    let out_dev = parse_github_release_for_update(rel_json, "1.0.16-blood", "C:\\repo\\blood-soup.exe", "dev-repo", "C:\\repo", .None)
+    assert out_dev is .Ok(_)
+    if out_dev is .Ok(o) {
+        assert o.available
+        assert !o.can_install
+        assert o.pending.is_none()
+    }
+
+    let out_same = parse_github_release_for_update(rel_json, "1.0.17-blood", "C:\\Apps\\Blood Soup\\blood-soup.exe", "nsis", "C:\\Apps\\Blood Soup", .None)
+    assert out_same is .Ok(_)
+    if out_same is .Ok(o) {
+        assert !o.available
+        assert !o.can_install
+    }
+
+    let pre_json: str = "{\"tag_name\":\"v1.0.18\",\"prerelease\":true,\"draft\":false,\"assets\":[]}"
+    let out_pre = parse_github_release_for_update(pre_json, "1.0.16-blood", "C:\\Apps\\Blood Soup\\blood-soup.exe", "nsis", "C:\\Apps\\Blood Soup", .None)
+    assert out_pre is .Ok(_)
+    if out_pre is .Ok(o) {
+        assert !o.available
+        assert !o.can_install
+    }
+}

@@ -43,6 +43,7 @@ interface HeaderBarProps {
   onInspectXml: () => void;
   onOpenManual: () => void;
   onOpenUpdates?: () => void;
+  availableUpdateVersion?: string | null;
   onOpenCache: () => void;
   cacheStatusLabel: string;
   cacheStatusKind: 'ready' | 'caching' | 'idle' | 'off';
@@ -98,6 +99,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onInspectXml,
   onOpenManual,
   onOpenUpdates,
+  availableUpdateVersion,
   onOpenCache,
   cacheStatusLabel,
   cacheStatusKind,
@@ -371,12 +373,17 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
 
         {onOpenUpdates && (
           <button
-            className="btn btn-ghost"
+            className={availableUpdateVersion ? 'btn btn-update-ready' : 'btn btn-ghost'}
             onClick={onOpenUpdates}
-            title="Check for signed desktop updates"
+            title={
+              availableUpdateVersion
+                ? `Blood Soup ${availableUpdateVersion} is available — click to install`
+                : 'Check for Blood Soup updates'
+            }
           >
+            {availableUpdateVersion && <span className="update-dot" aria-hidden="true" />}
             <Download size={14} />
-            <span>Updates</span>
+            <span>{availableUpdateVersion ? `Update ${availableUpdateVersion}` : 'Updates'}</span>
           </button>
         )}
 

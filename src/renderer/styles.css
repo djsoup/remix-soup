@@ -4617,6 +4617,95 @@ body,
   border-color: rgba(22, 163, 74, 0.35);
 }
 
+.btn-update-ready {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--blood) 30%, var(--bg-elevated)), color-mix(in srgb, var(--oxblood) 45%, var(--bg-elevated)));
+  border-color: var(--blood-hi);
+  color: var(--text-primary);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--blood) 36%, transparent);
+}
+
+.btn-update-ready:hover:not(:disabled) {
+  background: linear-gradient(135deg, var(--blood), var(--blood-hi));
+  color: #fdf8f4;
+}
+
+.update-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--blood-hi);
+  box-shadow: 0 0 6px var(--blood-hi);
+  animation: blood-heartbeat 2s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+.updates-mode-pill {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--brass) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--brass) 45%, transparent);
+  color: var(--brass);
+}
+
+.updates-details {
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--bg-well) 60%, var(--bg-panel));
+  overflow: hidden;
+}
+
+.updates-details-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+  list-style: none;
+}
+
+.updates-details-summary::-webkit-details-marker {
+  display: none;
+}
+
+.updates-details-summary:hover {
+  color: var(--text-primary);
+}
+
+.updates-caret {
+  transform: rotate(-90deg);
+  transition: transform 0.14s ease;
+}
+
+.updates-caret-open {
+  transform: rotate(0deg);
+  transition: transform 0.14s ease;
+}
+
+.updates-details-body {
+  padding: 0 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+:root[data-theme='bone'] .btn-update-ready {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--blood) 16%, #fffdf9), color-mix(in srgb, var(--blood) 24%, #fffdf9));
+  border-color: var(--blood);
+  color: #44161b;
+}
+
+:root[data-theme='bone'] .btn-update-ready:hover:not(:disabled) {
+  background: linear-gradient(135deg, var(--blood), var(--blood-hi));
+  color: #fdf8f4;
+}
+
 /* ==========================================================================
    VDJ Song Library Browser, Batch Mode, Queue Stepper & Lyrics Acquire Modal
    ========================================================================== */

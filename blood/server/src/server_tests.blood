@@ -22,6 +22,7 @@ priv fn make_test_state(dist_dir: str, app_data_dir: str) -> ServerState needs {
         vdj_stems_shutdown: std.sync.Shared.new_atomic<bool>(false)
         stems_jobs: .None
         ai_lyrics: remix_core.AiLyricsRuntime.new()
+        pending_update: std.sync.Shared.new_mutex<Option<remix_core.PendingBloodUpdate>>(.None)
     }
 }
 
@@ -191,6 +192,7 @@ test "server: live loopback HTTP 200/206/401/403 end-to-end" {
                             vdj_stems_shutdown: std.sync.Shared.new_atomic<bool>(false)
                             stems_jobs: .None
                             ai_lyrics: remix_core.AiLyricsRuntime.new()
+                            pending_update: std.sync.Shared.new_mutex<Option<remix_core.PendingBloodUpdate>>(.None)
                         }
                         defer srv_state.release()
                         if port_ch.send(bound_port) is .Ok(()) {
@@ -304,6 +306,7 @@ test "server: Stage 1B RPC endpoints over isolated TempDir database.xml and extr
             vdj_stems_shutdown: std.sync.Shared.new_atomic<bool>(false)
             stems_jobs: .None
             ai_lyrics: remix_core.AiLyricsRuntime.new()
+            pending_update: std.sync.Shared.new_mutex<Option<remix_core.PendingBloodUpdate>>(.None)
         }
         defer state.release()
 
@@ -499,11 +502,8 @@ test "server: Stage 1C RPCs (video cache, stems, AI lyrics, online validation) a
         assert st_bc == 200u16
         assert b_bc == "null"
 
-        let (st_upd, b_upd) = handle_rpc("check_for_update", "{}", state)
-        assert st_upd == 200u16
-        assert b_upd.contains("\"available\":false")
         let (st_inst, b_inst) = handle_rpc("install_update", "{}", state)
-        assert st_inst == 200u16
-        assert b_inst.contains("\"ok\":false")
+        assert st_inst == 400u16
+        assert b_inst.contains("No pending update")
     }
 }
