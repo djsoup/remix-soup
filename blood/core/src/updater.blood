@@ -107,22 +107,19 @@ pub fn parse_semver_tuple(raw: str) -> Option<(u64, u64, u64)> {
     let maj: Option<u64> = try std.num.parse_u64(parts[0u64])
     let min: Option<u64> = try std.num.parse_u64(parts[1u64])
     let pat: Option<u64> = try std.num.parse_u64(parts[2u64])
-    match (maj, min, pat) {
-        (.Some(a), .Some(b), .Some(c)) => .Some((a, b, c)),
-        _ => .None,
-    }
+    let .Some(a) = maj else { return .None }
+    let .Some(b) = min else { return .None }
+    let .Some(c) = pat else { return .None }
+    .Some((a, b, c))
 }
 
 /// Returns true when `latest` represents a strictly newer `major.minor.patch` than `current`.
 pub fn is_newer_version(current: str, latest: str) -> bool {
-    match (parse_semver_tuple(current), parse_semver_tuple(latest)) {
-        (.Some((ca, cb, cc)), .Some((la, lb, lc))) => {
-            if la != ca { return la > ca }
-            if lb != cb { return lb > cb }
-            lc > cc
-        }
-        _ => false,
-    }
+    let .Some((ca, cb, cc)) = parse_semver_tuple(current) else { return false }
+    let .Some((la, lb, lc)) = parse_semver_tuple(latest) else { return false }
+    if la != ca { return la > ca }
+    if lb != cb { return lb > cb }
+    lc > cc
 }
 
 /// Rejects unsafe release asset filenames (path separators, drive colons, or parent refs).
@@ -357,11 +354,11 @@ pub fn parse_github_release_for_update(
         return .Ok(UpdateCheckOutcome {
             available: true
             current_version: current_version.clone()
-            latest_version: .Some(move tag)
+            latest_version: .Some(tag.clone())
             notes: move notes
             release_url: move release_url
             can_install: false
-            install_mode: move install_mode
+            install_mode: install_mode.clone()
             auth_required: false
             message: "Blood Soup ${tag} is available (auto-install is disabled inside a .git source checkout)."
             pending: .None
@@ -389,7 +386,7 @@ pub fn parse_github_release_for_update(
             notes: move notes
             release_url: move release_url
             can_install: false
-            install_mode: move install_mode
+            install_mode: install_mode.clone()
             auth_required: false
             message: "Blood Soup ${tag} is available, but ${target_asset_name} was not found on the release."
             pending: .None
@@ -403,7 +400,7 @@ pub fn parse_github_release_for_update(
             notes: move notes
             release_url: move release_url
             can_install: false
-            install_mode: move install_mode
+            install_mode: install_mode.clone()
             auth_required: false
             message: "Blood Soup ${tag} is available, but ${sha_asset_name} is missing - download manually from Releases."
             pending: .None
@@ -427,7 +424,7 @@ pub fn parse_github_release_for_update(
         notes: notes.clone()
         release_url: release_url.clone()
         install_mode: install_mode.clone()
-        install_dir: move install_dir
+        install_dir: install_dir.clone()
         exe_path: exe_path.clone()
         asset_name: asset.name.clone()
         asset_browser_url: asset.browser_url.clone()
@@ -436,7 +433,7 @@ pub fn parse_github_release_for_update(
         sha_asset_name: sha_asset.name.clone()
         sha_browser_url: sha_asset.browser_url.clone()
         sha_api_url: sha_asset.api_url.clone()
-        auth_token: move auth_token
+        auth_token: auth_token.clone()
     }
 
     .Ok(UpdateCheckOutcome {
@@ -446,7 +443,7 @@ pub fn parse_github_release_for_update(
         notes: move notes
         release_url: move release_url
         can_install: true
-        install_mode: move install_mode
+        install_mode: install_mode.clone()
         auth_required: false
         message: "Blood Soup ${tag} is ready to install (${mode_label}, SHA-256 verified)."
         pending: .Some(move pending)
@@ -498,99 +495,99 @@ pub fn build_updater_powershell_script(
     let e_tag: str = escape_ps_single_quoted(pending.tag)
 
     let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
-    b.push_str("$ErrorActionPreference = 'Stop'\r\n")
-    b.push_str("$InstallDir = '")
+    b.push_str("$$ErrorActionPreference = 'Stop'\r\n")
+    b.push_str("$$InstallDir = '")
     b.push_str(e_install_dir)
     b.push_str("'\r\n")
-    b.push_str("$ExePath = '")
+    b.push_str("$$ExePath = '")
     b.push_str(e_exe_path)
     b.push_str("'\r\n")
-    b.push_str("$AssetPath = '")
+    b.push_str("$$AssetPath = '")
     b.push_str(e_asset_path)
     b.push_str("'\r\n")
-    b.push_str("$LogPath = '")
+    b.push_str("$$LogPath = '")
     b.push_str(e_log_path)
     b.push_str("'\r\n")
-    b.push_str("$StagingDir = '")
+    b.push_str("$$StagingDir = '")
     b.push_str(e_staging_dir)
     b.push_str("'\r\n")
-    b.push_str("$TargetTag = '")
+    b.push_str("$$TargetTag = '")
     b.push_str(e_tag)
     b.push_str("'\r\n")
-    b.push_str("function Write-Log([string]$msg) {\r\n")
-    b.push_str("  $ts = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')\r\n")
-    b.push_str("  Add-Content -LiteralPath $LogPath -Value \"[$ts] $msg\" -Encoding ASCII -ErrorAction SilentlyContinue\r\n")
+    b.push_str("function Write-Log([string]$$msg) {\r\n")
+    b.push_str("  $$ts = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')\r\n")
+    b.push_str("  Add-Content -LiteralPath $$LogPath -Value \"[$$ts] $$msg\" -Encoding ASCII -ErrorAction SilentlyContinue\r\n")
     b.push_str("}\r\n")
-    b.push_str("Write-Log \"Starting Blood Soup update to $TargetTag\"\r\n")
-    b.push_str("for ($i = 0; $i -lt 40; $i++) {\r\n")
-    b.push_str("  $procs = @(Get-Process -Name 'blood-soup' -ErrorAction SilentlyContinue | Where-Object { try { $_.Path -ieq $ExePath } catch { $false } })\r\n")
-    b.push_str("  if ($procs.Count -eq 0) { break }\r\n")
+    b.push_str("Write-Log \"Starting Blood Soup update to $$TargetTag\"\r\n")
+    b.push_str("for ($$i = 0; $$i -lt 40; $$i++) {\r\n")
+    b.push_str("  $$procs = @(Get-Process -Name 'blood-soup' -ErrorAction SilentlyContinue | Where-Object { try { $$_.Path -ieq $$ExePath } catch { $$false } })\r\n")
+    b.push_str("  if ($$procs.Count -eq 0) { break }\r\n")
     b.push_str("  Start-Sleep -Milliseconds 300\r\n")
     b.push_str("}\r\n")
-    b.push_str("$lingering = @(Get-Process -Name 'blood-soup' -ErrorAction SilentlyContinue | Where-Object { try { $_.Path -ieq $ExePath } catch { $false } })\r\n")
-    b.push_str("foreach ($p in $lingering) { try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {} }\r\n")
+    b.push_str("$$lingering = @(Get-Process -Name 'blood-soup' -ErrorAction SilentlyContinue | Where-Object { try { $$_.Path -ieq $$ExePath } catch { $$false } })\r\n")
+    b.push_str("foreach ($$p in $$lingering) { try { Stop-Process -Id $$p.Id -Force -ErrorAction SilentlyContinue } catch {} }\r\n")
     b.push_str("Start-Sleep -Milliseconds 350\r\n")
     b.push_str("try {\r\n")
 
     if pending.install_mode == "nsis" {
-        b.push_str("  Write-Log \"Running silent NSIS installer: $AssetPath /S /D=$InstallDir\"\r\n")
-        b.push_str("  $psi = New-Object System.Diagnostics.ProcessStartInfo\r\n")
-        b.push_str("  $psi.FileName = $AssetPath\r\n")
+        b.push_str("  Write-Log \"Running silent NSIS installer: $$AssetPath /S /D=$$InstallDir\"\r\n")
+        b.push_str("  $$psi = New-Object System.Diagnostics.ProcessStartInfo\r\n")
+        b.push_str("  $$psi.FileName = $$AssetPath\r\n")
         // NSIS /D= MUST be the final argument and MUST NOT be quoted.
-        b.push_str("  $psi.Arguments = \"/S /D=$InstallDir\"\r\n")
-        b.push_str("  $psi.UseShellExecute = $false\r\n")
-        b.push_str("  $psi.CreateNoWindow = $true\r\n")
-        b.push_str("  $proc = [System.Diagnostics.Process]::Start($psi)\r\n")
-        b.push_str("  $proc.WaitForExit()\r\n")
-        b.push_str("  if ($proc.ExitCode -ne 0) { throw \"NSIS exited with code $($proc.ExitCode)\" }\r\n")
-        b.push_str("  Remove-Item -LiteralPath $AssetPath -Force -ErrorAction SilentlyContinue\r\n")
+        b.push_str("  $$psi.Arguments = \"/S /D=$$InstallDir\"\r\n")
+        b.push_str("  $$psi.UseShellExecute = $$false\r\n")
+        b.push_str("  $$psi.CreateNoWindow = $$true\r\n")
+        b.push_str("  $$proc = [System.Diagnostics.Process]::Start($$psi)\r\n")
+        b.push_str("  $$proc.WaitForExit()\r\n")
+        b.push_str("  if ($$proc.ExitCode -ne 0) { throw \"NSIS exited with code $$($$proc.ExitCode)\" }\r\n")
+        b.push_str("  Remove-Item -LiteralPath $$AssetPath -Force -ErrorAction SilentlyContinue\r\n")
     } else {
-        b.push_str("  Write-Log \"Extracting portable archive to $StagingDir\"\r\n")
-        b.push_str("  if (Test-Path -LiteralPath $StagingDir) { Remove-Item -LiteralPath $StagingDir -Recurse -Force }\r\n")
-        b.push_str("  New-Item -ItemType Directory -Force -Path $StagingDir | Out-Null\r\n")
-        b.push_str("  Expand-Archive -LiteralPath $AssetPath -DestinationPath $StagingDir -Force\r\n")
-        b.push_str("  $newExe = Join-Path $StagingDir 'blood-soup.exe'\r\n")
-        b.push_str("  $newDist = Join-Path $StagingDir 'dist'\r\n")
-        b.push_str("  $newIndex = Join-Path $newDist 'index.html'\r\n")
-        b.push_str("  if (-not (Test-Path -LiteralPath $newExe)) { throw 'Staged archive missing blood-soup.exe' }\r\n")
-        b.push_str("  if (-not (Test-Path -LiteralPath $newIndex)) { throw 'Staged archive missing dist/index.html' }\r\n")
-        b.push_str("  $liveExe = Join-Path $InstallDir 'blood-soup.exe'\r\n")
-        b.push_str("  $bakExe = Join-Path $InstallDir 'blood-soup.exe.bak'\r\n")
-        b.push_str("  $liveDist = Join-Path $InstallDir 'dist'\r\n")
-        b.push_str("  $bakDist = Join-Path $InstallDir 'dist.bak'\r\n")
-        b.push_str("  if (Test-Path -LiteralPath $bakExe) { Remove-Item -LiteralPath $bakExe -Force }\r\n")
-        b.push_str("  if (Test-Path -LiteralPath $bakDist) { Remove-Item -LiteralPath $bakDist -Recurse -Force }\r\n")
-        b.push_str("  $movedExe = $false\r\n")
-        b.push_str("  $movedDist = $false\r\n")
+        b.push_str("  Write-Log \"Extracting portable archive to $$StagingDir\"\r\n")
+        b.push_str("  if (Test-Path -LiteralPath $$StagingDir) { Remove-Item -LiteralPath $$StagingDir -Recurse -Force }\r\n")
+        b.push_str("  New-Item -ItemType Directory -Force -Path $$StagingDir | Out-Null\r\n")
+        b.push_str("  Expand-Archive -LiteralPath $$AssetPath -DestinationPath $$StagingDir -Force\r\n")
+        b.push_str("  $$newExe = Join-Path $$StagingDir 'blood-soup.exe'\r\n")
+        b.push_str("  $$newDist = Join-Path $$StagingDir 'dist'\r\n")
+        b.push_str("  $$newIndex = Join-Path $$newDist 'index.html'\r\n")
+        b.push_str("  if (-not (Test-Path -LiteralPath $$newExe)) { throw 'Staged archive missing blood-soup.exe' }\r\n")
+        b.push_str("  if (-not (Test-Path -LiteralPath $$newIndex)) { throw 'Staged archive missing dist/index.html' }\r\n")
+        b.push_str("  $$liveExe = Join-Path $$InstallDir 'blood-soup.exe'\r\n")
+        b.push_str("  $$bakExe = Join-Path $$InstallDir 'blood-soup.exe.bak'\r\n")
+        b.push_str("  $$liveDist = Join-Path $$InstallDir 'dist'\r\n")
+        b.push_str("  $$bakDist = Join-Path $$InstallDir 'dist.bak'\r\n")
+        b.push_str("  if (Test-Path -LiteralPath $$bakExe) { Remove-Item -LiteralPath $$bakExe -Force }\r\n")
+        b.push_str("  if (Test-Path -LiteralPath $$bakDist) { Remove-Item -LiteralPath $$bakDist -Recurse -Force }\r\n")
+        b.push_str("  $$movedExe = $$false\r\n")
+        b.push_str("  $$movedDist = $$false\r\n")
         b.push_str("  try {\r\n")
-        b.push_str("    if (Test-Path -LiteralPath $liveExe) { Move-Item -LiteralPath $liveExe -Destination $bakExe -Force; $movedExe = $true }\r\n")
-        b.push_str("    if (Test-Path -LiteralPath $liveDist) { Move-Item -LiteralPath $liveDist -Destination $bakDist -Force; $movedDist = $true }\r\n")
-        b.push_str("    Copy-Item -LiteralPath $newExe -Destination $liveExe -Force\r\n")
-        b.push_str("    Copy-Item -LiteralPath $newDist -Destination $liveDist -Recurse -Force\r\n")
-        b.push_str("    foreach ($extra in @('icon.ico', 'README.txt')) {\r\n")
-        b.push_str("      $srcExtra = Join-Path $StagingDir $extra\r\n")
-        b.push_str("      if (Test-Path -LiteralPath $srcExtra) { Copy-Item -LiteralPath $srcExtra -Destination (Join-Path $InstallDir $extra) -Force }\r\n")
+        b.push_str("    if (Test-Path -LiteralPath $$liveExe) { Move-Item -LiteralPath $$liveExe -Destination $$bakExe -Force; $$movedExe = $$true }\r\n")
+        b.push_str("    if (Test-Path -LiteralPath $$liveDist) { Move-Item -LiteralPath $$liveDist -Destination $$bakDist -Force; $$movedDist = $$true }\r\n")
+        b.push_str("    Copy-Item -LiteralPath $$newExe -Destination $$liveExe -Force\r\n")
+        b.push_str("    Copy-Item -LiteralPath $$newDist -Destination $$liveDist -Recurse -Force\r\n")
+        b.push_str("    foreach ($$extra in @('icon.ico', 'README.txt')) {\r\n")
+        b.push_str("      $$srcExtra = Join-Path $$StagingDir $$extra\r\n")
+        b.push_str("      if (Test-Path -LiteralPath $$srcExtra) { Copy-Item -LiteralPath $$srcExtra -Destination (Join-Path $$InstallDir $$extra) -Force }\r\n")
         b.push_str("    }\r\n")
         b.push_str("  } catch {\r\n")
-        b.push_str("    Write-Log \"Portable swap failed, rolling back: $($_.Exception.Message)\"\r\n")
-        b.push_str("    if (Test-Path -LiteralPath $liveExe) { Remove-Item -LiteralPath $liveExe -Force -ErrorAction SilentlyContinue }\r\n")
-        b.push_str("    if (Test-Path -LiteralPath $liveDist) { Remove-Item -LiteralPath $liveDist -Recurse -Force -ErrorAction SilentlyContinue }\r\n")
-        b.push_str("    if ($movedExe -and (Test-Path -LiteralPath $bakExe)) { Move-Item -LiteralPath $bakExe -Destination $liveExe -Force -ErrorAction SilentlyContinue }\r\n")
-        b.push_str("    if ($movedDist -and (Test-Path -LiteralPath $bakDist)) { Move-Item -LiteralPath $bakDist -Destination $liveDist -Force -ErrorAction SilentlyContinue }\r\n")
+        b.push_str("    Write-Log \"Portable swap failed, rolling back: $$($$_.Exception.Message)\"\r\n")
+        b.push_str("    if (Test-Path -LiteralPath $$liveExe) { Remove-Item -LiteralPath $$liveExe -Force -ErrorAction SilentlyContinue }\r\n")
+        b.push_str("    if (Test-Path -LiteralPath $$liveDist) { Remove-Item -LiteralPath $$liveDist -Recurse -Force -ErrorAction SilentlyContinue }\r\n")
+        b.push_str("    if ($$movedExe -and (Test-Path -LiteralPath $$bakExe)) { Move-Item -LiteralPath $$bakExe -Destination $$liveExe -Force -ErrorAction SilentlyContinue }\r\n")
+        b.push_str("    if ($$movedDist -and (Test-Path -LiteralPath $$bakDist)) { Move-Item -LiteralPath $$bakDist -Destination $$liveDist -Force -ErrorAction SilentlyContinue }\r\n")
         b.push_str("    throw\r\n")
         b.push_str("  }\r\n")
-        b.push_str("  if (Test-Path -LiteralPath $bakExe) { Remove-Item -LiteralPath $bakExe -Force -ErrorAction SilentlyContinue }\r\n")
-        b.push_str("  if (Test-Path -LiteralPath $bakDist) { Remove-Item -LiteralPath $bakDist -Recurse -Force -ErrorAction SilentlyContinue }\r\n")
-        b.push_str("  Remove-Item -LiteralPath $AssetPath -Force -ErrorAction SilentlyContinue\r\n")
-        b.push_str("  Remove-Item -LiteralPath $StagingDir -Recurse -Force -ErrorAction SilentlyContinue\r\n")
+        b.push_str("  if (Test-Path -LiteralPath $$bakExe) { Remove-Item -LiteralPath $$bakExe -Force -ErrorAction SilentlyContinue }\r\n")
+        b.push_str("  if (Test-Path -LiteralPath $$bakDist) { Remove-Item -LiteralPath $$bakDist -Recurse -Force -ErrorAction SilentlyContinue }\r\n")
+        b.push_str("  Remove-Item -LiteralPath $$AssetPath -Force -ErrorAction SilentlyContinue\r\n")
+        b.push_str("  Remove-Item -LiteralPath $$StagingDir -Recurse -Force -ErrorAction SilentlyContinue\r\n")
     }
 
-    b.push_str("  $launchExe = Join-Path $InstallDir 'blood-soup.exe'\r\n")
-    b.push_str("  Write-Log \"Relaunching $launchExe\"\r\n")
-    b.push_str("  Start-Process -FilePath $launchExe -WorkingDirectory $InstallDir\r\n")
-    b.push_str("  Write-Log \"Update to $TargetTag completed\"\r\n")
+    b.push_str("  $$launchExe = Join-Path $$InstallDir 'blood-soup.exe'\r\n")
+    b.push_str("  Write-Log \"Relaunching $$launchExe\"\r\n")
+    b.push_str("  Start-Process -FilePath $$launchExe -WorkingDirectory $$InstallDir\r\n")
+    b.push_str("  Write-Log \"Update to $$TargetTag completed\"\r\n")
     b.push_str("} catch {\r\n")
-    b.push_str("  Write-Log \"ERROR: $($_.Exception.Message)\"\r\n")
+    b.push_str("  Write-Log \"ERROR: $$($$_.Exception.Message)\"\r\n")
     b.push_str("  exit 1\r\n")
     b.push_str("}\r\n")
     b.to_str() ?? ""
@@ -717,10 +714,15 @@ priv fn github_get_text(
         continue(k - 1u64)
     }
     let (body, code_str): (str, str) = match last_nl {
-        .Some(pos) => (trimmed_end[0u64..pos].clone(), trimmed_end[(pos + 1u64)..].trim()),
+        .Some(pos) => {
+            let b: str = trimmed_end[0u64..pos].clone()
+            let c: str = trimmed_end[(pos + 1u64)..].trim()
+            (move b, move c)
+        }
         .None => ("", trimmed_end.trim()),
     }
-    let code_u64: u64 = (try std.num.parse_u64(code_str)) ?? 0u64
+    let code_opt: Option<u64> = try std.num.parse_u64(code_str)
+    let code_u64: u64 = code_opt ?? 0u64
     let status: u16 = if code_u64 <= 65535u64 { code_u64.to_u16() } else { 0u16 }
     .Ok((status, move body))
 }
@@ -754,8 +756,7 @@ pub fn check_for_blood_update(
         .Err(err) => return .Err(move err),
     }
 
-    let (status, body, used_tok): (u16, str, Option<str>) =
-        if (status1 == 401u16 || status1 == 404u16) && clean_tok.is_none() {
+    let (status, body, used_tok): (u16, str, Option<str>) = if (status1 == 401u16 || status1 == 404u16) && clean_tok.is_none() {
             match try_gh_cli_token() {
                 .Some(gh_tok) => {
                     match github_get_text(
@@ -778,7 +779,7 @@ pub fn check_for_blood_update(
     if status == 401u16 || status == 404u16 {
         return .Ok(UpdateCheckOutcome {
             available: false
-            current_version: cur_ver
+            current_version: cur_ver.clone()
             latest_version: .None
             notes: .None
             release_url: GITHUB_RELEASES_PAGE_URL
@@ -967,7 +968,7 @@ pub fn download_verify_and_launch_update(
 
     // Step C: Verify SHA-256 digest before renaming or executing anything
     emit_sse("app://update-progress", encode_update_progress_json("verifying", final_size, pending.asset_size, "Verifying SHA-256 checksum..."))
-    if verify_file_sha256(dest_part, .Some(expected_sha)) is .Err(err) {
+    if verify_file_sha256(dest_part, .Some(move expected_sha)) is .Err(err) {
         remove_file_best_effort(dest_part)
         return .Err("SHA-256 verification failed: ${err}")
     }

@@ -837,8 +837,16 @@ test "ai_lyrics: pinned SHA-256 model specs, streaming file SHA-256 verification
 }
 
 test "updater: semver, sha256sums, release json, install mode, and pure-ASCII ps1 generation" {
-    assert parse_semver_tuple("1.0.16-blood") == .Some((1u64, 0u64, 16u64))
-    assert parse_semver_tuple("v1.0.17") == .Some((1u64, 0u64, 17u64))
+    if parse_semver_tuple("1.0.16-blood") is .Some((a, b, c)) {
+        assert a == 1u64 && b == 0u64 && c == 16u64
+    } else {
+        assert false
+    }
+    if parse_semver_tuple("v1.0.17") is .Some((a, b, c)) {
+        assert a == 1u64 && b == 0u64 && c == 17u64
+    } else {
+        assert false
+    }
     assert parse_semver_tuple("invalid").is_none()
     assert is_newer_version("1.0.16-blood", "v1.0.17")
     assert !is_newer_version("1.0.16-blood", "v1.0.16")
@@ -915,7 +923,8 @@ test "updater: semver, sha256sums, release json, install mode, and pure-ASCII ps
         assert o.install_mode == "nsis"
         if o.pending is .Some(p) {
             let ps_nsis: str = build_updater_powershell_script(p, "C:\\tmp\\Blood-Soup-Setup-v1.0.17.exe", "C:\\tmp\\updater.log", "C:\\tmp\\stage")
-            assert ps_nsis.contains("/S /D=$InstallDir")
+            assert ps_nsis.contains("/S /D=$$InstallDir")
+            assert ps_nsis.contains("$$ErrorActionPreference = 'Stop'")
             for i in 0u64..ps_nsis.len() {
                 assert ps_nsis.byte(i) <= 127u8
             }
@@ -934,6 +943,7 @@ test "updater: semver, sha256sums, release json, install mode, and pure-ASCII ps
             let ps_port: str = build_updater_powershell_script(p, "D:\\tmp\\Blood-Soup-Portable-v1.0.17-win-x64.zip", "D:\\tmp\\updater.log", "D:\\tmp\\stage")
             assert ps_port.contains("blood-soup.exe.bak")
             assert ps_port.contains("dist.bak")
+            assert ps_port.contains("$$bakExe")
             for i in 0u64..ps_port.len() {
                 assert ps_port.byte(i) <= 127u8
             }

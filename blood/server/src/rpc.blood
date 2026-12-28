@@ -1387,11 +1387,10 @@ pub fn handle_rpc(
         let token_opt: Option<str> = rpc_arg_str(body, "githubToken")
         match remix_core.check_for_blood_update(state.app_data_dir, token_opt) {
             .Ok(outcome) => {
-                let pending_next: Option<remix_core.PendingBloodUpdate> = remix_core.clone_opt_pending_update(outcome.pending)
                 std.sync.Shared.with_mutex<remix_core.PendingUpdateSlot, ()>(
                     state.pending_update,
                     |mut slot: remix_core.PendingUpdateSlot| {
-                        slot.item = move pending_next
+                        slot.item = remix_core.clone_opt_pending_update(outcome.pending)
                     },
                 )
                 return (200u16, remix_core.encode_update_check_outcome_json(outcome))
