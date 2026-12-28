@@ -200,7 +200,7 @@ test "server: live loopback HTTP 200/206/401/403 end-to-end" {
                         }
                         defer srv_state.release()
                         if port_ch.send(bound_port) is .Ok(()) {
-                            for _ in 0u64..12u64 {
+                            for _ in 0u64..13u64 {
                                 if (try std.sys.Net.accept(listener)) is .Ok(cfd) {
                                     handle_connection(move cfd, srv_state)
                                 }
@@ -216,6 +216,7 @@ test "server: live loopback HTTP 200/206/401/403 end-to-end" {
             // 1. GET / injects bootstrap with session token (no query token required)
             let r_root: str = send_raw_http(port, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?
             assert r_root.starts_with("HTTP/1.1 200 OK")
+            assert r_root.contains("X-Frame-Options: DENY")
             assert r_root.contains("window.__REMIX_SOUP_BLOOD__")
             assert r_root.contains("testtok1234567890")
             assert r_root.contains("\"queryToken\":\"querytok1234567890\"")
@@ -276,6 +277,21 @@ test "server: live loopback HTTP 200/206/401/403 end-to-end" {
             let r_unlisted: str = send_raw_http(port, "GET /media?path=${enc_other}&token=testtok1234567890 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?
             assert r_unlisted.starts_with("HTTP/1.1 403 Forbidden")
             assert r_unlisted.contains("Media path not allowed")
+
+            // 7. Reading a .vdjedit allowlists its referenced source media paths for /media
+            let sample_edit: str = tmp.join("sample.vdjedit")?
+            std.sys.Fs.write(sample_edit, std.bytes.of_str("<edit><audio source=\"${other_mp3}\" /></edit>"))?
+            let ew: std.json.Writer = std.json.Writer.new()
+            ew.begin_object()
+            ew.field_str("filePath", sample_edit)
+            ew.end_object()
+            let edit_body: str = ew.finish()
+            let r_read_edit: str = send_raw_http(port, "POST /api/read_text_file HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Remix-Token: testtok1234567890\r\nContent-Length: ${edit_body.len()}\r\nConnection: close\r\n\r\n${edit_body}")?
+            assert r_read_edit.starts_with("HTTP/1.1 200 OK")
+
+            let r_after_edit: str = send_raw_http(port, "GET /media?path=${enc_other}&token=querytok1234567890 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?
+            assert r_after_edit.starts_with("HTTP/1.1 200 OK")
+            assert r_after_edit.ends_with("0123456789abcdef")
 
             std.tasks.Task.join_ok(move srv_task)
         }

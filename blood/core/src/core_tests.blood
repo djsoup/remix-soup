@@ -80,6 +80,7 @@ test "video cache: media path allowlist" {
         assert is_media_path_allowed(st, "C:\\Music\\picked.mp3")
         assert !is_media_path_allowed(st, "C:\\Music\\other.mp3")
         assert is_media_path_allowed(st, "/appdata/video-cache/proxy_720p_deadbeef.mp4")
+        assert is_media_path_allowed(st, "/appdata/stems-cache/stems_abc123_acapella.m4a")
         assert !is_media_path_allowed(st, "/appdata/other/secret.mp4")
     }
 }

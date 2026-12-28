@@ -385,12 +385,16 @@ priv fn rpc_arg_str_array(body: std.json.Value, key: str) -> Vec<str> {
 
 priv fn allowlist_media_paths(state: ServerState, paths: [str]) needs { std.sys.Fs } {
     if paths.is_empty() { return }
+    let resolved: Vec<str> = []
+    for p in paths {
+        resolved.push(p.clone())
+        if (try std.sys.Fs.resolve(p)) is .Ok(canonical) {
+            resolved.push(move canonical)
+        }
+    }
     std.sync.Shared.with_mutex<remix_core.VideoCacheState, ()>(state.video_cache, |mut cache: remix_core.VideoCacheState| {
-        for p in paths {
+        for p in resolved {
             remix_core.allow_media_path(mut cache, p)
-            if (try std.sys.Fs.resolve(p)) is .Ok(canonical) {
-                remix_core.allow_media_path(mut cache, canonical)
-            }
         }
     })
     std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, ()>(state.vdj_cache, |mut cache: remix_core.VdjLibraryCache| {
@@ -714,6 +718,8 @@ pub fn handle_rpc(
         std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, ()>(state.vdj_cache, |mut cache: remix_core.VdjLibraryCache| {
             remix_core.remember_vdj_edit_file(mut cache, norm, .Some(content.clone()))
         })
+        let edit_media: Vec<str> = remix_core.extract_media_sources_from_vdj_edit(content)
+        allowlist_media_paths(state, edit_media)
         return (200u16, encode_file_content(norm, content))
     }
 
@@ -816,6 +822,8 @@ pub fn handle_rpc(
         std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, ()>(state.vdj_cache, |mut cache: remix_core.VdjLibraryCache| {
             remix_core.remember_vdj_edit_file(mut cache, path, .Some(content.clone()))
         })
+        let edit_media: Vec<str> = remix_core.extract_media_sources_from_vdj_edit(content)
+        allowlist_media_paths(state, edit_media)
         return (200u16, encode_file_content(path, content))
     }
 
@@ -839,6 +847,8 @@ pub fn handle_rpc(
                 std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, ()>(state.vdj_cache, |mut cache: remix_core.VdjLibraryCache| {
                     remix_core.remember_vdj_edit_file(mut cache, path, .Some(content.clone()))
                 })
+                let edit_media: Vec<str> = remix_core.extract_media_sources_from_vdj_edit(content)
+                allowlist_media_paths(state, edit_media)
                 return (200u16, encode_file_path(path))
             }
             .Err(err) => return (500u16, json_error("Failed to write .vdjedit atomically: ${err.kind}")),

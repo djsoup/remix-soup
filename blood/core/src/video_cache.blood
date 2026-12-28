@@ -298,6 +298,7 @@ pub struct VideoCacheState {
 
 pub fn VideoCacheState.new(app_data_dir: str, ffmpeg_path: Option<str>) -> VideoCacheState needs { std.sys.Fs } {
     let dir: str = normalize_path_str(join_win_path(app_data_dir, "video-cache"))
+    let stems_dir: str = normalize_path_str(join_win_path(app_data_dir, "stems-cache"))
     ensure_dir_best_effort(dir)
     let _ = prune_video_cache_dir(dir, VIDEO_CACHE_MAX_BYTES, .None)
     let st: VideoCacheState = VideoCacheState {
@@ -305,9 +306,15 @@ pub fn VideoCacheState.new(app_data_dir: str, ffmpeg_path: Option<str>) -> Video
         cache_dir: move dir
         quality: "720p"
     }
-    // Allow serving generated proxy/cache outputs from this app-managed cache directory.
-    // (Individual proxy files are also allowlisted when created/ready.)
+    // Allow serving generated proxy/cache and stem outputs from app-managed cache directories.
     allow_media_path_prefix(mut st, st.cache_dir)
+    if (try std.sys.Fs.resolve(st.cache_dir)) is .Ok(canonical_cache) {
+        allow_media_path_prefix(mut st, canonical_cache)
+    }
+    allow_media_path_prefix(mut st, stems_dir)
+    if (try std.sys.Fs.resolve(stems_dir)) is .Ok(canonical_stems) {
+        allow_media_path_prefix(mut st, canonical_stems)
+    }
     st
 }
 
