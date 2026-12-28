@@ -428,6 +428,20 @@ priv fn serve_sse_stream(
     }
 }
 
+priv fn wake_accept_loop(port: u16) needs { std.sys.Net } {
+    if port == 0u16 { return }
+    let addr: std.sys.SocketAddr = std.sys.SocketAddr.V4 {
+        ip: std.sys.Ipv4Addr.from_bits(0x7f00_0001u32)
+        port
+    }
+    if (try std.sys.Net.connect(addr, .None)) is .Ok(wake_fd) {
+        match (try std.sys.Net.close(move wake_fd)) {
+            .Ok(()) => {}
+            .Err(_) => {}
+        }
+    }
+}
+
 /// Reads and handles a single HTTP/1.1 connection cleanly.
 pub fn handle_connection(
     move conn: std.os.Fd,
@@ -533,8 +547,12 @@ pub fn handle_connection(
             send_json(conn, 400u16, "{\"error\":\"Invalid request body span\"}", cors_hdr)
             return
         }
+        let was_shutdown: bool = state.is_shutdown()
         let (status, json_body) = handle_rpc(cmd, rx_view[b_off..(b_off + b_len)], state)
         send_json(conn, status, json_body, cors_hdr)
+        if !was_shutdown && state.is_shutdown() {
+            wake_accept_loop(state.port)
+        }
         return
     }
 
