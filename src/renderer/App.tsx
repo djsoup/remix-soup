@@ -97,6 +97,7 @@ import { ProgramMonitor } from './components/ProgramMonitor';
 import { InspectorPanel } from './components/InspectorPanel';
 import { Timeline } from './components/Timeline';
 import {
+  checkForDesktopUpdate,
   IS_TAURI,
   notifyAppReady,
   onCheckUpdatesRequested,
@@ -107,6 +108,8 @@ import {
   type ProjectOpeningState,
 } from './components/ProjectLoadingBar';
 import { ExitConfirmModal } from './components/ExitConfirmModal';
+import { IS_BLOOD } from './bloodBridge';
+import type { UpdateCheckResult } from './vite-env';
 
 const XmlModal = lazy(() =>
   import('./components/XmlModal').then((m) => ({ default: m.XmlModal }))
@@ -150,6 +153,7 @@ function buildDefaultLayers(count: number): VideoLayerState[] {
 
 type PendingUnsavedAction =
   | { kind: 'exit' }
+  | { kind: 'update' }
   | { kind: 'new' }
   | { kind: 'open' }
   | { kind: 'open-path'; filePath: string }
@@ -429,6 +433,8 @@ export const App: React.FC = () => {
   const [showCacheModal, setShowCacheModal] = useState(false);
   const [showUpdatesModal, setShowUpdatesModal] = useState(false);
   const [updatesAutoCheck, setUpdatesAutoCheck] = useState(false);
+  const [updatesAutoInstall, setUpdatesAutoInstall] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
   const [lyricsAcquireModalTab, setLyricsAcquireModalTab] = useState<'online' | 'ai' | null>(null);
   const [librarySongQueue, setLibrarySongQueue] = useState<VdjLibrarySongEntry[]>([]);
   const [librarySongIndex, setLibrarySongIndex] = useState<number>(-1);
@@ -442,10 +448,34 @@ export const App: React.FC = () => {
     notifyAppReady();
     refreshPendingDraftCount();
     const off = onCheckUpdatesRequested(() => {
+      setUpdatesAutoInstall(false);
       setUpdatesAutoCheck(true);
       setShowUpdatesModal(true);
     });
-    return () => off();
+    let cancelled = false;
+    const timer =
+      IS_BLOOD || IS_TAURI
+        ? window.setTimeout(() => {
+            let savedToken: string | undefined;
+            try {
+              const raw = localStorage.getItem('remix-soup-github-pat')?.trim();
+              if (raw) savedToken = raw;
+            } catch {
+              // ignore storage errors
+            }
+            checkForDesktopUpdate(savedToken)
+              .then((res) => {
+                if (cancelled) return;
+                setAvailableUpdate(res);
+              })
+              .catch(() => {});
+          }, 3000)
+        : undefined;
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+      off();
+    };
   }, [refreshPendingDraftCount]);
   const [cacheSummary, setCacheSummary] = useState<VideoCacheSummary | null>(null);
   const [autoCache, setAutoCache] = useState<boolean>(true);
@@ -1067,6 +1097,11 @@ export const App: React.FC = () => {
           } else {
             window.close();
           }
+          break;
+        case 'update':
+          setUpdatesAutoCheck(false);
+          setUpdatesAutoInstall(true);
+          setShowUpdatesModal(true);
           break;
         case 'new':
           performNew();
@@ -3580,12 +3615,16 @@ export const App: React.FC = () => {
         onInspectXml={() => setShowXmlModal(true)}
         onOpenManual={() => setShowManualModal(true)}
         onOpenUpdates={
-          IS_TAURI
+          IS_TAURI || IS_BLOOD
             ? () => {
+                setUpdatesAutoInstall(false);
                 setUpdatesAutoCheck(false);
                 setShowUpdatesModal(true);
               }
             : undefined
+        }
+        availableUpdateVersion={
+          availableUpdate?.available ? availableUpdate.latestVersion : null
         }
         onOpenCache={() => setShowCacheModal(true)}
         cacheStatusLabel={cacheStatusLabel}
@@ -4002,8 +4041,18 @@ export const App: React.FC = () => {
         {showUpdatesModal && (
           <UpdatesModal
             autoCheck={updatesAutoCheck}
+            autoInstall={updatesAutoInstall}
+            initialResult={availableUpdate}
+            hasUnsavedChanges={hasUnsavedChanges}
+            onUpdateResult={setAvailableUpdate}
+            onRequestGuardedInstall={() => {
+              setShowUpdatesModal(false);
+              setUpdatesAutoInstall(false);
+              guardUnsaved({ kind: 'update' });
+            }}
             onClose={() => {
               setUpdatesAutoCheck(false);
+              setUpdatesAutoInstall(false);
               setShowUpdatesModal(false);
             }}
           />
@@ -4033,22 +4082,27 @@ export const App: React.FC = () => {
               : (doc.source.split(/[\\/]/).pop() ?? doc.source)
             : 'Untitled.vdjedit';
         const isExit = pendingUnsavedAction.kind === 'exit';
+        const isUpdate = pendingUnsavedAction.kind === 'update';
         const actionPhrase =
-          pendingUnsavedAction.kind === 'exit'
+          isExit
             ? 'exiting'
-            : pendingUnsavedAction.kind === 'new'
-              ? 'starting a new project'
-              : pendingUnsavedAction.kind === 'open-song'
-                ? 'switching songs'
-                : 'opening another project';
+            : isUpdate
+              ? 'updating Blood Soup'
+              : pendingUnsavedAction.kind === 'new'
+                ? 'starting a new project'
+                : pendingUnsavedAction.kind === 'open-song'
+                  ? 'switching songs'
+                  : 'opening another project';
         const actionVerb =
-          pendingUnsavedAction.kind === 'exit'
+          isExit
             ? 'Exit'
-            : pendingUnsavedAction.kind === 'new'
-              ? 'Continue'
-              : pendingUnsavedAction.kind === 'open-song'
-                ? 'Switch'
-                : 'Open';
+            : isUpdate
+              ? 'Update'
+              : pendingUnsavedAction.kind === 'new'
+                ? 'Continue'
+                : pendingUnsavedAction.kind === 'open-song'
+                  ? 'Switch'
+                  : 'Open';
         return (
           <ExitConfirmModal
             title={isLyricsOnlySong ? 'Unsaved Lyrics Changes' : 'Unsaved Project Changes'}
@@ -4058,7 +4112,13 @@ export const App: React.FC = () => {
                 : `You have unsaved changes in "${activeDisplayTitle}". Save before ${actionPhrase}?`
             }
             saveLabel={isLyricsOnlySong ? `Save Lyrics & ${actionVerb}` : `Save & ${actionVerb}`}
-            discardLabel={isExit ? 'Exit Without Saving' : 'Discard Changes'}
+            discardLabel={
+              isExit
+                ? 'Exit Without Saving'
+                : isUpdate
+                  ? 'Update Without Saving'
+                  : 'Discard Changes'
+            }
             saving={savingBeforeExit}
             onSaveAndExit={() => void handleSaveAndContinue()}
             onDiscardAndExit={handleDiscardAndContinue}

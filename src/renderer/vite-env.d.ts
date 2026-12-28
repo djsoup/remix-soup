@@ -34,13 +34,16 @@ export interface UpdateCheckResult {
   notes: string | null;
   releaseUrl: string;
   canInstall: boolean;
+  installMode?: 'nsis' | 'portable' | 'dev-repo' | 'tauri';
+  authRequired?: boolean;
   message: string;
 }
 
 export interface UpdateProgressEvent {
-  stage: 'downloading' | 'installing';
+  stage: 'downloading' | 'verifying' | 'installing';
   downloaded?: number;
   total?: number | null;
+  message?: string;
 }
 
 export interface VdjDesktopApi {

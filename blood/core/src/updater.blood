@@ -1,0 +1,1023 @@
+namespace remix_core
+
+pub const GITHUB_REPO_SLUG: str = "djsoup/remix-soup"
+pub const GITHUB_LATEST_RELEASE_URL: str = "https://api.github.com/repos/djsoup/remix-soup/releases/latest"
+pub const GITHUB_RELEASES_PAGE_URL: str = "https://github.com/djsoup/remix-soup/releases"
+pub const UPDATER_USER_AGENT: str = "Blood-Soup/1.0 (https://github.com/djsoup/remix-soup)"
+
+@derive(Eq, Show)
+pub struct PendingBloodUpdate {
+    pub tag: str
+    pub version: str
+    pub notes: Option<str>
+    pub release_url: str
+    pub install_mode: str
+    pub install_dir: str
+    pub exe_path: str
+    pub asset_name: str
+    pub asset_browser_url: str
+    pub asset_api_url: str
+    pub asset_size: Option<u64>
+    pub sha_asset_name: str
+    pub sha_browser_url: str
+    pub sha_api_url: str
+    pub auth_token: Option<str>
+}
+
+pub struct PendingUpdateSlot {
+    pub item: Option<PendingBloodUpdate>
+}
+
+pub fn clone_pending_update(p: PendingBloodUpdate) -> PendingBloodUpdate {
+    PendingBloodUpdate {
+        tag: p.tag.clone()
+        version: p.version.clone()
+        notes: p.notes.clone()
+        release_url: p.release_url.clone()
+        install_mode: p.install_mode.clone()
+        install_dir: p.install_dir.clone()
+        exe_path: p.exe_path.clone()
+        asset_name: p.asset_name.clone()
+        asset_browser_url: p.asset_browser_url.clone()
+        asset_api_url: p.asset_api_url.clone()
+        asset_size: p.asset_size
+        sha_asset_name: p.sha_asset_name.clone()
+        sha_browser_url: p.sha_browser_url.clone()
+        sha_api_url: p.sha_api_url.clone()
+        auth_token: p.auth_token.clone()
+    }
+}
+
+pub fn clone_opt_pending_update(p: Option<PendingBloodUpdate>) -> Option<PendingBloodUpdate> {
+    match p {
+        .Some(inner) => .Some(clone_pending_update(inner)),
+        .None => .None,
+    }
+}
+
+pub struct UpdateCheckOutcome {
+    pub available: bool
+    pub current_version: str
+    pub latest_version: Option<str>
+    pub notes: Option<str>
+    pub release_url: str
+    pub can_install: bool
+    pub install_mode: str
+    pub auth_required: bool
+    pub message: str
+    pub pending: Option<PendingBloodUpdate>
+}
+
+priv fn strip_version_prefix_and_suffix(raw: str) -> str {
+    let t: str = raw.trim()
+    let no_v: str = if t.len() > 0u64 && (t.byte(0u64) == 'v' || t.byte(0u64) == 'V') {
+        t[1u64..].clone()
+    } else {
+        move t
+    }
+    let dash_pos: Option<u64> = loop (i: u64 = 0u64) {
+        if i >= no_v.len() { break .None }
+        if no_v.byte(i) == '-' || no_v.byte(i) == '+' {
+            break .Some(i)
+        }
+        continue(i + 1u64)
+    }
+    match dash_pos {
+        .Some(pos) => no_v[0u64..pos].trim(),
+        .None => no_v.trim(),
+    }
+}
+
+/// Parses a `major.minor.patch` version string (allowing leading `v` and `-blood` suffixes).
+pub fn parse_semver_tuple(raw: str) -> Option<(u64, u64, u64)> {
+    let core: str = strip_version_prefix_and_suffix(raw)
+    if core.is_empty() { return .None }
+    let parts: Vec<str> = []
+    let start: u64 = 0u64
+    loop (i: u64 = 0u64) {
+        if i == core.len() || core.byte(i) == '.' {
+            if i == start { return .None }
+            parts.push(core[start..i].clone())
+            start = i + 1u64
+            if i == core.len() { break }
+        }
+        continue(i + 1u64)
+    }
+    if parts.len() != 3u64 { return .None }
+    let maj: Option<u64> = try std.num.parse_u64(parts[0u64])
+    let min: Option<u64> = try std.num.parse_u64(parts[1u64])
+    let pat: Option<u64> = try std.num.parse_u64(parts[2u64])
+    let .Some(a) = maj else { return .None }
+    let .Some(b) = min else { return .None }
+    let .Some(c) = pat else { return .None }
+    .Some((a, b, c))
+}
+
+/// Returns true when `latest` represents a strictly newer `major.minor.patch` than `current`.
+pub fn is_newer_version(current: str, latest: str) -> bool {
+    let .Some((ca, cb, cc)) = parse_semver_tuple(current) else { return false }
+    let .Some((la, lb, lc)) = parse_semver_tuple(latest) else { return false }
+    if la != ca { return la > ca }
+    if lb != cb { return lb > cb }
+    lc > cc
+}
+
+/// Rejects unsafe release asset filenames (path separators, drive colons, or parent refs).
+pub fn is_safe_asset_filename(name: str) -> bool {
+    let t: str = name.trim()
+    if t.is_empty() || t.contains("/") || t.contains("\\") || t.contains(":") || t.contains("..") {
+        return false
+    }
+    true
+}
+
+/// Ensures update and checksum URLs use HTTPS against GitHub release hosts only.
+pub fn is_allowed_github_download_url(url: str) -> bool {
+    let t: str = url.trim()
+    if !t.starts_with("https://") {
+        return false
+    }
+    let rest: str = t[8u64..].clone()
+    let host_end: u64 = loop (i: u64 = 0u64) {
+        if i >= rest.len() { break i }
+        let b: u8 = rest.byte(i)
+        if b == '/' || b == '?' || b == '#' {
+            break i
+        }
+        continue(i + 1u64)
+    }
+    if host_end == 0u64 { return false }
+    let host: str = std.text.ascii_lower_str(rest[0u64..host_end].clone())
+    host == "api.github.com"
+        || host == "github.com"
+        || host == "objects.githubusercontent.com"
+}
+
+/// Detects whether `exe_path` runs inside a `.git` checkout, an NSIS install, or a portable folder.
+pub fn detect_install_mode(exe_path: str) -> (str, str) needs { std.sys.Fs } {
+    let norm_exe: str = normalize_path_str(exe_path)
+    let install_dir: str = match parent_dir_of(norm_exe) {
+        .Some(d) if !d.trim().is_empty() => move d,
+        _ => ".",
+    }
+
+    // Walk up to 3 parent levels to block self-overwrite inside a source checkout
+    let probe: str = install_dir.clone()
+    for _ in 0u64..4u64 {
+        let git_path: str = join_win_path(probe, ".git")
+        if is_dir(git_path) || is_file(git_path) {
+            return ("dev-repo", move install_dir)
+        }
+        match parent_dir_of(probe) {
+            .Some(parent) if parent != probe && !parent.trim().is_empty() => {
+                probe = move parent
+            }
+            _ => break,
+        }
+    }
+
+    let uninstaller: str = join_win_path(install_dir, "Uninstall.exe")
+    if is_file(uninstaller) {
+        ("nsis", move install_dir)
+    } else {
+        ("portable", move install_dir)
+    }
+}
+
+priv fn is_ascii_hex_byte(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+/// Parses a `SHA256SUMS` file and extracts the lowercase 64-hex digest matching `filename`.
+pub fn parse_sha256sums_for_file(text: str, filename: str) -> Option<str> {
+    let want_lower: str = std.text.ascii_lower_str(filename.trim())
+    if want_lower.is_empty() { return .None }
+
+    let normalized: str = text.replace("\r\n", "\n")
+    for raw_line in normalized.lines() {
+        let line: str = raw_line.trim()
+        if line.len() < 66u64 { continue }
+        let digest_raw: str = line[0u64..64u64].clone()
+        let all_hex: bool = loop (i: u64 = 0u64) {
+            if i >= 64u64 { break true }
+            if !is_ascii_hex_byte(digest_raw.byte(i)) { break false }
+            continue(i + 1u64)
+        }
+        if !all_hex { continue }
+        let sep: u8 = line.byte(64u64)
+        if sep != ' ' && sep != '\t' { continue }
+        let name_part_raw: str = line[64u64..].trim()
+        let name_part: str = if name_part_raw.len() > 1u64 && name_part_raw.byte(0u64) == '*' {
+            name_part_raw[1u64..].trim()
+        } else {
+            move name_part_raw
+        }
+        if std.text.ascii_lower_str(name_part) == want_lower {
+            return .Some(std.text.ascii_lower_str(digest_raw))
+        }
+    }
+    .None
+}
+
+priv fn upd_json_opt_str(obj: std.json.Value, key: str) -> Option<str> {
+    if obj.get_view(key) is .Some(v) {
+        if v.as_str_view() is .Some(sv) {
+            let t: str = sv.to_owned().trim()
+            if !t.is_empty() {
+                return .Some(move t)
+            }
+        }
+    }
+    .None
+}
+
+priv fn upd_json_raw_opt_str(obj: std.json.Value, key: str) -> Option<str> {
+    if obj.get_view(key) is .Some(v) {
+        if v.as_str_view() is .Some(sv) {
+            let t: str = sv.to_owned()
+            if !t.trim().is_empty() {
+                return .Some(move t)
+            }
+        }
+    }
+    .None
+}
+
+priv struct MatchedReleaseAsset {
+    pub name: str
+    pub browser_url: str
+    pub api_url: str
+    pub size: Option<u64>
+}
+
+priv fn find_release_asset(assets_val: std.json.Value, exact_name: str) -> Option<MatchedReleaseAsset> {
+    if !assets_val.is_array() { return .None }
+    let want: str = std.text.ascii_lower_str(exact_name.trim())
+    for i in 0u64..assets_val.len() {
+        if assets_val.at_view(i) is .Some(item_view) {
+            let item: std.json.Value = item_view.to_owned()
+            if upd_json_opt_str(item, "name") is .Some(name) {
+                if std.text.ascii_lower_str(name) == want {
+                    let browser_url: str = upd_json_opt_str(item, "browser_download_url") ?? ""
+                    let api_url: str = upd_json_opt_str(item, "url") ?? ""
+                    let size: Option<u64> = match item.get_view("size") {
+                        .Some(sv) => sv.as_u64(),
+                        .None => .None,
+                    }
+                    return .Some(MatchedReleaseAsset {
+                        name: move name
+                        browser_url: move browser_url
+                        api_url: move api_url
+                        size
+                    })
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Parses a GitHub `/releases/latest` JSON payload into an `UpdateCheckOutcome`.
+pub fn parse_github_release_for_update(
+    body: str,
+    current_version: str,
+    exe_path: str,
+    install_mode: str,
+    install_dir: str,
+    auth_token: Option<str>,
+) -> Result<UpdateCheckOutcome, str> {
+    let val: std.json.Value = match (try std.json.Value.parse(body)) {
+        .Ok(v) => move v,
+        .Err(_) => return .Err("GitHub returned an invalid release JSON payload."),
+    }
+    if !val.is_object() {
+        return .Err("GitHub release payload was not a JSON object.")
+    }
+
+    let is_draft: bool = match val.get_view("draft") {
+        .Some(v) => v.as_bool() ?? false,
+        .None => false,
+    }
+    let is_pre: bool = match val.get_view("prerelease") {
+        .Some(v) => v.as_bool() ?? false,
+        .None => false,
+    }
+    let release_url: str = match upd_json_opt_str(val, "html_url") {
+        .Some(u) if is_allowed_github_download_url(u) => move u,
+        _ => GITHUB_RELEASES_PAGE_URL,
+    }
+    let clean_cur: str = strip_version_prefix_and_suffix(current_version)
+    if is_draft || is_pre {
+        return .Ok(UpdateCheckOutcome {
+            available: false
+            current_version: current_version.clone()
+            latest_version: .None
+            notes: .None
+            release_url: move release_url
+            can_install: false
+            install_mode: install_mode.clone()
+            auth_required: false
+            message: "No newer stable release found (current: v${clean_cur})."
+            pending: .None
+        })
+    }
+
+    let tag: str = match upd_json_opt_str(val, "tag_name") {
+        .Some(t) => move t,
+        .None => return .Err("GitHub release JSON did not include tag_name."),
+    }
+    let notes: Option<str> = upd_json_raw_opt_str(val, "body")
+
+    if !is_newer_version(current_version, tag) {
+        return .Ok(UpdateCheckOutcome {
+            available: false
+            current_version: current_version.clone()
+            latest_version: .Some(move tag)
+            notes: move notes
+            release_url: move release_url
+            can_install: false
+            install_mode: install_mode.clone()
+            auth_required: false
+            message: "You are up to date (v${clean_cur})."
+            pending: .None
+        })
+    }
+
+    let target_asset_name: str = if install_mode == "nsis" {
+        "Blood-Soup-Setup-${tag}.exe"
+    } else {
+        "Blood-Soup-Portable-${tag}-win-x64.zip"
+    }
+    let sha_asset_name: str = "SHA256SUMS-${tag}.txt"
+
+    if install_mode == "dev-repo" {
+        return .Ok(UpdateCheckOutcome {
+            available: true
+            current_version: current_version.clone()
+            latest_version: .Some(tag.clone())
+            notes: move notes
+            release_url: move release_url
+            can_install: false
+            install_mode: install_mode.clone()
+            auth_required: false
+            message: "Blood Soup ${tag} is available (auto-install is disabled inside a .git source checkout)."
+            pending: .None
+        })
+    }
+
+    let assets_val: Option<std.json.Value> = match val.get_view("assets") {
+        .Some(av) => .Some(av.to_owned()),
+        .None => .None,
+    }
+    let (asset_opt, sha_opt): (Option<MatchedReleaseAsset>, Option<MatchedReleaseAsset>) = match assets_val {
+        .Some(av) => {
+            let a = find_release_asset(av, target_asset_name)
+            let sh = find_release_asset(av, sha_asset_name)
+            (move a, move sh)
+        }
+        .None => (.None, .None),
+    }
+
+    let .Some(asset) = asset_opt else {
+        return .Ok(UpdateCheckOutcome {
+            available: true
+            current_version: current_version.clone()
+            latest_version: .Some(tag.clone())
+            notes: move notes
+            release_url: move release_url
+            can_install: false
+            install_mode: install_mode.clone()
+            auth_required: false
+            message: "Blood Soup ${tag} is available, but ${target_asset_name} was not found on the release."
+            pending: .None
+        })
+    }
+    let .Some(sha_asset) = sha_opt else {
+        return .Ok(UpdateCheckOutcome {
+            available: true
+            current_version: current_version.clone()
+            latest_version: .Some(tag.clone())
+            notes: move notes
+            release_url: move release_url
+            can_install: false
+            install_mode: install_mode.clone()
+            auth_required: false
+            message: "Blood Soup ${tag} is available, but ${sha_asset_name} is missing - download manually from Releases."
+            pending: .None
+        })
+    }
+
+    if !is_safe_asset_filename(asset.name) || !is_safe_asset_filename(sha_asset.name) {
+        return .Err("Release asset filename failed safety validation.")
+    }
+    let chosen_asset_url: str = if auth_token.is_some() { asset.api_url.clone() } else { asset.browser_url.clone() }
+    let chosen_sha_url: str = if auth_token.is_some() { sha_asset.api_url.clone() } else { sha_asset.browser_url.clone() }
+    if !is_allowed_github_download_url(chosen_asset_url) || !is_allowed_github_download_url(chosen_sha_url) {
+        return .Err("Release asset download URL was not an allowed HTTPS GitHub host.")
+    }
+
+    let mode_label: str = if install_mode == "nsis" { "NSIS installer" } else { "portable archive" }
+    let clean_latest: str = strip_version_prefix_and_suffix(tag)
+    let pending: PendingBloodUpdate = PendingBloodUpdate {
+        tag: tag.clone()
+        version: move clean_latest
+        notes: notes.clone()
+        release_url: release_url.clone()
+        install_mode: install_mode.clone()
+        install_dir: install_dir.clone()
+        exe_path: exe_path.clone()
+        asset_name: asset.name.clone()
+        asset_browser_url: asset.browser_url.clone()
+        asset_api_url: asset.api_url.clone()
+        asset_size: asset.size
+        sha_asset_name: sha_asset.name.clone()
+        sha_browser_url: sha_asset.browser_url.clone()
+        sha_api_url: sha_asset.api_url.clone()
+        auth_token: auth_token.clone()
+    }
+
+    .Ok(UpdateCheckOutcome {
+        available: true
+        current_version: current_version.clone()
+        latest_version: .Some(tag.clone())
+        notes: move notes
+        release_url: move release_url
+        can_install: true
+        install_mode: install_mode.clone()
+        auth_required: false
+        message: "Blood Soup ${tag} is ready to install (${mode_label}, SHA-256 verified)."
+        pending: .Some(move pending)
+    })
+}
+
+/// Encodes an `UpdateCheckOutcome` to the JSON response shape expected by `UpdatesModal`.
+pub fn encode_update_check_outcome_json(outcome: UpdateCheckOutcome) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_bool("available", outcome.available)
+    w.field_str("currentVersion", outcome.current_version)
+    match outcome.latest_version {
+        .Some(lv) => w.field_str("latestVersion", lv),
+        .None => w.field_null("latestVersion"),
+    }
+    match outcome.notes {
+        .Some(n) => w.field_str("notes", n),
+        .None => w.field_null("notes"),
+    }
+    w.field_str("releaseUrl", outcome.release_url)
+    w.field_bool("canInstall", outcome.can_install)
+    w.field_str("installMode", outcome.install_mode)
+    w.field_bool("authRequired", outcome.auth_required)
+    w.field_str("message", outcome.message)
+    w.end_object()
+    w.finish()
+}
+
+/// Escapes a value for embedding inside a PowerShell single-quoted string literal.
+pub fn escape_ps_single_quoted(val: str) -> str {
+    val.replace("'", "''")
+}
+
+/// Builds a pure-ASCII PowerShell script that waits for `blood-soup.exe` to exit,
+/// applies either the silent NSIS upgrade or an atomic portable swap with `.bak` rollback,
+/// and relaunches the updated `blood-soup.exe`.
+pub fn build_updater_powershell_script(
+    pending: PendingBloodUpdate,
+    asset_path: str,
+    log_path: str,
+    staging_dir: str,
+) -> str {
+    let e_install_dir: str = escape_ps_single_quoted(pending.install_dir)
+    let e_exe_path: str = escape_ps_single_quoted(pending.exe_path)
+    let e_asset_path: str = escape_ps_single_quoted(asset_path)
+    let e_log_path: str = escape_ps_single_quoted(log_path)
+    let e_staging_dir: str = escape_ps_single_quoted(staging_dir)
+    let e_tag: str = escape_ps_single_quoted(pending.tag)
+
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+    b.push_str("$$ErrorActionPreference = 'Stop'\r\n")
+    b.push_str("$$InstallDir = '")
+    b.push_str(e_install_dir)
+    b.push_str("'\r\n")
+    b.push_str("$$ExePath = '")
+    b.push_str(e_exe_path)
+    b.push_str("'\r\n")
+    b.push_str("$$AssetPath = '")
+    b.push_str(e_asset_path)
+    b.push_str("'\r\n")
+    b.push_str("$$LogPath = '")
+    b.push_str(e_log_path)
+    b.push_str("'\r\n")
+    b.push_str("$$StagingDir = '")
+    b.push_str(e_staging_dir)
+    b.push_str("'\r\n")
+    b.push_str("$$TargetTag = '")
+    b.push_str(e_tag)
+    b.push_str("'\r\n")
+    b.push_str("function Write-Log([string]$$msg) {\r\n")
+    b.push_str("  $$ts = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')\r\n")
+    b.push_str("  Add-Content -LiteralPath $$LogPath -Value \"[$$ts] $$msg\" -Encoding ASCII -ErrorAction SilentlyContinue\r\n")
+    b.push_str("}\r\n")
+    b.push_str("Write-Log \"Starting Blood Soup update to $$TargetTag\"\r\n")
+    b.push_str("for ($$i = 0; $$i -lt 40; $$i++) {\r\n")
+    b.push_str("  $$procs = @(Get-Process -Name 'blood-soup' -ErrorAction SilentlyContinue | Where-Object { try { $$_.Path -ieq $$ExePath } catch { $$false } })\r\n")
+    b.push_str("  if ($$procs.Count -eq 0) { break }\r\n")
+    b.push_str("  Start-Sleep -Milliseconds 300\r\n")
+    b.push_str("}\r\n")
+    b.push_str("$$lingering = @(Get-Process -Name 'blood-soup' -ErrorAction SilentlyContinue | Where-Object { try { $$_.Path -ieq $$ExePath } catch { $$false } })\r\n")
+    b.push_str("foreach ($$p in $$lingering) { try { Stop-Process -Id $$p.Id -Force -ErrorAction SilentlyContinue } catch {} }\r\n")
+    b.push_str("Start-Sleep -Milliseconds 350\r\n")
+    b.push_str("try {\r\n")
+
+    if pending.install_mode == "nsis" {
+        b.push_str("  Write-Log \"Running silent NSIS installer: $$AssetPath /S /D=$$InstallDir\"\r\n")
+        b.push_str("  $$psi = New-Object System.Diagnostics.ProcessStartInfo\r\n")
+        b.push_str("  $$psi.FileName = $$AssetPath\r\n")
+        // NSIS /D= MUST be the final argument and MUST NOT be quoted.
+        b.push_str("  $$psi.Arguments = \"/S /D=$$InstallDir\"\r\n")
+        b.push_str("  $$psi.UseShellExecute = $$false\r\n")
+        b.push_str("  $$psi.CreateNoWindow = $$true\r\n")
+        b.push_str("  $$proc = [System.Diagnostics.Process]::Start($$psi)\r\n")
+        b.push_str("  $$proc.WaitForExit()\r\n")
+        b.push_str("  if ($$proc.ExitCode -ne 0) { throw \"NSIS exited with code $$($$proc.ExitCode)\" }\r\n")
+        b.push_str("  Remove-Item -LiteralPath $$AssetPath -Force -ErrorAction SilentlyContinue\r\n")
+    } else {
+        b.push_str("  Write-Log \"Extracting portable archive to $$StagingDir\"\r\n")
+        b.push_str("  if (Test-Path -LiteralPath $$StagingDir) { Remove-Item -LiteralPath $$StagingDir -Recurse -Force }\r\n")
+        b.push_str("  New-Item -ItemType Directory -Force -Path $$StagingDir | Out-Null\r\n")
+        b.push_str("  Expand-Archive -LiteralPath $$AssetPath -DestinationPath $$StagingDir -Force\r\n")
+        b.push_str("  $$newExe = Join-Path $$StagingDir 'blood-soup.exe'\r\n")
+        b.push_str("  $$newDist = Join-Path $$StagingDir 'dist'\r\n")
+        b.push_str("  $$newIndex = Join-Path $$newDist 'index.html'\r\n")
+        b.push_str("  if (-not (Test-Path -LiteralPath $$newExe)) { throw 'Staged archive missing blood-soup.exe' }\r\n")
+        b.push_str("  if (-not (Test-Path -LiteralPath $$newIndex)) { throw 'Staged archive missing dist/index.html' }\r\n")
+        b.push_str("  $$liveExe = Join-Path $$InstallDir 'blood-soup.exe'\r\n")
+        b.push_str("  $$bakExe = Join-Path $$InstallDir 'blood-soup.exe.bak'\r\n")
+        b.push_str("  $$liveDist = Join-Path $$InstallDir 'dist'\r\n")
+        b.push_str("  $$bakDist = Join-Path $$InstallDir 'dist.bak'\r\n")
+        b.push_str("  if (Test-Path -LiteralPath $$bakExe) { Remove-Item -LiteralPath $$bakExe -Force }\r\n")
+        b.push_str("  if (Test-Path -LiteralPath $$bakDist) { Remove-Item -LiteralPath $$bakDist -Recurse -Force }\r\n")
+        b.push_str("  $$movedExe = $$false\r\n")
+        b.push_str("  $$movedDist = $$false\r\n")
+        b.push_str("  try {\r\n")
+        b.push_str("    if (Test-Path -LiteralPath $$liveExe) { Move-Item -LiteralPath $$liveExe -Destination $$bakExe -Force; $$movedExe = $$true }\r\n")
+        b.push_str("    if (Test-Path -LiteralPath $$liveDist) { Move-Item -LiteralPath $$liveDist -Destination $$bakDist -Force; $$movedDist = $$true }\r\n")
+        b.push_str("    Copy-Item -LiteralPath $$newExe -Destination $$liveExe -Force\r\n")
+        b.push_str("    Copy-Item -LiteralPath $$newDist -Destination $$liveDist -Recurse -Force\r\n")
+        b.push_str("    foreach ($$extra in @('icon.ico', 'README.txt')) {\r\n")
+        b.push_str("      $$srcExtra = Join-Path $$StagingDir $$extra\r\n")
+        b.push_str("      if (Test-Path -LiteralPath $$srcExtra) { Copy-Item -LiteralPath $$srcExtra -Destination (Join-Path $$InstallDir $$extra) -Force }\r\n")
+        b.push_str("    }\r\n")
+        b.push_str("  } catch {\r\n")
+        b.push_str("    Write-Log \"Portable swap failed, rolling back: $$($$_.Exception.Message)\"\r\n")
+        b.push_str("    if (Test-Path -LiteralPath $$liveExe) { Remove-Item -LiteralPath $$liveExe -Force -ErrorAction SilentlyContinue }\r\n")
+        b.push_str("    if (Test-Path -LiteralPath $$liveDist) { Remove-Item -LiteralPath $$liveDist -Recurse -Force -ErrorAction SilentlyContinue }\r\n")
+        b.push_str("    if ($$movedExe -and (Test-Path -LiteralPath $$bakExe)) { Move-Item -LiteralPath $$bakExe -Destination $$liveExe -Force -ErrorAction SilentlyContinue }\r\n")
+        b.push_str("    if ($$movedDist -and (Test-Path -LiteralPath $$bakDist)) { Move-Item -LiteralPath $$bakDist -Destination $$liveDist -Force -ErrorAction SilentlyContinue }\r\n")
+        b.push_str("    throw\r\n")
+        b.push_str("  }\r\n")
+        b.push_str("  if (Test-Path -LiteralPath $$bakExe) { Remove-Item -LiteralPath $$bakExe -Force -ErrorAction SilentlyContinue }\r\n")
+        b.push_str("  if (Test-Path -LiteralPath $$bakDist) { Remove-Item -LiteralPath $$bakDist -Recurse -Force -ErrorAction SilentlyContinue }\r\n")
+        b.push_str("  Remove-Item -LiteralPath $$AssetPath -Force -ErrorAction SilentlyContinue\r\n")
+        b.push_str("  Remove-Item -LiteralPath $$StagingDir -Recurse -Force -ErrorAction SilentlyContinue\r\n")
+    }
+
+    b.push_str("  $$launchExe = Join-Path $$InstallDir 'blood-soup.exe'\r\n")
+    b.push_str("  Write-Log \"Relaunching $$launchExe\"\r\n")
+    b.push_str("  Start-Process -FilePath $$launchExe -WorkingDirectory $$InstallDir\r\n")
+    b.push_str("  Write-Log \"Update to $$TargetTag completed\"\r\n")
+    b.push_str("} catch {\r\n")
+    b.push_str("  Write-Log \"ERROR: $$($$_.Exception.Message)\"\r\n")
+    b.push_str("  exit 1\r\n")
+    b.push_str("}\r\n")
+    b.to_str() ?? ""
+}
+
+priv fn format_mb_1dp_u(bytes: u64) -> str {
+    let tenths: u64 = (bytes * 10u64) / 1048576u64
+    let whole: u64 = tenths / 10u64
+    let frac: u64 = tenths % 10u64
+    "${whole}.${frac}"
+}
+
+priv fn try_gh_cli_token() -> Option<str> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("gh")
+    std.sys.arg(mut cmd, "auth")
+    std.sys.arg(mut cmd, "token")
+    let out: std.sys.Output = match (try std.sys.Process.run_status(cmd)) {
+        .Ok(o) => move o,
+        .Err(_) => return .None,
+    }
+    if !(out.status is .Code { code: 0u8 }) {
+        return .None
+    }
+    let raw: str = std.text.from_utf8_lossy(out.stdout).trim()
+    if raw.is_empty() || raw.contains("\n") || raw.contains("\r") {
+        return .None
+    }
+    .Some(move raw)
+}
+
+priv fn write_curl_auth_cfg(
+    updates_dir: str,
+    token: str,
+    accept_header: Option<str>,
+) -> Result<str, str> needs { std.sys.Fs, std.sys.Clock } {
+    ensure_dir_best_effort(updates_dir)
+    let cfg_path: str = join_win_path(updates_dir, "curl_auth_${wall_time_ms()}.cfg")
+    let escaped_tok: str = token.replace("\\", "\\\\").replace("\"", "\\\"")
+    let cfg_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+    cfg_buf.push_str("header = \"Authorization: Bearer ")
+    cfg_buf.push_str(escaped_tok)
+    cfg_buf.push_str("\"\n")
+    if accept_header is .Some(acc) {
+        let escaped_acc: str = acc.replace("\\", "\\\\").replace("\"", "\\\"")
+        cfg_buf.push_str("header = \"Accept: ")
+        cfg_buf.push_str(escaped_acc)
+        cfg_buf.push_str("\"\n")
+    }
+    let payload: str = cfg_buf.to_str() ?? ""
+    if (try std.sys.Fs.write(cfg_path, std.bytes.of_str(payload))) is .Err(err) {
+        return .Err("Failed to prepare updater credentials file: ${err.kind}")
+    }
+    .Ok(move cfg_path)
+}
+
+priv fn github_get_text(
+    url: str,
+    app_data_dir: str,
+    token: Option<str>,
+    accept_header: str,
+    timeout_secs: u64,
+) -> Result<(u16, str), str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if !is_allowed_github_download_url(url) {
+        return .Err("Refusing to connect to non-GitHub URL.")
+    }
+    let updates_dir: str = join_win_path(app_data_dir, "updates")
+    let cfg_path: str = match token {
+        .Some(tok) if !tok.trim().is_empty() => {
+            match write_curl_auth_cfg(updates_dir, tok.trim(), .Some(accept_header.clone())) {
+                .Ok(p) => move p,
+                .Err(err) => return .Err(move err),
+            }
+        }
+        _ => "",
+    }
+    defer {
+        if !cfg_path.is_empty() {
+            remove_file_best_effort(cfg_path)
+        }
+    }
+
+    let cmd: std.sys.Command = std.sys.command("curl.exe")
+    std.sys.arg(mut cmd, "-sS")
+    std.sys.arg(mut cmd, "-L")
+    std.sys.arg(mut cmd, "--proto")
+    std.sys.arg(mut cmd, "=https")
+    std.sys.arg(mut cmd, "--tlsv1.2")
+    std.sys.arg(mut cmd, "--ssl-no-revoke")
+    std.sys.arg(mut cmd, "--connect-timeout")
+    std.sys.arg(mut cmd, "10")
+    std.sys.arg(mut cmd, "--max-time")
+    std.sys.arg(mut cmd, "${timeout_secs}")
+    std.sys.arg(mut cmd, "-A")
+    std.sys.arg(mut cmd, UPDATER_USER_AGENT)
+    std.sys.arg(mut cmd, "-H")
+    std.sys.arg(mut cmd, "X-GitHub-Api-Version: 2022-11-28")
+    if !cfg_path.is_empty() {
+        std.sys.arg(mut cmd, "-K")
+        std.sys.arg(mut cmd, cfg_path)
+    } else {
+        std.sys.arg(mut cmd, "-H")
+        std.sys.arg(mut cmd, "Accept: ${accept_header}")
+    }
+    std.sys.arg(mut cmd, "-w")
+    std.sys.arg(mut cmd, "\n%{http_code}")
+    std.sys.arg(mut cmd, url)
+
+    let out: std.sys.Output = match (try std.sys.Process.run_status(cmd)) {
+        .Ok(o) => move o,
+        .Err(err) => return .Err("Failed to launch curl.exe: ${err.kind}"),
+    }
+    if !(out.status is .Code { code: 0u8 }) {
+        let stderr_txt: str = std.text.from_utf8_lossy(out.stderr).trim()
+        return .Err(if stderr_txt.is_empty() { "Unable to reach GitHub Releases." } else { "Unable to reach GitHub Releases: ${stderr_txt}" })
+    }
+
+    let raw: str = std.text.from_utf8_lossy(out.stdout)
+    let trimmed_end: str = raw.trim_end()
+    let last_nl: Option<u64> = loop (k: u64 = trimmed_end.len()) {
+        if k == 0u64 { break .None }
+        if trimmed_end.byte(k - 1u64) == '\n' {
+            break .Some(k - 1u64)
+        }
+        continue(k - 1u64)
+    }
+    let (body, code_str): (str, str) = match last_nl {
+        .Some(pos) => {
+            let b: str = trimmed_end[0u64..pos].clone()
+            let c: str = trimmed_end[(pos + 1u64)..].trim()
+            (move b, move c)
+        }
+        .None => ("", trimmed_end.trim()),
+    }
+    let code_opt: Option<u64> = try std.num.parse_u64(code_str)
+    let code_u64: u64 = code_opt ?? 0u64
+    let status: u16 = if code_u64 <= 65535u64 { code_u64.to_u16() } else { 0u16 }
+    .Ok((status, move body))
+}
+
+/// Checks GitHub Releases for a newer stable Blood Soup release.
+/// Defaults to zero-auth public requests, falling back to `gh auth token` when needed.
+pub fn check_for_blood_update(
+    app_data_dir: str,
+    explicit_token: Option<str>,
+) -> Result<UpdateCheckOutcome, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let exe_path: str = match (try std.sys.Process.self_path()) {
+        .Ok(p) => move p,
+        .Err(_) => "",
+    }
+    let (install_mode, install_dir) = detect_install_mode(exe_path)
+    let cur_ver: str = version()
+    let clean_tok: Option<str> = match explicit_token {
+        .Some(t) if !t.trim().is_empty() => .Some(t.trim()),
+        _ => .None,
+    }
+
+    let first_tok: Option<str> = clean_tok.clone()
+    let (status1, body1) = match github_get_text(
+        GITHUB_LATEST_RELEASE_URL,
+        app_data_dir,
+        first_tok,
+        "application/vnd.github+json",
+        15u64,
+    ) {
+        .Ok(r) => move r,
+        .Err(err) => return .Err(move err),
+    }
+
+    let (status, body, used_tok): (u16, str, Option<str>) = if (status1 == 401u16 || status1 == 404u16) && clean_tok.is_none() {
+            match try_gh_cli_token() {
+                .Some(gh_tok) => {
+                    match github_get_text(
+                        GITHUB_LATEST_RELEASE_URL,
+                        app_data_dir,
+                        .Some(gh_tok.clone()),
+                        "application/vnd.github+json",
+                        15u64,
+                    ) {
+                        .Ok((st2, b2)) => (st2, move b2, .Some(move gh_tok)),
+                        .Err(err) => return .Err(move err),
+                    }
+                }
+                .None => (status1, move body1, .None),
+            }
+        } else {
+            (status1, move body1, move clean_tok)
+        }
+
+    if status == 401u16 || status == 404u16 {
+        return .Ok(UpdateCheckOutcome {
+            available: false
+            current_version: cur_ver.clone()
+            latest_version: .None
+            notes: .None
+            release_url: GITHUB_RELEASES_PAGE_URL
+            can_install: false
+            install_mode: move install_mode
+            auth_required: true
+            message: "Repository requires authentication. Expand 'Private Repo Token' below or sign in with gh CLI (or make the repo public)."
+            pending: .None
+        })
+    }
+    if status < 200u16 || status >= 300u16 {
+        return .Err("GitHub Releases API returned HTTP ${status}.")
+    }
+
+    parse_github_release_for_update(body, cur_ver, exe_path, install_mode, install_dir, used_tok)
+}
+
+/// Downloads the selected release asset with progress events, verifies its SHA-256 digest
+/// against `SHA256SUMS`, and launches the detached pure-ASCII PowerShell updater script.
+priv fn encode_update_progress_json(
+    stage: str,
+    downloaded: u64,
+    total: Option<u64>,
+    message: str,
+) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("stage", stage)
+    w.field_u64("downloaded", downloaded)
+    match total {
+        .Some(t) => w.field_u64("total", t),
+        .None => w.field_null("total"),
+    }
+    w.field_str("message", message)
+    w.end_object()
+    w.finish()
+}
+
+pub fn download_verify_and_launch_update(
+    app_data_dir: str,
+    pending: PendingBloodUpdate,
+    emit_sse: |str, str| -> (),
+) -> Result<str, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if !is_safe_asset_filename(pending.asset_name) || !is_safe_asset_filename(pending.sha_asset_name) {
+        return .Err("Refusing unsafe update asset filename.")
+    }
+
+    let updates_dir: str = join_win_path(app_data_dir, "updates")
+    ensure_dir_best_effort(updates_dir)
+
+    let auth_tok: Option<str> = pending.auth_token.clone()
+    let sha_url: str = if auth_tok.is_some() { pending.sha_api_url.clone() } else { pending.sha_browser_url.clone() }
+    let asset_url: str = if auth_tok.is_some() { pending.asset_api_url.clone() } else { pending.asset_browser_url.clone() }
+    if !is_allowed_github_download_url(sha_url) || !is_allowed_github_download_url(asset_url) {
+        return .Err("Refusing untrusted update download host.")
+    }
+
+    // Step A: Fetch and parse SHA256SUMS
+    let (sha_status, sha_body) = match github_get_text(
+        sha_url,
+        app_data_dir,
+        auth_tok.clone(),
+        "application/octet-stream",
+        30u64,
+    ) {
+        .Ok(r) => move r,
+        .Err(err) => return .Err("Failed to download checksums: ${err}"),
+    }
+    if sha_status < 200u16 || sha_status >= 300u16 {
+        return .Err("Failed to download ${pending.sha_asset_name} (HTTP ${sha_status}).")
+    }
+    let .Some(expected_sha) = parse_sha256sums_for_file(sha_body, pending.asset_name) else {
+        return .Err("Checksum entry for ${pending.asset_name} was missing in ${pending.sha_asset_name}.")
+    }
+
+    // Step B: Stream update asset via curl.exe with progress updates
+    let dest_file: str = join_win_path(updates_dir, pending.asset_name)
+    let dest_part: str = "${dest_file}.part"
+    remove_file_best_effort(dest_part)
+    remove_file_best_effort(dest_file)
+
+    let cfg_path: str = match auth_tok {
+        .Some(tok) if !tok.trim().is_empty() => {
+            match write_curl_auth_cfg(updates_dir, tok.trim(), .Some("application/octet-stream")) {
+                .Ok(p) => move p,
+                .Err(err) => return .Err(move err),
+            }
+        }
+        _ => "",
+    }
+    defer {
+        if !cfg_path.is_empty() {
+            remove_file_best_effort(cfg_path)
+        }
+    }
+
+    let cmd: std.sys.Command = std.sys.command("curl.exe")
+    std.sys.arg(mut cmd, "-sS")
+    std.sys.arg(mut cmd, "-L")
+    std.sys.arg(mut cmd, "--fail")
+    std.sys.arg(mut cmd, "--proto")
+    std.sys.arg(mut cmd, "=https")
+    std.sys.arg(mut cmd, "--tlsv1.2")
+    std.sys.arg(mut cmd, "--ssl-no-revoke")
+    std.sys.arg(mut cmd, "--connect-timeout")
+    std.sys.arg(mut cmd, "15")
+    std.sys.arg(mut cmd, "--max-time")
+    std.sys.arg(mut cmd, "600")
+    std.sys.arg(mut cmd, "-A")
+    std.sys.arg(mut cmd, UPDATER_USER_AGENT)
+    if !cfg_path.is_empty() {
+        std.sys.arg(mut cmd, "-H")
+        std.sys.arg(mut cmd, "X-GitHub-Api-Version: 2022-11-28")
+        std.sys.arg(mut cmd, "-K")
+        std.sys.arg(mut cmd, cfg_path)
+    }
+    std.sys.arg(mut cmd, "-o")
+    std.sys.arg(mut cmd, dest_part)
+    std.sys.arg(mut cmd, asset_url)
+
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Capture,
+        own_group: false,
+        reset_sigpipe: false,
+        detached: false,
+    }
+    let child: std.sys.IoChild = match (try std.sys.spawn_io(cmd, opts)) {
+        .Ok(c) => move c,
+        .Err(err) => return .Err("Failed to start update download: ${err.kind}"),
+    }
+
+    let stderr_tail: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2048u64)
+    let chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024u64)
+    let last_emit_ns: u64 = 0u64
+
+    let exit_opt: Option<std.sys.Exit> = loop {
+        chunk.clear()
+        if (try child.read_stderr_within(mut chunk, 200000000u64)) is .Ok(n) {
+            if n > 0u64 && stderr_tail.len() < 2048u64 {
+                stderr_tail.push_str(std.text.from_utf8_lossy(chunk.view_of()))
+            }
+        }
+        let now_ns: u64 = std.sys.Clock.now()
+        if last_emit_ns == 0u64 || now_ns >= last_emit_ns + 300000000u64 {
+            last_emit_ns = now_ns
+            let cur_bytes: u64 = match (try std.sys.Fs.stat(dest_part)) {
+                .Ok(st) => st.len,
+                .Err(_) => 0u64,
+            }
+            let tot_suffix: str = match pending.asset_size {
+                .Some(tot) if tot > 0u64 => " / ${format_mb_1dp_u(tot)} MB",
+                _ => "",
+            }
+            emit_sse(
+                "app://update-progress",
+                encode_update_progress_json(
+                    "downloading",
+                    cur_bytes,
+                    pending.asset_size,
+                    "Downloading ${pending.tag}... ${format_mb_1dp_u(cur_bytes)} MB${tot_suffix}",
+                ),
+            )
+        }
+        if (try child.try_wait()) is .Ok(.Some(ex)) {
+            std.sys.IoChild.abort(move child)
+            break .Some(ex)
+        }
+    }
+
+    let ok_exit: bool = match exit_opt {
+        .Some(.Code { code }) => code == 0u8,
+        _ => false,
+    }
+    if !ok_exit {
+        remove_file_best_effort(dest_part)
+        let err_s: str = std.text.from_utf8_lossy(stderr_tail.view_of()).trim()
+        return .Err(if err_s.is_empty() { "Update download failed." } else { "Update download failed: ${err_s}" })
+    }
+
+    let final_size: u64 = match (try std.sys.Fs.stat(dest_part)) {
+        .Ok(st) if st.kind is .File => st.len,
+        _ => 0u64,
+    }
+
+    // Step C: Verify SHA-256 digest before renaming or executing anything
+    emit_sse("app://update-progress", encode_update_progress_json("verifying", final_size, pending.asset_size, "Verifying SHA-256 checksum..."))
+    if verify_file_sha256(dest_part, .Some(move expected_sha)) is .Err(err) {
+        remove_file_best_effort(dest_part)
+        return .Err("SHA-256 verification failed: ${err}")
+    }
+
+    if (try std.sys.Fs.rename(dest_part, dest_file)) is .Err(err) {
+        remove_file_best_effort(dest_part)
+        return .Err("Failed to finalize downloaded update file: ${err.kind}")
+    }
+
+    // Step D: Write pure-ASCII PowerShell updater script and launch detached
+    let staging_dir: str = join_win_path(updates_dir, "stage_${pending.tag}")
+    let script_path: str = join_win_path(updates_dir, "apply-update.ps1")
+    let log_path: str = join_win_path(app_data_dir, "updater.log")
+    let ps_script: str = build_updater_powershell_script(pending, dest_file, log_path, staging_dir)
+    if (try std.sys.Fs.write(script_path, std.bytes.of_str(ps_script))) is .Err(err) {
+        return .Err("Failed to write updater script: ${err.kind}")
+    }
+
+    emit_sse("app://update-progress", encode_update_progress_json("installing", final_size, pending.asset_size, "Applying update and restarting Blood Soup..."))
+
+    let ps_cmd: std.sys.Command = std.sys.command("powershell.exe")
+    std.sys.arg(mut ps_cmd, "-NoProfile")
+    std.sys.arg(mut ps_cmd, "-NonInteractive")
+    std.sys.arg(mut ps_cmd, "-WindowStyle")
+    std.sys.arg(mut ps_cmd, "Hidden")
+    std.sys.arg(mut ps_cmd, "-ExecutionPolicy")
+    std.sys.arg(mut ps_cmd, "Bypass")
+    std.sys.arg(mut ps_cmd, "-File")
+    std.sys.arg(mut ps_cmd, script_path)
+
+    let ps_opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: false,
+        detached: true,
+    }
+    match (try std.sys.spawn_io(ps_cmd, ps_opts)) {
+        .Ok(ps_child) => {
+            match std.sys.IoChild.detach(move ps_child) {
+                .Ok(_) => .Ok("Update verified and installer launched."),
+                .Err(err) => {
+                    let std.sys.IoDetachError { child: leftover, error: _ } = move err
+                    std.sys.IoChild.abort(move leftover)
+                    .Err("Failed to detach updater process.")
+                }
+            }
+        }
+        .Err(err) => .Err("Failed to launch updater script: ${err.kind}"),
+    }
+}
