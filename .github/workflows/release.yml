@@ -71,10 +71,10 @@ jobs:
       win_portable_filename: ${{ steps.calc.outputs.win_portable_filename }}
       sha_filename: ${{ steps.calc.outputs.sha_filename }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22'
       - id: calc
@@ -89,13 +89,13 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22'
       - name: Install dependencies
         shell: powershell
-        run: npm.cmd install --no-audit --no-fund
+        run: npm.cmd ci --no-audit --no-fund
       - name: Typecheck
         shell: powershell
         run: npm.cmd run typecheck
@@ -112,7 +112,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Configure Blood and LLVM toolchain
         shell: powershell
         run: |
@@ -192,8 +192,8 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22'
       - name: Configure Blood and LLVM toolchain
@@ -310,8 +310,8 @@ jobs:
           VER: ${{ needs.version.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          npm.cmd install --no-audit --no-fund
-          if ($LASTEXITCODE -ne 0) { throw "npm install failed with exit code $LASTEXITCODE" }
+          npm.cmd ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE" }
           node .github/scripts/stamp-version.mjs
           if ($LASTEXITCODE -ne 0) { throw "stamp-version.mjs failed with exit code $LASTEXITCODE" }
           npm.cmd run build
@@ -430,7 +430,7 @@ jobs:
           }
           Write-Host "Verified portable:  $portablePath ($($portableInfo.Length) bytes)"
           Write-Host "Verified installer: $installerPath ($($installerInfo.Length) bytes, ProductVersion=$actualVersion)"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: Blood-Soup-Windows
           path: release-dist/*
@@ -453,15 +453,15 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22'
       - name: Clean previous release-assets directory
         shell: powershell
         run: |
           if (Test-Path "release-assets") { Remove-Item -Recurse -Force "release-assets" }
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: release-assets
           merge-multiple: true

@@ -189,7 +189,7 @@ One minisign keypair signs legacy Tauri updater artifacts (`src-tauri/tauri.conf
 Requirements: **Node.js 22+**, **Rust stable** (`rustc` / `cargo`), and OS WebView prerequisites (WebView2 on Windows, Xcode Command Line Tools on macOS, `libwebkit2gtk-4.1-dev` + `libayatana-appindicator3-dev` on Linux). Optional **FFmpeg / FFprobe** enables fast-seek proxy caching and `.vdjstems` demuxing.
 
 ```bash
-npm install
+npm ci                                            # Deterministic install from package-lock.json
 npm run typecheck                                 # TypeScript check
 npm test                                          # Vitest unit tests
 npm run build                                     # Production Vite renderer build

@@ -40,16 +40,18 @@ pub struct BootstrapConfig {
     pub api_base: str
     pub media_base: str
     pub token: str
+    pub query_token: str
     pub version: str
 }
 
-/// Injects `window.__REMIX_SOUP_BLOOD__ = { apiBase, mediaBase, token, version }` into `index.html`.
+/// Injects `window.__REMIX_SOUP_BLOOD__ = { apiBase, mediaBase, token, queryToken, version }` into `index.html`.
 pub fn inject_blood_bootstrap(html: str, cfg: BootstrapConfig) -> str {
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()
     w.field_str("apiBase", cfg.api_base)
     w.field_str("mediaBase", cfg.media_base)
     w.field_str("token", cfg.token)
+    w.field_str("queryToken", cfg.query_token)
     w.field_str("version", cfg.version)
     w.end_object()
     let cfg_json: str = w.finish()
@@ -180,18 +182,17 @@ priv fn serve_static(
         return
     }
 
-    // If a token query parameter was explicitly provided on `/`, reject invalid ones with 401
-    let inject_token: str = ""
+    // Reject invalid explicit query tokens, but never rely on a query token for bootstrap:
+    // the session token is injected into index.html for same-origin API/media/SSE requests so
+    // it does not appear in URLs, process command lines, or server logs.
     if rel == "index.html" {
         if query_token is .Some(qt) && !qt.is_empty() {
             if !verify_token(state.token, qt) {
                 send_text(fd, 401u16, "Unauthorized", cors_hdr)
                 return
             }
-            inject_token = qt.clone()
         }
     }
-
     let full_path: str = remix_core.normalize_path_str(remix_core.join_win_path(state.dist_dir, rel))
     if !remix_core.is_file(full_path) {
         if rel == "index.html" {
@@ -200,7 +201,8 @@ priv fn serve_static(
             let injected: str = inject_blood_bootstrap(fallback, BootstrapConfig {
                 api_base: base_url.clone()
                 media_base: base_url
-                token: inject_token
+                token: state.token.clone()
+                query_token: state.query_token.clone()
                 version: remix_core.version()
             })
             let bytes: [u8] = injected
@@ -221,7 +223,8 @@ priv fn serve_static(
         let injected: str = inject_blood_bootstrap(html, BootstrapConfig {
             api_base: base_url.clone()
             media_base: base_url
-            token: inject_token
+            token: state.token.clone()
+            query_token: state.query_token.clone()
             version: remix_core.version()
         })
         let bytes: [u8] = injected
@@ -244,6 +247,7 @@ priv fn serve_media_stream(
     range_hdr: Option<str>,
     head_only: bool,
     cors_hdr: str,
+    state: ServerState,
 ) needs { std.sys.Fs, std.sys.Net } {
     let path_opt: Option<str> = http.Form.get_cloned(query_pairs, "path")
     let .Some(raw_path) = path_opt else {
@@ -269,6 +273,17 @@ priv fn serve_media_stream(
     }
     if !remix_core.is_allowed_media_extension(canonical) {
         send_text(fd, 403u16, "Target media file not allowed", cors_hdr)
+        return
+    }
+
+    let allowed: bool = std.sync.Shared.with_mutex<remix_core.VideoCacheState, bool>(
+        state.video_cache,
+        |mut st: remix_core.VideoCacheState| -> bool {
+            remix_core.is_media_path_allowed(st, canonical)
+        },
+    )
+    if !allowed {
+        send_text(fd, 403u16, "Media path not allowed", cors_hdr)
         return
     }
 
@@ -487,7 +502,8 @@ pub fn handle_connection(
             .None => "",
         },
     }
-    let authed: bool = verify_token(state.token, supplied_token)
+    let authed_api: bool = verify_token(state.token, supplied_token)
+    let authed_read: bool = authed_api || verify_token(state.query_token, supplied_token)
 
     // CORS preflight
     if wire.head.method is .Options {
@@ -497,14 +513,15 @@ pub fn handle_connection(
         return
     }
 
-    // Route: POST /api/<command>
+    // Route: POST /api/<command> (primary session token only)
     if req_path.starts_with("/api/") {
-        if !authed {
+        if !authed_api {
             send_json(conn, 401u16, "{\"error\":\"Unauthorized\"}", cors_hdr)
             return
         }
         if !(wire.head.method is .Post) {
-            send_json(conn, 405u16, "{\"error\":\"Method Not Allowed\"}", cors_hdr)
+            let allow_hdr: str = "${cors_hdr}Allow: POST\r\n"
+            send_json(conn, 405u16, "{\"error\":\"Method Not Allowed\"}", allow_hdr)
             return
         }
         let cmd: str = req_path[5u64..].clone()
@@ -519,30 +536,32 @@ pub fn handle_connection(
         return
     }
 
-    // Route: GET/HEAD /media?path=...&token=...
+    // Route: GET/HEAD /media?path=...&token=... (accepts primary or scoped query token)
     if req_path == "/media" {
-        if !authed {
+        if !authed_read {
             send_text(conn, 401u16, "Unauthorized", cors_hdr)
             return
         }
         let is_head: bool = wire.head.method is .Head
         if !(wire.head.method is .Get) && !is_head {
-            send_text(conn, 405u16, "Method Not Allowed", cors_hdr)
+            let allow_hdr: str = "${cors_hdr}Allow: GET, HEAD\r\n"
+            send_text(conn, 405u16, "Method Not Allowed", allow_hdr)
             return
         }
         let range_hdr: Option<str> = extract_header_str(rx_view, wire.head.headers, "Range")
-        serve_media_stream(conn, query_pairs, range_hdr, is_head, cors_hdr)
+        serve_media_stream(conn, query_pairs, range_hdr, is_head, cors_hdr, state)
         return
     }
 
-    // Route: GET /events?token=... (SSE)
+    // Route: GET /events?token=... (SSE; accepts primary or scoped query token)
     if req_path == "/events" {
-        if !authed {
+        if !authed_read {
             send_text(conn, 401u16, "Unauthorized", cors_hdr)
             return
         }
         if !(wire.head.method is .Get) {
-            send_text(conn, 405u16, "Method Not Allowed", cors_hdr)
+            let allow_hdr: str = "${cors_hdr}Allow: GET\r\n"
+            send_text(conn, 405u16, "Method Not Allowed", allow_hdr)
             return
         }
         serve_sse_stream(conn, cors_hdr, state)
@@ -552,7 +571,8 @@ pub fn handle_connection(
     // Route: GET/HEAD static frontend assets from dist_dir
     let is_head: bool = wire.head.method is .Head
     if !(wire.head.method is .Get) && !is_head {
-        send_text(conn, 405u16, "Method Not Allowed", cors_hdr)
+        let allow_hdr: str = "${cors_hdr}Allow: GET, HEAD\r\n"
+        send_text(conn, 405u16, "Method Not Allowed", allow_hdr)
         return
     }
     serve_static(conn, req_path, qry_token, is_head, cors_hdr, state)
@@ -578,6 +598,8 @@ pub fn run_server(
 
     let bound_port: u16 = std.sys.Net.local_port(listener)?
     let token: str = generate_session_token()
+    // Scoped token used only for query-string media/SSE URLs; cannot authorize RPC commands.
+    let query_token: str = remix_core.sha256_hex_str("blood-soup-query-token:${token}")
     let home: Option<str> = remix_core.home_dir()
     let data_dir: str = remix_core.app_data_dir()
     let vdj_plugin_dirs: Vec<str> = remix_core.discover_vdj_plugin_dirs()
@@ -590,6 +612,7 @@ pub fn run_server(
 
     let state: ServerState = ServerState {
         token: token.clone()
+        query_token: move query_token
         port: bound_port
         dist_dir: remix_core.normalize_path_str(dist_dir)
         app_data_dir: data_dir.clone()
@@ -615,8 +638,8 @@ pub fn run_server(
         state.release()
     }
 
-    let app_url: str = "http://127.0.0.1:${bound_port}/?token=${token}"
-    let ready_line: str = "REMIX_SOUP_BLOOD_READY port=${bound_port} url=http://127.0.0.1:${bound_port} token=${token}\n"
+    let app_url: str = "http://127.0.0.1:${bound_port}/"
+    let ready_line: str = "REMIX_SOUP_BLOOD_READY port=${bound_port} url=http://127.0.0.1:${bound_port}\n"
     match (try std.sys.Stdio.write_out(ready_line)) {
         .Ok(()) => {}
         .Err(_) => {}

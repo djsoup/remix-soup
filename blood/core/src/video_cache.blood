@@ -292,17 +292,77 @@ pub struct VideoCacheState {
     pub queue: Vec<str> = []
     pub active_source: Option<str> = .None
     pub generation: u64 = 1u64
+    /// Canonicalized lowercase media paths explicitly allowed to be streamed via /media.
+    pub allowed_media_paths: Map<str, bool> = Map.new()
 }
 
 pub fn VideoCacheState.new(app_data_dir: str, ffmpeg_path: Option<str>) -> VideoCacheState needs { std.sys.Fs } {
     let dir: str = normalize_path_str(join_win_path(app_data_dir, "video-cache"))
     ensure_dir_best_effort(dir)
     let _ = prune_video_cache_dir(dir, VIDEO_CACHE_MAX_BYTES, .None)
-    VideoCacheState {
+    let st: VideoCacheState = VideoCacheState {
         ffmpeg_path: ffmpeg_path.clone()
         cache_dir: move dir
         quality: "720p"
     }
+    // Allow serving generated proxy/cache outputs from this app-managed cache directory.
+    // (Individual proxy files are also allowlisted when created/ready.)
+    allow_media_path_prefix(mut st, st.cache_dir)
+    st
+}
+
+priv fn media_allow_key(file_path: str) -> str {
+    std.text.ascii_lower_str(normalize_path_str(file_path))
+}
+
+/// Records a canonicalized media path as eligible for `/media` streaming.
+pub fn allow_media_path(mut state: VideoCacheState, file_path: str) {
+    let trimmed: str = file_path.trim()
+    if trimmed.is_empty() { return }
+    let key: str = media_allow_key(trimmed)
+    if key.is_empty() { return }
+    state.allowed_media_paths.insert(move key, true)
+}
+
+/// Records a directory prefix as eligible for `/media` streaming (used for app-managed cache dirs).
+pub fn allow_media_path_prefix(mut state: VideoCacheState, dir_path: str) {
+    let trimmed: str = dir_path.trim()
+    if trimmed.is_empty() { return }
+    let norm: str = normalize_path_str(trimmed)
+    if norm.is_empty() { return }
+    // Store as "<prefix>\*" marker key.
+    let key: str = std.text.ascii_lower_str(norm)
+    if !key.ends_with("\\") && !key.ends_with("/") {
+        let backslash_marker: str = "${key}\\*"
+        let slash_marker: str = "${key}/*"
+        state.allowed_media_paths.insert(move backslash_marker, true)
+        state.allowed_media_paths.insert(move slash_marker, true)
+    } else {
+        let marker: str = "${key}*"
+        state.allowed_media_paths.insert(move marker, true)
+    }
+}
+
+/// Returns true when `file_path` was explicitly allowlisted for `/media` streaming.
+pub fn is_media_path_allowed(state: VideoCacheState, file_path: str) -> bool {
+    let trimmed: str = file_path.trim()
+    if trimmed.is_empty() { return false }
+    let key: str = media_allow_key(trimmed)
+    if key.is_empty() { return false }
+    if state.allowed_media_paths.contains(key) {
+        return true
+    }
+    // Prefix markers (app-managed cache dirs)
+    let allowed: bool = false
+    state.allowed_media_paths.for_each { k, v =>
+        if !allowed && v && k.ends_with("*") {
+            let pfx: str = k[0u64..(k.len() - 1u64)].clone()
+            if !pfx.is_empty() && key.starts_with(pfx) {
+                allowed = true
+            }
+        }
+    }
+    allowed
 }
 
 priv fn check_or_register_entry(
