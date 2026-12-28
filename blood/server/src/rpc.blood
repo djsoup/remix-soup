@@ -134,7 +134,7 @@ pub struct ServerState {
     pub vdj_stems_shutdown: std.sync.Shared<std.sync.Atomic<bool>>
     pub stems_jobs: Option<std.sync.Sink<StemsWorkItem>>
     pub ai_lyrics: remix_core.AiLyricsRuntime
-    pub pending_update: std.sync.Shared<std.sync.Mutex<Option<remix_core.PendingBloodUpdate>>>
+    pub pending_update: std.sync.Shared<std.sync.Mutex<remix_core.PendingUpdateSlot>>
 }
 
 pub fn ServerState.share(st: ServerState) -> ServerState {
@@ -167,7 +167,7 @@ pub fn ServerState.share(st: ServerState) -> ServerState {
         vdj_stems_shutdown: std.sync.Shared.share<std.sync.Atomic<bool>>(st.vdj_stems_shutdown)
         stems_jobs: move stems_copy
         ai_lyrics: st.ai_lyrics.share()
-        pending_update: std.sync.Shared.share<std.sync.Mutex<Option<remix_core.PendingBloodUpdate>>>(st.pending_update)
+        pending_update: std.sync.Shared.share<std.sync.Mutex<remix_core.PendingUpdateSlot>>(st.pending_update)
     }
 }
 
@@ -213,7 +213,7 @@ pub fn ServerState.release(move st: ServerState) {
         .None => {}
     }
     ai_lyrics.release()
-    std.sync.Shared.release_mutex<Option<remix_core.PendingBloodUpdate>>(move pending_update)
+    std.sync.Shared.release_mutex<remix_core.PendingUpdateSlot>(move pending_update)
 }
 
 pub fn ServerState.is_shutdown(st: ServerState) -> bool {
@@ -1387,11 +1387,11 @@ pub fn handle_rpc(
         let token_opt: Option<str> = rpc_arg_str(body, "githubToken")
         match remix_core.check_for_blood_update(state.app_data_dir, token_opt) {
             .Ok(outcome) => {
-                let pending_next: Option<remix_core.PendingBloodUpdate> = outcome.pending.clone()
-                std.sync.Shared.with_mutex<Option<remix_core.PendingBloodUpdate>, ()>(
+                let pending_next: Option<remix_core.PendingBloodUpdate> = remix_core.clone_opt_pending_update(outcome.pending)
+                std.sync.Shared.with_mutex<remix_core.PendingUpdateSlot, ()>(
                     state.pending_update,
-                    |mut slot: Option<remix_core.PendingBloodUpdate>| {
-                        slot = move pending_next
+                    |mut slot: remix_core.PendingUpdateSlot| {
+                        slot.item = move pending_next
                     },
                 )
                 return (200u16, remix_core.encode_update_check_outcome_json(outcome))
@@ -1400,10 +1400,10 @@ pub fn handle_rpc(
         }
     }
     if cmd == "install_update" {
-        let pending_opt: Option<remix_core.PendingBloodUpdate> = std.sync.Shared.with_mutex<Option<remix_core.PendingBloodUpdate>, Option<remix_core.PendingBloodUpdate>>(
+        let pending_opt: Option<remix_core.PendingBloodUpdate> = std.sync.Shared.with_mutex<remix_core.PendingUpdateSlot, Option<remix_core.PendingBloodUpdate>>(
             state.pending_update,
-            |mut slot: Option<remix_core.PendingBloodUpdate>| -> Option<remix_core.PendingBloodUpdate> {
-                slot.clone()
+            |mut slot: remix_core.PendingUpdateSlot| -> Option<remix_core.PendingBloodUpdate> {
+                remix_core.clone_opt_pending_update(slot.item)
             },
         )
         let .Some(pending) = pending_opt else {
@@ -1412,26 +1412,14 @@ pub fn handle_rpc(
         let upd_res = remix_core.download_verify_and_launch_update(
             state.app_data_dir,
             pending,
-            |stage: str, downloaded: u64, total: Option<u64>, message: str| {
-                let w: std.json.Writer = std.json.Writer.new()
-                w.begin_object()
-                w.field_str("stage", stage)
-                w.field_u64("downloaded", downloaded)
-                match total {
-                    .Some(t) => w.field_u64("total", t),
-                    .None => w.field_null("total"),
-                }
-                w.field_str("message", message)
-                w.end_object()
-                state.sse_bus.publish("app://update-progress", w.finish())
-            },
+            |ev: str, payload: str| { state.sse_bus.publish(ev, payload) },
         )
         match upd_res {
             .Ok(msg) => {
-                std.sync.Shared.with_mutex<Option<remix_core.PendingBloodUpdate>, ()>(
+                std.sync.Shared.with_mutex<remix_core.PendingUpdateSlot, ()>(
                     state.pending_update,
-                    |mut slot: Option<remix_core.PendingBloodUpdate>| {
-                        slot = .None
+                    |mut slot: remix_core.PendingUpdateSlot| {
+                        slot.item = .None
                     },
                 )
                 let w: std.json.Writer = std.json.Writer.new()

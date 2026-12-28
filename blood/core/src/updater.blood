@@ -5,7 +5,7 @@ pub const GITHUB_LATEST_RELEASE_URL: str = "https://api.github.com/repos/djsoup/
 pub const GITHUB_RELEASES_PAGE_URL: str = "https://github.com/djsoup/remix-soup/releases"
 pub const UPDATER_USER_AGENT: str = "Blood-Soup/1.0 (https://github.com/djsoup/remix-soup)"
 
-@derive(Clone)
+@derive(Eq, Show)
 pub struct PendingBloodUpdate {
     pub tag: str
     pub version: str
@@ -22,6 +22,37 @@ pub struct PendingBloodUpdate {
     pub sha_browser_url: str
     pub sha_api_url: str
     pub auth_token: Option<str>
+}
+
+pub struct PendingUpdateSlot {
+    pub item: Option<PendingBloodUpdate>
+}
+
+pub fn clone_pending_update(p: PendingBloodUpdate) -> PendingBloodUpdate {
+    PendingBloodUpdate {
+        tag: p.tag.clone()
+        version: p.version.clone()
+        notes: p.notes.clone()
+        release_url: p.release_url.clone()
+        install_mode: p.install_mode.clone()
+        install_dir: p.install_dir.clone()
+        exe_path: p.exe_path.clone()
+        asset_name: p.asset_name.clone()
+        asset_browser_url: p.asset_browser_url.clone()
+        asset_api_url: p.asset_api_url.clone()
+        asset_size: p.asset_size
+        sha_asset_name: p.sha_asset_name.clone()
+        sha_browser_url: p.sha_browser_url.clone()
+        sha_api_url: p.sha_api_url.clone()
+        auth_token: p.auth_token.clone()
+    }
+}
+
+pub fn clone_opt_pending_update(p: Option<PendingBloodUpdate>) -> Option<PendingBloodUpdate> {
+    match p {
+        .Some(inner) => .Some(clone_pending_update(inner)),
+        .None => .None,
+    }
 }
 
 pub struct UpdateCheckOutcome {
@@ -399,12 +430,12 @@ pub fn parse_github_release_for_update(
         install_dir: move install_dir
         exe_path: exe_path.clone()
         asset_name: asset.name.clone()
-        asset_browser_url: move asset.browser_url
-        asset_api_url: move asset.api_url
+        asset_browser_url: asset.browser_url.clone()
+        asset_api_url: asset.api_url.clone()
         asset_size: asset.size
         sha_asset_name: sha_asset.name.clone()
-        sha_browser_url: move sha_asset.browser_url
-        sha_api_url: move sha_asset.api_url
+        sha_browser_url: sha_asset.browser_url.clone()
+        sha_api_url: sha_asset.api_url.clone()
         auth_token: move auth_token
     }
 
@@ -767,10 +798,29 @@ pub fn check_for_blood_update(
 
 /// Downloads the selected release asset with progress events, verifies its SHA-256 digest
 /// against `SHA256SUMS`, and launches the detached pure-ASCII PowerShell updater script.
+priv fn encode_update_progress_json(
+    stage: str,
+    downloaded: u64,
+    total: Option<u64>,
+    message: str,
+) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("stage", stage)
+    w.field_u64("downloaded", downloaded)
+    match total {
+        .Some(t) => w.field_u64("total", t),
+        .None => w.field_null("total"),
+    }
+    w.field_str("message", message)
+    w.end_object()
+    w.finish()
+}
+
 pub fn download_verify_and_launch_update(
     app_data_dir: str,
     pending: PendingBloodUpdate,
-    emit_progress: |str, u64, Option<u64>, str| -> (),
+    emit_sse: |str, str| -> (),
 ) -> Result<str, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     if !is_safe_asset_filename(pending.asset_name) || !is_safe_asset_filename(pending.sha_asset_name) {
         return .Err("Refusing unsafe update asset filename.")
@@ -884,11 +934,14 @@ pub fn download_verify_and_launch_update(
                 .Some(tot) if tot > 0u64 => " / ${format_mb_1dp_u(tot)} MB",
                 _ => "",
             }
-            emit_progress(
-                "downloading",
-                cur_bytes,
-                pending.asset_size,
-                "Downloading ${pending.tag}... ${format_mb_1dp_u(cur_bytes)} MB${tot_suffix}",
+            emit_sse(
+                "app://update-progress",
+                encode_update_progress_json(
+                    "downloading",
+                    cur_bytes,
+                    pending.asset_size,
+                    "Downloading ${pending.tag}... ${format_mb_1dp_u(cur_bytes)} MB${tot_suffix}",
+                ),
             )
         }
         if (try child.try_wait()) is .Ok(.Some(ex)) {
@@ -913,7 +966,7 @@ pub fn download_verify_and_launch_update(
     }
 
     // Step C: Verify SHA-256 digest before renaming or executing anything
-    emit_progress("verifying", final_size, pending.asset_size, "Verifying SHA-256 checksum...")
+    emit_sse("app://update-progress", encode_update_progress_json("verifying", final_size, pending.asset_size, "Verifying SHA-256 checksum..."))
     if verify_file_sha256(dest_part, .Some(expected_sha)) is .Err(err) {
         remove_file_best_effort(dest_part)
         return .Err("SHA-256 verification failed: ${err}")
@@ -933,7 +986,7 @@ pub fn download_verify_and_launch_update(
         return .Err("Failed to write updater script: ${err.kind}")
     }
 
-    emit_progress("installing", final_size, pending.asset_size, "Applying update and restarting Blood Soup...")
+    emit_sse("app://update-progress", encode_update_progress_json("installing", final_size, pending.asset_size, "Applying update and restarting Blood Soup..."))
 
     let ps_cmd: std.sys.Command = std.sys.command("powershell.exe")
     std.sys.arg(mut ps_cmd, "-NoProfile")

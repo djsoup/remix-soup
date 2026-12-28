@@ -22,7 +22,7 @@ priv fn make_test_state(dist_dir: str, app_data_dir: str) -> ServerState needs {
         vdj_stems_shutdown: std.sync.Shared.new_atomic<bool>(false)
         stems_jobs: .None
         ai_lyrics: remix_core.AiLyricsRuntime.new()
-        pending_update: std.sync.Shared.new_mutex<Option<remix_core.PendingBloodUpdate>>(.None)
+        pending_update: std.sync.Shared.new_mutex<remix_core.PendingUpdateSlot>(remix_core.PendingUpdateSlot { item: .None })
     }
 }
 
@@ -192,7 +192,7 @@ test "server: live loopback HTTP 200/206/401/403 end-to-end" {
                             vdj_stems_shutdown: std.sync.Shared.new_atomic<bool>(false)
                             stems_jobs: .None
                             ai_lyrics: remix_core.AiLyricsRuntime.new()
-                            pending_update: std.sync.Shared.new_mutex<Option<remix_core.PendingBloodUpdate>>(.None)
+                            pending_update: std.sync.Shared.new_mutex<remix_core.PendingUpdateSlot>(remix_core.PendingUpdateSlot { item: .None })
                         }
                         defer srv_state.release()
                         if port_ch.send(bound_port) is .Ok(()) {
@@ -306,7 +306,7 @@ test "server: Stage 1B RPC endpoints over isolated TempDir database.xml and extr
             vdj_stems_shutdown: std.sync.Shared.new_atomic<bool>(false)
             stems_jobs: .None
             ai_lyrics: remix_core.AiLyricsRuntime.new()
-            pending_update: std.sync.Shared.new_mutex<Option<remix_core.PendingBloodUpdate>>(.None)
+            pending_update: std.sync.Shared.new_mutex<remix_core.PendingUpdateSlot>(remix_core.PendingUpdateSlot { item: .None })
         }
         defer state.release()
 

@@ -609,7 +609,7 @@ pub fn run_server(
         vdj_stems_shutdown: std.sync.Shared.new_atomic<bool>(false)
         stems_jobs: .Some(stems_job_ch.sink())
         ai_lyrics: remix_core.AiLyricsRuntime.new()
-        pending_update: std.sync.Shared.new_mutex<Option<remix_core.PendingBloodUpdate>>(.None)
+        pending_update: std.sync.Shared.new_mutex<remix_core.PendingUpdateSlot>(remix_core.PendingUpdateSlot { item: .None })
     }
     defer {
         state.request_shutdown()
