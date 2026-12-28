@@ -629,8 +629,8 @@ test "server: window_confirm_close wakes accept loop cleanly" {
                                                 }
                                                 break
                                             }
-                                            let wt_state: ServerState = srv_state.share()
                                             let wt = fork {
+                                                let wt_state: ServerState = srv_state.share()
                                                 defer wt_state.release()
                                                 handle_connection(move cfd, wt_state)
                                             }

@@ -1040,7 +1040,8 @@ test "updater: detached PowerShell script executes from space-containing path" {
 
         let saw_ok: bool = false
         for _ in 0u64..30u64 {
-            if (try std.sys.Fs.read_text(log_path)) is .Some(txt) {
+            let txt_opt: Option<str> = try std.sys.Fs.read_text(log_path)
+            if txt_opt is .Some(txt) {
                 if txt.contains("OK") {
                     saw_ok = true
                     break
