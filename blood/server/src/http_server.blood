@@ -206,7 +206,8 @@ priv fn serve_static(
                 version: remix_core.version()
             })
             let bytes: [u8] = injected
-            send_response(fd, 200u16, "text/html; charset=utf-8", bytes, cors_hdr, head_only)
+            let html_hdr: str = "${cors_hdr}X-Frame-Options: DENY\r\n"
+            send_response(fd, 200u16, "text/html; charset=utf-8", bytes, html_hdr, head_only)
             return
         }
         send_text(fd, 404u16, "Not Found", cors_hdr)
@@ -228,7 +229,8 @@ priv fn serve_static(
             version: remix_core.version()
         })
         let bytes: [u8] = injected
-        send_response(fd, 200u16, "text/html; charset=utf-8", bytes, cors_hdr, head_only)
+        let html_hdr: str = "${cors_hdr}X-Frame-Options: DENY\r\n"
+        send_response(fd, 200u16, "text/html; charset=utf-8", bytes, html_hdr, head_only)
         return
     }
 
