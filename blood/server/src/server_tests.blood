@@ -616,8 +616,18 @@ test "server: window_confirm_close wakes accept loop cleanly" {
                         }
                         defer srv_state.release()
                         if port_ch.send(bound_port) is .Ok(()) {
+                            let conn_ch: std.sync.Channel<std.os.Fd> = std.sync.Channel.new<std.os.Fd>(8u64)
                             scope {
-                                let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+                                let worker = fork {
+                                    let wt_state: ServerState = srv_state.share()
+                                    defer wt_state.release()
+                                    loop {
+                                        match (try conn_ch.recv()) {
+                                            .Ok(conn_fd) => handle_connection(move conn_fd, wt_state),
+                                            .Err(_) => break,
+                                        }
+                                    }
+                                }
                                 loop {
                                     if srv_state.is_shutdown() { break }
                                     match (try std.sys.Net.accept(listener)) {
@@ -629,20 +639,35 @@ test "server: window_confirm_close wakes accept loop cleanly" {
                                                 }
                                                 break
                                             }
-                                            let wt = fork {
-                                                let wt_state: ServerState = srv_state.share()
-                                                defer wt_state.release()
-                                                handle_connection(move cfd, wt_state)
+                                            match conn_ch.try_send(move cfd) {
+                                                .Ok(()) => {}
+                                                .Err(.Full { item }) => {
+                                                    match (try std.sys.Net.close(move item)) {
+                                                        .Ok(()) => {}
+                                                        .Err(_) => {}
+                                                    }
+                                                }
+                                                .Err(.Closed { item }) => {
+                                                    match (try std.sys.Net.close(move item)) {
+                                                        .Ok(()) => {}
+                                                        .Err(_) => {}
+                                                    }
+                                                    break
+                                                }
                                             }
-                                            workers.push(move wt)
                                         }
                                         .Err(_) => {
                                             if srv_state.is_shutdown() { break }
                                         }
                                     }
                                 }
-                                for w in move workers {
-                                    std.tasks.Task.join_ok(move w)
+                                std.sync.Channel.close<std.os.Fd>(conn_ch)
+                                std.tasks.Task.join_ok(move worker)
+                            }
+                            std.sync.Channel.close_drain<std.os.Fd>(move conn_ch) { move fd =>
+                                match (try std.sys.Net.close(move fd)) {
+                                    .Ok(()) => {}
+                                    .Err(_) => {}
                                 }
                             }
                         }
