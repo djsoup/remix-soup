@@ -574,112 +574,113 @@ test "server: window_confirm_close wakes accept loop cleanly" {
             }
         }
         let base_app_data: str = tmp.path().clone()
-        let port_ch: std.sync.Channel<u16> = std.sync.Channel.new<u16>(1u64)
-        defer std.sync.Channel.release<u16>(move port_ch)
+        let listener: std.os.Fd = std.sys.Net.listen(
+            std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.from_bits(0x7f00_0001u32), port: 0u16 },
+            std.sys.ListenOptions { reuse_addr: true, backlog: 16i32 },
+        )?
+        defer {
+            match (try std.sys.Net.close(move listener)) {
+                .Ok(()) => {}
+                .Err(_) => {}
+            }
+        }
+        let bound_port: u16 = std.sys.Net.local_port(listener)?
+
+        let srv_state: ServerState = ServerState {
+            token: "waketok1234567890"
+            query_token: "wakeqtok1234567890"
+            port: bound_port
+            dist_dir: base_app_data.clone()
+            app_data_dir: base_app_data.clone()
+            vdj_plugin_dirs: []
+            ffmpeg_available: false
+            ffmpeg_path: .None
+            ffprobe_path: .None
+            fullscreen: std.sync.Shared.new_atomic<bool>(false)
+            shutdown: std.sync.Shared.new_atomic<bool>(false)
+            sse_bus: SseBus.new()
+            vdj_cache: std.sync.Shared.new_mutex<remix_core.VdjLibraryCache>(remix_core.VdjLibraryCache.with_db_paths([]))
+            video_cache: std.sync.Shared.new_mutex<remix_core.VideoCacheState>(remix_core.VideoCacheState.new(base_app_data, .None))
+            video_cache_pid: std.sync.Shared.new_atomic<u64>(0u64)
+            video_cache_wake: .None
+            vdj_stems: std.sync.Shared.new_mutex<remix_core.VdjStemsState>(remix_core.VdjStemsState.new(base_app_data, .None, .None))
+            vdj_stems_pids: std.sync.Shared.new_mutex<Vec<u64>>([])
+            vdj_stems_shutdown: std.sync.Shared.new_atomic<bool>(false)
+            stems_jobs: .None
+            ai_lyrics: remix_core.AiLyricsRuntime.new()
+            pending_update: std.sync.Shared.new_mutex<remix_core.PendingUpdateSlot>(remix_core.PendingUpdateSlot { item: .None })
+        }
+        defer srv_state.release()
+
+        let conn_ch: std.sync.Channel<std.os.Fd> = std.sync.Channel.new<std.os.Fd>(8u64)
+        let ok_ch: std.sync.Channel<bool> = std.sync.Channel.new<bool>(1u64)
+        defer std.sync.Channel.release<bool>(move ok_ch)
 
         scope {
-            let srv_task = fork {
-                if (try std.sys.Net.listen(
-                    std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.from_bits(0x7f00_0001u32), port: 0u16 },
-                    std.sys.ListenOptions { reuse_addr: true, backlog: 16i32 },
-                )) is .Ok(listener) {
-                    defer {
-                        match (try std.sys.Net.close(move listener)) {
-                            .Ok(()) => {}
-                            .Err(_) => {}
-                        }
+            let worker = fork {
+                let wt_state: ServerState = srv_state.share()
+                defer wt_state.release()
+                loop {
+                    match (try conn_ch.recv()) {
+                        .Ok(conn_fd) => handle_connection(move conn_fd, wt_state),
+                        .Err(_) => break,
                     }
-                    if (try std.sys.Net.local_port(listener)) is .Ok(bound_port) {
-                        let srv_state: ServerState = ServerState {
-                            token: "waketok1234567890"
-                            query_token: "wakeqtok1234567890"
-                            port: bound_port
-                            dist_dir: base_app_data.clone()
-                            app_data_dir: base_app_data.clone()
-                            vdj_plugin_dirs: []
-                            ffmpeg_available: false
-                            ffmpeg_path: .None
-                            ffprobe_path: .None
-                            fullscreen: std.sync.Shared.new_atomic<bool>(false)
-                            shutdown: std.sync.Shared.new_atomic<bool>(false)
-                            sse_bus: SseBus.new()
-                            vdj_cache: std.sync.Shared.new_mutex<remix_core.VdjLibraryCache>(remix_core.VdjLibraryCache.with_db_paths([]))
-                            video_cache: std.sync.Shared.new_mutex<remix_core.VideoCacheState>(remix_core.VideoCacheState.new(base_app_data, .None))
-                            video_cache_pid: std.sync.Shared.new_atomic<u64>(0u64)
-                            video_cache_wake: .None
-                            vdj_stems: std.sync.Shared.new_mutex<remix_core.VdjStemsState>(remix_core.VdjStemsState.new(base_app_data, .None, .None))
-                            vdj_stems_pids: std.sync.Shared.new_mutex<Vec<u64>>([])
-                            vdj_stems_shutdown: std.sync.Shared.new_atomic<bool>(false)
-                            stems_jobs: .None
-                            ai_lyrics: remix_core.AiLyricsRuntime.new()
-                            pending_update: std.sync.Shared.new_mutex<remix_core.PendingUpdateSlot>(remix_core.PendingUpdateSlot { item: .None })
-                        }
-                        defer srv_state.release()
-                        if port_ch.send(bound_port) is .Ok(()) {
-                            let conn_ch: std.sync.Channel<std.os.Fd> = std.sync.Channel.new<std.os.Fd>(8u64)
-                            scope {
-                                let worker = fork {
-                                    let wt_state: ServerState = srv_state.share()
-                                    defer wt_state.release()
-                                    loop {
-                                        match (try conn_ch.recv()) {
-                                            .Ok(conn_fd) => handle_connection(move conn_fd, wt_state),
-                                            .Err(_) => break,
-                                        }
-                                    }
-                                }
-                                loop {
-                                    if srv_state.is_shutdown() { break }
-                                    match (try std.sys.Net.accept(listener)) {
-                                        .Ok(cfd) => {
-                                            if srv_state.is_shutdown() {
-                                                match (try std.sys.Net.close(move cfd)) {
-                                                    .Ok(()) => {}
-                                                    .Err(_) => {}
-                                                }
-                                                break
-                                            }
-                                            match conn_ch.try_send(move cfd) {
-                                                .Ok(()) => {}
-                                                .Err(.Full { item }) => {
-                                                    match (try std.sys.Net.close(move item)) {
-                                                        .Ok(()) => {}
-                                                        .Err(_) => {}
-                                                    }
-                                                }
-                                                .Err(.Closed { item }) => {
-                                                    match (try std.sys.Net.close(move item)) {
-                                                        .Ok(()) => {}
-                                                        .Err(_) => {}
-                                                    }
-                                                    break
-                                                }
-                                            }
-                                        }
-                                        .Err(_) => {
-                                            if srv_state.is_shutdown() { break }
-                                        }
-                                    }
-                                }
-                                std.sync.Channel.close<std.os.Fd>(conn_ch)
-                                std.tasks.Task.join_ok(move worker)
+                }
+            }
+            let client = fork {
+                let ok: bool = match (try send_raw_http(bound_port, "POST /api/window_confirm_close HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Remix-Token: waketok1234567890\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")) {
+                    .Ok(resp) => resp.starts_with("HTTP/1.1 200 OK"),
+                    .Err(_) => false,
+                }
+                let _ = ok_ch.try_send(ok)
+            }
+
+            loop {
+                if srv_state.is_shutdown() { break }
+                match (try std.sys.Net.accept(listener)) {
+                    .Ok(cfd) => {
+                        if srv_state.is_shutdown() {
+                            match (try std.sys.Net.close(move cfd)) {
+                                .Ok(()) => {}
+                                .Err(_) => {}
                             }
-                            std.sync.Channel.close_drain<std.os.Fd>(move conn_ch) { move fd =>
-                                match (try std.sys.Net.close(move fd)) {
+                            break
+                        }
+                        match conn_ch.try_send(move cfd) {
+                            .Ok(()) => {}
+                            .Err(.Full { item }) => {
+                                match (try std.sys.Net.close(move item)) {
                                     .Ok(()) => {}
                                     .Err(_) => {}
                                 }
                             }
+                            .Err(.Closed { item }) => {
+                                match (try std.sys.Net.close(move item)) {
+                                    .Ok(()) => {}
+                                    .Err(_) => {}
+                                }
+                                break
+                            }
                         }
+                    }
+                    .Err(_) => {
+                        if srv_state.is_shutdown() { break }
                     }
                 }
             }
-            errdefer std.tasks.Task.cancel(move srv_task)
 
-            let port: u16 = port_ch.recv()?
-            let r_close: str = send_raw_http(port, "POST /api/window_confirm_close HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Remix-Token: waketok1234567890\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")?
-            assert r_close.starts_with("HTTP/1.1 200 OK")
-            std.tasks.Task.join_ok(move srv_task)
+            std.sync.Channel.close<std.os.Fd>(conn_ch)
+            std.tasks.Task.join_ok(move worker)
+            std.tasks.Task.join_ok(move client)
         }
+
+        std.sync.Channel.close_drain<std.os.Fd>(move conn_ch) { move fd =>
+            match (try std.sys.Net.close(move fd)) {
+                .Ok(()) => {}
+                .Err(_) => {}
+            }
+        }
+        let close_ok: bool = ok_ch.recv()?
+        assert close_ok
     }
 }
