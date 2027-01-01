@@ -84,7 +84,7 @@ Section "Blood Soup" SecCore
 
   ; Start Menu shortcuts
   CreateDirectory "$SMPROGRAMS\Blood Soup"
-  CreateShortcut "$SMPROGRAMS\Blood Soup\Blood Soup.lnk" "$INSTDIR\blood-soup.exe" "" "$INSTDIR\icon.ico" 0 SW_SHOWMINIMIZED "" "Launch Blood Soup"
+  CreateShortcut "$SMPROGRAMS\Blood Soup\Blood Soup.lnk" "$INSTDIR\blood-soup.exe" "" "$INSTDIR\icon.ico" 0 "" "" "Launch Blood Soup"
   CreateShortcut "$SMPROGRAMS\Blood Soup\Uninstall Blood Soup.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\icon.ico" 0 "" "" "Uninstall Blood Soup"
 
   ; Add/Remove Programs entry (per-user HKCU)
@@ -106,7 +106,7 @@ SectionEnd
 
 Section "Desktop Shortcut" SecDesktop
   SetOutPath "$INSTDIR"
-  CreateShortcut "$DESKTOP\Blood Soup.lnk" "$INSTDIR\blood-soup.exe" "" "$INSTDIR\icon.ico" 0 SW_SHOWMINIMIZED "" "Launch Blood Soup"
+  CreateShortcut "$DESKTOP\Blood Soup.lnk" "$INSTDIR\blood-soup.exe" "" "$INSTDIR\icon.ico" 0 "" "" "Launch Blood Soup"
 SectionEnd
 
 Section "Uninstall"

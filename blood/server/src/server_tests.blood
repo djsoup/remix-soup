@@ -24,6 +24,8 @@ priv fn make_test_state(dist_dir: str, app_data_dir: str) -> ServerState needs {
         stems_jobs: .None
         ai_lyrics: remix_core.AiLyricsRuntime.new()
         pending_update: std.sync.Shared.new_mutex<remix_core.PendingUpdateSlot>(remix_core.PendingUpdateSlot { item: .None })
+        native_window: false
+        win_cmds: .None
     }
 }
 
@@ -40,11 +42,13 @@ test "server: token verification, bootstrap injection, and static path sanitizat
         token: "tok123"
         query_token: "query123"
         version: "1.0.0-blood"
+        native_window: true
     })
     assert out.contains("window.__REMIX_SOUP_BLOOD__")
     assert out.contains("\"token\":\"tok123\"")
     assert out.contains("\"queryToken\":\"query123\"")
     assert out.contains("\"version\":\"1.0.0-blood\"")
+    assert out.contains("\"nativeWindow\":true")
 
     assert sanitize_static_rel_path("/") == .Some("index.html")
     assert sanitize_static_rel_path("/assets/app.js") == .Some("assets/app.js")
@@ -197,6 +201,8 @@ test "server: live loopback HTTP 200/206/401/403 end-to-end" {
                             stems_jobs: .None
                             ai_lyrics: remix_core.AiLyricsRuntime.new()
                             pending_update: std.sync.Shared.new_mutex<remix_core.PendingUpdateSlot>(remix_core.PendingUpdateSlot { item: .None })
+                            native_window: false
+                            win_cmds: .None
                         }
                         defer srv_state.release()
                         if port_ch.send(bound_port) is .Ok(()) {
@@ -363,6 +369,8 @@ test "server: Stage 1B RPC endpoints over isolated TempDir database.xml and extr
             stems_jobs: .None
             ai_lyrics: remix_core.AiLyricsRuntime.new()
             pending_update: std.sync.Shared.new_mutex<remix_core.PendingUpdateSlot>(remix_core.PendingUpdateSlot { item: .None })
+            native_window: false
+            win_cmds: .None
         }
         defer state.release()
 
@@ -609,6 +617,8 @@ test "server: window_confirm_close wakes accept loop cleanly" {
             stems_jobs: .None
             ai_lyrics: remix_core.AiLyricsRuntime.new()
             pending_update: std.sync.Shared.new_mutex<remix_core.PendingUpdateSlot>(remix_core.PendingUpdateSlot { item: .None })
+            native_window: false
+            win_cmds: .None
         }
         defer srv_state.release()
 
@@ -682,5 +692,80 @@ test "server: window_confirm_close wakes accept loop cleanly" {
         }
         let close_ok: bool = ok_ch.recv()?
         assert close_ok
+    }
+}
+
+test "server: native window RPC commands and WinWebView probe" {
+    assert parse_window_theme_mode("light") == 1i32
+    assert parse_window_theme_mode("DARK") == 2i32
+    assert parse_window_theme_mode("system") == 0i32
+    assert parse_window_theme_mode("") == 0i32
+
+    let html: str = "<!DOCTYPE html><html><head><title>App</title></head><body></body></html>"
+    let out_false: str = inject_blood_bootstrap(html, BootstrapConfig {
+        api_base: "http://127.0.0.1:9999"
+        media_base: "http://127.0.0.1:9999"
+        token: "tok123"
+        query_token: "query123"
+        version: "1.0.0-blood"
+        native_window: false
+    })
+    assert out_false.contains("\"nativeWindow\":false")
+
+    provide { std.sys.Host, WinWebView } {
+        let win_ch: std.sync.Channel<WinWindowCommand> = std.sync.Channel.new<WinWindowCommand>(16u64)
+        defer std.sync.Channel.release<WinWindowCommand>(move win_ch)
+
+        let state: ServerState = ServerState {
+            token: "wintok"
+            query_token: "winqtok"
+            port: 14202u16
+            dist_dir: "/dist"
+            app_data_dir: "/appdata"
+            vdj_plugin_dirs: []
+            ffmpeg_available: false
+            ffmpeg_path: .None
+            ffprobe_path: .None
+            fullscreen: std.sync.Shared.new_atomic<bool>(false)
+            shutdown: std.sync.Shared.new_atomic<bool>(false)
+            sse_bus: SseBus.new()
+            vdj_cache: std.sync.Shared.new_mutex<remix_core.VdjLibraryCache>(remix_core.VdjLibraryCache.with_db_paths([]))
+            video_cache: std.sync.Shared.new_mutex<remix_core.VideoCacheState>(remix_core.VideoCacheState.new("/appdata", .None))
+            video_cache_pid: std.sync.Shared.new_atomic<u64>(0u64)
+            video_cache_wake: .None
+            vdj_stems: std.sync.Shared.new_mutex<remix_core.VdjStemsState>(remix_core.VdjStemsState.new("/appdata", .None, .None))
+            vdj_stems_pids: std.sync.Shared.new_mutex<Vec<u64>>([])
+            vdj_stems_shutdown: std.sync.Shared.new_atomic<bool>(false)
+            stems_jobs: .None
+            ai_lyrics: remix_core.AiLyricsRuntime.new()
+            pending_update: std.sync.Shared.new_mutex<remix_core.PendingUpdateSlot>(remix_core.PendingUpdateSlot { item: .None })
+            native_window: true
+            win_cmds: .Some(win_ch.sink())
+        }
+        defer state.release()
+
+        let (st1, _) = handle_rpc("app_ready", "{}", state)
+        assert st1 == 200u16
+        let (st2, _) = handle_rpc("set_window_theme", "{\"mode\":\"light\"}", state)
+        assert st2 == 200u16
+        let (st3, _) = handle_rpc("window_minimize", "{}", state)
+        assert st3 == 200u16
+        let (st4, b4) = handle_rpc("window_toggle_fullscreen", "{}", state)
+        assert st4 == 200u16
+        assert b4 == "true"
+        let (st5, _) = handle_rpc("window_confirm_close", "{}", state)
+        assert st5 == 200u16
+
+        assert (win_ch.try_recv()) is .Ok(.AppReady)
+        assert (win_ch.try_recv()) is .Ok(.SetTheme { mode: 1i32 })
+        assert (win_ch.try_recv()) is .Ok(.Minimize)
+        assert (win_ch.try_recv()) is .Ok(.SetFullscreen { enabled: true })
+        assert (win_ch.try_recv()) is .Ok(.ForceClose)
+        assert (win_ch.try_recv()) is .Err(_)
+
+        assert WinWebView.is_fullscreen() == 0i32
+        if std.os.target() is .Windows {
+            assert WinWebView.available() == 1i32
+        }
     }
 }

@@ -947,7 +947,8 @@ test "updater: semver, sha256sums, release json, install mode, and pure-ASCII ps
             assert ps_nsis.contains("$$ErrorActionPreference = 'Stop'")
             assert ps_nsis.contains("$$StartedPath")
             assert ps_nsis.contains("Set-Content -LiteralPath $$StartedPath")
-            assert ps_nsis.contains("-WindowStyle Minimized")
+            assert ps_nsis.contains("Start-Process -FilePath $$launchExe -WorkingDirectory $$InstallDir")
+            assert !ps_nsis.contains("-WindowStyle Minimized")
             for i in 0u64..ps_nsis.len() {
                 assert ps_nsis.byte(i) <= 127u8
             }

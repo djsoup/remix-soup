@@ -136,6 +136,8 @@ pub struct ServerState {
     pub stems_jobs: Option<std.sync.Sink<StemsWorkItem>>
     pub ai_lyrics: remix_core.AiLyricsRuntime
     pub pending_update: std.sync.Shared<std.sync.Mutex<remix_core.PendingUpdateSlot>>
+    pub native_window: bool
+    pub win_cmds: Option<std.sync.Sink<WinWindowCommand>>
 }
 
 pub fn ServerState.share(st: ServerState) -> ServerState {
@@ -145,6 +147,10 @@ pub fn ServerState.share(st: ServerState) -> ServerState {
     }
     let stems_copy: Option<std.sync.Sink<StemsWorkItem>> = match st.stems_jobs {
         .Some(s) => .Some(std.sync.Sink.share<StemsWorkItem>(s)),
+        .None => .None,
+    }
+    let win_copy: Option<std.sync.Sink<WinWindowCommand>> = match st.win_cmds {
+        .Some(s) => .Some(std.sync.Sink.share<WinWindowCommand>(s)),
         .None => .None,
     }
     ServerState {
@@ -170,6 +176,8 @@ pub fn ServerState.share(st: ServerState) -> ServerState {
         stems_jobs: move stems_copy
         ai_lyrics: st.ai_lyrics.share()
         pending_update: std.sync.Shared.share<std.sync.Mutex<remix_core.PendingUpdateSlot>>(st.pending_update)
+        native_window: st.native_window
+        win_cmds: move win_copy
     }
 }
 
@@ -197,6 +205,8 @@ pub fn ServerState.release(move st: ServerState) {
         stems_jobs,
         ai_lyrics,
         pending_update,
+        native_window: _,
+        win_cmds,
     } = move st
     std.sync.Shared.release_atomic<bool>(move fullscreen)
     std.sync.Shared.release_atomic<bool>(move shutdown)
@@ -217,6 +227,10 @@ pub fn ServerState.release(move st: ServerState) {
     }
     ai_lyrics.release()
     std.sync.Shared.release_mutex<remix_core.PendingUpdateSlot>(move pending_update)
+    match (move win_cmds) {
+        .Some(s) => std.sync.Sink.release(move s),
+        .None => {}
+    }
 }
 
 pub fn ServerState.is_shutdown(st: ServerState) -> bool {
@@ -238,6 +252,9 @@ pub fn ServerState.request_shutdown(st: ServerState) needs { std.sys.Process } {
     std.sync.Shared.with<std.sync.Atomic<bool>, ()>(st.shutdown, |a: std.sync.Atomic<bool>| {
         a.store(true, std.sync.Ordering.Release)
     })
+    if st.win_cmds is .Some(sink) {
+        let _ = sink.try_send(.ForceClose)
+    }
     kill_active_video_cache_pid(st)
     remix_core.cancel_all_stems_workers(st.vdj_stems_shutdown, st.vdj_stems_pids)
     st.ai_lyrics.cancel_batch()
@@ -666,9 +683,17 @@ pub fn handle_rpc(
         return (200u16, json_string(remix_core.version()))
     }
     if cmd == "app_ready" {
+        if state.win_cmds is .Some(sink) {
+            let _ = sink.try_send(.AppReady)
+        }
         return (200u16, "null")
     }
     if cmd == "set_window_theme" {
+        let mode_raw: str = json_get_str(body, "mode") ?? "system"
+        let mode_i32: i32 = parse_window_theme_mode(mode_raw)
+        if state.win_cmds is .Some(sink) {
+            let _ = sink.try_send(.SetTheme { mode: mode_i32 })
+        }
         return (200u16, "null")
     }
     if cmd == "open_external_url" {
@@ -693,11 +718,17 @@ pub fn handle_rpc(
             a.store(flipped, std.sync.Ordering.Release)
             flipped
         })
+        if state.win_cmds is .Some(sink) {
+            let _ = sink.try_send(.SetFullscreen { enabled: next })
+        }
         let next_json: str = if next { "true" } else { "false" }
         state.sse_bus.publish("window:fullscreenChanged", next_json)
         return (200u16, next_json)
     }
     if cmd == "window_minimize" {
+        if state.win_cmds is .Some(sink) {
+            let _ = sink.try_send(.Minimize)
+        }
         return (200u16, "null")
     }
     if cmd == "window_confirm_close" {

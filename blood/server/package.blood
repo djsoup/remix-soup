@@ -7,4 +7,28 @@ Package {
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
     caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]
+    windows: Windows {
+        icon: "assets/icon.ico"
+        product: "Blood Soup"
+        description: "Blood Soup - VirtualDJ Video & Lyrics Editor"
+        company: "djsoup"
+        copyright: "Copyright (c) djsoup"
+    }
+    ffi: Ffi {
+        symbols: ["blood_soup_win_*"]
+        linux: Link {
+            c_sources: ["native/win_webview_stub.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+        }
+        macos: Link {
+            c_sources: ["native/win_webview_stub.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+        }
+        windows: Link {
+            c_sources: ["native/win_webview.c"]
+            c_flags: ["-std=c11", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-Wall", "-Wextra"]
+            libs: ["user32", "gdi32", "ole32", "advapi32", "shell32", "dwmapi"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
 }

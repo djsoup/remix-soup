@@ -1,0 +1,67 @@
+namespace remix_server
+
+pub const WIN_EV_NONE: i32 = 0i32
+pub const WIN_EV_CLOSE_REQUESTED: i32 = 1i32
+pub const WIN_EV_FULLSCREEN_CHANGED: i32 = 2i32
+pub const WIN_EV_WINDOW_CLOSED: i32 = 3i32
+
+@derive(Copy, Eq, Show)
+pub enum WinWindowCommand {
+    AppReady
+    SetTheme { mode: i32 }
+    Minimize
+    SetFullscreen { enabled: bool }
+    ForceClose
+}
+
+/// Maps UI theme strings (`"light"`, `"dark"`, `"system"`) to `blood_soup_win_set_theme` mode codes.
+pub fn parse_window_theme_mode(raw: str) -> i32 {
+    let lower: str = std.text.ascii_lower_str(raw.trim())
+    if lower == "light" {
+        1i32
+    } else if lower == "dark" {
+        2i32
+    } else {
+        0i32
+    }
+}
+
+/// Native Win32 + zero-DLL WebView2 host ABI implemented in `native/win_webview.c`
+/// (with no-op stubs in `native/win_webview_stub.c` on macOS and Linux).
+pub extern service WinWebView {
+    @target(os = "macos", os = "linux", os = "windows")
+    fn available() -> i32 = "blood_soup_win_available"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn open(
+        url: [u8],
+        user_data_dir: [u8],
+        title: [u8],
+        width: i32,
+        height: i32,
+    ) -> i32 = "blood_soup_win_open"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn pump(timeout_ms: u32) -> i32 = "blood_soup_win_pump"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn set_app_ready(ready: i32) = "blood_soup_win_set_app_ready"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn set_theme(mode: i32) = "blood_soup_win_set_theme"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn minimize() = "blood_soup_win_minimize"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn set_fullscreen(enabled: i32) -> i32 = "blood_soup_win_set_fullscreen"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn is_fullscreen() -> i32 = "blood_soup_win_is_fullscreen"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn close() = "blood_soup_win_close"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn destroy() = "blood_soup_win_destroy"
+}

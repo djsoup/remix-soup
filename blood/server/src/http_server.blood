@@ -42,9 +42,10 @@ pub struct BootstrapConfig {
     pub token: str
     pub query_token: str
     pub version: str
+    pub native_window: bool
 }
 
-/// Injects `window.__REMIX_SOUP_BLOOD__ = { apiBase, mediaBase, token, queryToken, version }` into `index.html`.
+/// Injects `window.__REMIX_SOUP_BLOOD__ = { apiBase, mediaBase, token, queryToken, version, nativeWindow }` into `index.html`.
 pub fn inject_blood_bootstrap(html: str, cfg: BootstrapConfig) -> str {
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()
@@ -53,6 +54,7 @@ pub fn inject_blood_bootstrap(html: str, cfg: BootstrapConfig) -> str {
     w.field_str("token", cfg.token)
     w.field_str("queryToken", cfg.query_token)
     w.field_str("version", cfg.version)
+    w.field_bool("nativeWindow", cfg.native_window)
     w.end_object()
     let cfg_json: str = w.finish()
     let snippet: str = "<script>window.__REMIX_SOUP_BLOOD__ = ${cfg_json};</script>\n"
@@ -204,6 +206,7 @@ priv fn serve_static(
                 token: state.token.clone()
                 query_token: state.query_token.clone()
                 version: remix_core.version()
+                native_window: state.native_window
             })
             let bytes: [u8] = injected
             let html_hdr: str = "${cors_hdr}X-Frame-Options: DENY\r\n"
@@ -227,6 +230,7 @@ priv fn serve_static(
             token: state.token.clone()
             query_token: state.query_token.clone()
             version: remix_core.version()
+            native_window: state.native_window
         })
         let bytes: [u8] = injected
         let html_hdr: str = "${cors_hdr}X-Frame-Options: DENY\r\n"
@@ -603,20 +607,22 @@ pub fn run_server(
     requested_port: u16,
     dist_dir: str,
     launch_edge: bool,
-) needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+) needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, WinWebView } fails { std.sys.IoError } {
     let bind_addr: std.sys.SocketAddr = std.sys.SocketAddr.V4 {
         ip: std.sys.Ipv4Addr.from_bits(0x7f00_0001u32)
         port: requested_port
     }
     let listener: std.os.Fd = std.sys.Net.listen(bind_addr, std.sys.ListenOptions { reuse_addr: true, backlog: 128i32 })?
-    defer {
-        match (try std.sys.Net.close(move listener)) {
-            .Ok(()) => {}
-            .Err(_) => {}
+    let bound_port: u16 = match (try std.sys.Net.local_port(listener)) {
+        .Ok(p) => p,
+        .Err(err) => {
+            match (try std.sys.Net.close(move listener)) {
+                .Ok(()) => {}
+                .Err(_) => {}
+            }
+            fail err
         }
     }
-
-    let bound_port: u16 = std.sys.Net.local_port(listener)?
     let token: str = generate_session_token()
     // Scoped token used only for query-string media/SSE URLs; cannot authorize RPC commands.
     let query_token: str = remix_core.sha256_hex_str("blood-soup-query-token:${token}")
@@ -626,9 +632,16 @@ pub fn run_server(
     let ffmpeg_path: Option<str> = remix_core.find_ffmpeg_tool("ffmpeg")
     let ffprobe_path: Option<str> = remix_core.find_ffmpeg_tool("ffprobe")
     let ffmpeg_avail: bool = ffmpeg_path.is_some()
+    let use_native: bool = launch_edge && WinWebView.available() != 0i32
 
     let cache_wake_ch: std.sync.Channel<bool> = std.sync.Channel.new<bool>(16u64)
     let stems_job_ch: std.sync.Channel<StemsWorkItem> = std.sync.Channel.new<StemsWorkItem>(64u64)
+    let win_cmd_ch: std.sync.Channel<WinWindowCommand> = std.sync.Channel.new<WinWindowCommand>(32u64)
+    let win_sink_opt: Option<std.sync.Sink<WinWindowCommand>> = if use_native {
+        .Some(win_cmd_ch.sink())
+    } else {
+        .None
+    }
 
     let state: ServerState = ServerState {
         token: token.clone()
@@ -653,6 +666,8 @@ pub fn run_server(
         stems_jobs: .Some(stems_job_ch.sink())
         ai_lyrics: remix_core.AiLyricsRuntime.new()
         pending_update: std.sync.Shared.new_mutex<remix_core.PendingUpdateSlot>(remix_core.PendingUpdateSlot { item: .None })
+        native_window: use_native
+        win_cmds: move win_sink_opt
     }
     defer {
         state.request_shutdown()
@@ -666,15 +681,25 @@ pub fn run_server(
         .Err(_) => {}
     }
 
-    if launch_edge {
-        let profile_dir: str = remix_core.join_win_path(data_dir, "edge-profile")
-        if !launch_edge_app_window(app_url, profile_dir) {
-            std.sys.Stdio.eprintln("Warning: Microsoft Edge not found; open ${app_url} in your browser.")
+    // Bounded worker pool pulling accepted FDs from a channel, plus dedicated Stage 1C background workers
+    // and an accept worker so the main STA thread can drive the native Win32 + WebView2 message loop.
+    let conn_ch: std.sync.Channel<std.os.Fd> = std.sync.Channel.new<std.os.Fd>(64u64)
+    let listener_ch: std.sync.Channel<std.os.Fd> = std.sync.Channel.new<std.os.Fd>(1u64)
+    match listener_ch.try_send(move listener) {
+        .Ok(()) => {}
+        .Err(.Full { item }) => {
+            match (try std.sys.Net.close(move item)) {
+                .Ok(()) => {}
+                .Err(_) => {}
+            }
+        }
+        .Err(.Closed { item }) => {
+            match (try std.sys.Net.close(move item)) {
+                .Ok(()) => {}
+                .Err(_) => {}
+            }
         }
     }
-
-    // Bounded worker pool pulling accepted FDs from a channel, plus dedicated Stage 1C background workers.
-    let conn_ch: std.sync.Channel<std.os.Fd> = std.sync.Channel.new<std.os.Fd>(64u64)
 
     scope {
         let cache_worker = fork {
@@ -707,46 +732,125 @@ pub fn run_server(
             workers.push(move t)
         }
 
-        // Accept loop on current thread until shutdown
-        loop {
-            if state.is_shutdown() { break }
-            match (try std.sys.Net.accept(listener)) {
-                .Ok(client_fd) => {
-                    if state.is_shutdown() {
-                        match (try std.sys.Net.close(move client_fd)) {
+        let accept_worker = fork {
+            let aw_state: ServerState = state.share()
+            defer aw_state.release()
+            match (try listener_ch.recv()) {
+                .Ok(lfd) => {
+                    defer {
+                        match (try std.sys.Net.close(move lfd)) {
                             .Ok(()) => {}
                             .Err(_) => {}
                         }
-                        break
                     }
-                    match conn_ch.try_send(move client_fd) {
-                        .Ok(()) => {}
-                        .Err(.Full { item }) => {
-                            send_text(item, 503u16, "Server busy", "")
-                            match (try std.sys.Net.close(move item)) {
-                                .Ok(()) => {}
-                                .Err(_) => {}
+                    loop {
+                        if aw_state.is_shutdown() { break }
+                        match (try std.sys.Net.accept(lfd)) {
+                            .Ok(client_fd) => {
+                                if aw_state.is_shutdown() {
+                                    match (try std.sys.Net.close(move client_fd)) {
+                                        .Ok(()) => {}
+                                        .Err(_) => {}
+                                    }
+                                    break
+                                }
+                                match conn_ch.try_send(move client_fd) {
+                                    .Ok(()) => {}
+                                    .Err(.Full { item }) => {
+                                        send_text(item, 503u16, "Server busy", "")
+                                        match (try std.sys.Net.close(move item)) {
+                                            .Ok(()) => {}
+                                            .Err(_) => {}
+                                        }
+                                    }
+                                    .Err(.Closed { item }) => {
+                                        match (try std.sys.Net.close(move item)) {
+                                            .Ok(()) => {}
+                                            .Err(_) => {}
+                                        }
+                                        break
+                                    }
+                                }
                             }
-                        }
-                        .Err(.Closed { item }) => {
-                            match (try std.sys.Net.close(move item)) {
-                                .Ok(()) => {}
-                                .Err(_) => {}
+                            .Err(_) => {
+                                if aw_state.is_shutdown() { break }
                             }
-                            break
                         }
                     }
                 }
-                .Err(_) => {
-                    if state.is_shutdown() { break }
+                .Err(_) => {}
+            }
+        }
+
+        let opened_native: bool = if use_native {
+            let wv_profile_dir: str = remix_core.join_win_path(data_dir, "webview2-profile")
+            match (try std.sys.Fs.make_dir_all(wv_profile_dir)) {
+                .Ok(()) => {}
+                .Err(_) => {}
+            }
+            let url_bytes: [u8] = app_url
+            let dir_bytes: [u8] = wv_profile_dir
+            let title_bytes: [u8] = "Blood Soup"
+            WinWebView.open(url_bytes, dir_bytes, title_bytes, 1520i32, 940i32) == 0i32
+        } else {
+            false
+        }
+
+        if opened_native {
+            loop {
+                let should_close: bool = loop {
+                    match win_cmd_ch.try_recv() {
+                        .Ok(.AppReady) => WinWebView.set_app_ready(1i32),
+                        .Ok(.SetTheme { mode }) => WinWebView.set_theme(mode),
+                        .Ok(.Minimize) => WinWebView.minimize(),
+                        .Ok(.SetFullscreen { enabled }) => {
+                            let _ = WinWebView.set_fullscreen(if enabled { 1i32 } else { 0i32 })
+                        }
+                        .Ok(.ForceClose) => {
+                            WinWebView.close()
+                            break true
+                        }
+                        .Err(_) => break false,
+                    }
+                }
+                if should_close || state.is_shutdown() {
+                    WinWebView.close()
+                    break
+                }
+                let ev: i32 = WinWebView.pump(16u32)
+                if ev == WIN_EV_CLOSE_REQUESTED {
+                    state.sse_bus.publish("app://close-requested", "null")
+                } else if ev == WIN_EV_FULLSCREEN_CHANGED {
+                    let is_fs: bool = WinWebView.is_fullscreen() != 0i32
+                    std.sync.Shared.with<std.sync.Atomic<bool>, ()>(state.fullscreen, |a: std.sync.Atomic<bool>| {
+                        a.store(is_fs, std.sync.Ordering.Release)
+                    })
+                    state.sse_bus.publish("window:fullscreenChanged", if is_fs { "true" } else { "false" })
+                } else if ev == WIN_EV_WINDOW_CLOSED {
+                    state.request_shutdown()
+                    wake_accept_loop(bound_port)
+                    break
                 }
             }
+            WinWebView.destroy()
+            state.request_shutdown()
+            wake_accept_loop(bound_port)
+            std.tasks.Task.join_ok(move accept_worker)
+        } else {
+            if launch_edge {
+                let profile_dir: str = remix_core.join_win_path(data_dir, "edge-profile")
+                if !launch_edge_app_window(app_url, profile_dir) {
+                    std.sys.Stdio.eprintln("Warning: Microsoft Edge not found; open ${app_url} in your browser.")
+                }
+            }
+            std.tasks.Task.join_ok(move accept_worker)
         }
 
         state.request_shutdown()
         std.sync.Channel.close<std.os.Fd>(conn_ch)
         std.sync.Channel.close<bool>(cache_wake_ch)
         std.sync.Channel.close<StemsWorkItem>(stems_job_ch)
+        std.sync.Channel.close<WinWindowCommand>(win_cmd_ch)
         for w in move workers {
             std.tasks.Task.join_ok(move w)
         }
@@ -756,6 +860,12 @@ pub fn run_server(
         }
     }
 
+    std.sync.Channel.close_drain<std.os.Fd>(move listener_ch) { move fd =>
+        match (try std.sys.Net.close(move fd)) {
+            .Ok(()) => {}
+            .Err(_) => {}
+        }
+    }
     std.sync.Channel.close_drain<std.os.Fd>(move conn_ch) { move fd =>
         match (try std.sys.Net.close(move fd)) {
             .Ok(()) => {}
@@ -764,4 +874,5 @@ pub fn run_server(
     }
     std.sync.Channel.release<bool>(move cache_wake_ch)
     std.sync.Channel.release<StemsWorkItem>(move stems_job_ch)
+    std.sync.Channel.release<WinWindowCommand>(move win_cmd_ch)
 }

@@ -595,7 +595,7 @@ pub fn build_updater_powershell_script(
     b.push_str("  $$launchExe = Join-Path $$InstallDir 'blood-soup.exe'\r\n")
     b.push_str("  if (-not (Test-Path -LiteralPath $$launchExe)) { throw \"Updated blood-soup.exe not found at $$launchExe\" }\r\n")
     b.push_str("  Write-Log \"Relaunching $$launchExe\"\r\n")
-    b.push_str("  Start-Process -FilePath $$launchExe -WorkingDirectory $$InstallDir -WindowStyle Minimized\r\n")
+    b.push_str("  Start-Process -FilePath $$launchExe -WorkingDirectory $$InstallDir\r\n")
     b.push_str("  Remove-Item -LiteralPath $$StartedPath -Force -ErrorAction SilentlyContinue\r\n")
     b.push_str("  Write-Log \"Update to $$TargetTag completed\"\r\n")
     b.push_str("} catch {\r\n")
