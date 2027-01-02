@@ -1183,6 +1183,52 @@ pub fn handle_rpc(
         return (200u16, "${count}")
     }
 
+    if cmd == "lookup_vdj_song_map" {
+        let sm_args: remix_core.LookupSongMapArgs = remix_core.LookupSongMapArgs {
+            file_path: rpc_arg_str(body, "filePath")
+            audio_sig: rpc_arg_str(body, "audioSig")
+            edit_file_path: rpc_arg_str(body, "editFilePath")
+            skip_draft: rpc_arg_bool(body, "skipDraft") ?? false
+        }
+        if sm_args.file_path is .Some(fp) {
+            allowlist_media_paths(state, [fp.clone()])
+        }
+        let res_opt: Option<remix_core.VdjRawSongMapResult> = std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, Option<remix_core.VdjRawSongMapResult>>(state.vdj_cache, |mut cache: remix_core.VdjLibraryCache| -> Option<remix_core.VdjRawSongMapResult> {
+            remix_core.lookup_vdj_song_map(mut cache, state.app_data_dir, sm_args)
+        })
+        return match res_opt {
+            .Some(res) => (200u16, remix_core.encode_vdj_raw_song_map_result_json(res)),
+            .None => (200u16, "null"),
+        }
+    }
+
+    if cmd == "sync_song_map_to_vdj" {
+        let sync_args: remix_core.SyncSongMapArgs = remix_core.SyncSongMapArgs {
+            file_path: rpc_arg_str(body, "filePath")
+            edit_file_path: rpc_arg_str(body, "editFilePath")
+            audio_sig: rpc_arg_str(body, "audioSig")
+            song_map_attr: rpc_arg_str(body, "songMapAttr") ?? ""
+            draft_only: rpc_arg_bool(body, "draftOnly") ?? false
+            force: rpc_arg_bool(body, "force") ?? false
+        }
+        let res: remix_core.SyncSongMapToVdjResult = std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, remix_core.SyncSongMapToVdjResult>(state.vdj_cache, |mut cache: remix_core.VdjLibraryCache| -> remix_core.SyncSongMapToVdjResult {
+            remix_core.sync_song_map_to_vdj(mut cache, state.app_data_dir, sync_args)
+        })
+        return (200u16, remix_core.encode_sync_song_map_result_json(res))
+    }
+
+    if cmd == "sync_all_pending_song_map_drafts" {
+        let res: remix_core.BatchSyncDraftsResult = std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, remix_core.BatchSyncDraftsResult>(state.vdj_cache, |mut cache: remix_core.VdjLibraryCache| -> remix_core.BatchSyncDraftsResult {
+            remix_core.sync_all_pending_song_map_drafts(mut cache, state.app_data_dir)
+        })
+        return (200u16, remix_core.encode_batch_sync_drafts_result_json(res))
+    }
+
+    if cmd == "count_pending_song_map_drafts" {
+        let count: u64 = remix_core.count_pending_song_map_drafts(state.app_data_dir)
+        return (200u16, "${count}")
+    }
+
     // --- Stage 1C Online Lyrics, AI Whisper Lyrics, Video Cache & Stems Commands ---
     if cmd == "search_online_lyrics" {
         let search_args: remix_core.SearchOnlineLyricsArgs = remix_core.SearchOnlineLyricsArgs {

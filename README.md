@@ -4,7 +4,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Version-1.0-C81D25?style=for-the-badge" alt="Version 1.0" />
-  <img src="https://img.shields.io/badge/Engine-Blood_v0.0.27-7F1118?style=for-the-badge" alt="Blood v0.0.27" />
+  <img src="https://img.shields.io/badge/Engine-Blood_v0.0.30-7F1118?style=for-the-badge" alt="Blood v0.0.30" />
   <img src="https://img.shields.io/badge/React_19-TypeScript-D4A373?style=for-the-badge&logo=react&logoColor=0B090A" alt="React 19 TypeScript" />
   <img src="https://img.shields.io/badge/Platform-Windows_x64-C81D25?style=for-the-badge" alt="Windows x64" />
   <img src="https://img.shields.io/badge/Format-.vdjedit-7F1118?style=for-the-badge" alt=".vdjedit Format" />
@@ -45,18 +45,18 @@
   </a>
 </p>
 
-> Blood Soup combines a resizable **Media Pool**, **Program Output / Source Trimmer / Lyrics** monitor, collapsible **Inspector &amp; VDJ POIs** cards, and a theme-aware multi-lane **Timeline** powered by **Blood v0.0.27** + **React 19**. Switch between **Obsidian Marrow**, **Velvet Club**, and **Bleached Bone** templates from the header dropdown. See the complete [USER_MANUAL.md](USER_MANUAL.md) (or press **`F1`** inside the app) for step-by-step workflows.
+> Blood Soup combines a resizable **Media Pool**, **Program Output / Source Trimmer / Lyrics** monitor, collapsible **Inspector &amp; VDJ POIs** cards, and a theme-aware multi-lane **Timeline** powered by **Blood v0.0.30** + **React 19**. Switch between **Obsidian Marrow**, **Velvet Club**, and **Bleached Bone** templates from the header dropdown. See the complete [USER_MANUAL.md](USER_MANUAL.md) (or press **`F1`** inside the app) for step-by-step workflows.
 
 ---
 
 ## Feature Spotlight
 
 <p align="center">
-  <img src="docs/images/showcase.png" alt="Blood Soup 2x2 Feature Showcase — Dual Sync, Automix and Song Phases, Lyrics Sync, and Custom VFX" width="100%" />
+  <img src="docs/images/showcase.png" alt="Blood Soup 2x2 Feature Showcase — Dual Sync, Automix and Song Maps, Lyrics Sync, and Custom VFX" width="100%" />
 </p>
 
 - **Dual-Waveform Sync &amp; `.vdjstems`:** Overlay a video clip's 100 Hz magenta waveform directly over `A1`'s cyan waveform, run 1-click **`Align Start`** or 2-anchor **`Auto-Stretch Fit`**, and switch **`Full | Aca | Inst`** stems independently per track.
-- **Song Phases &amp; 8 Automix POIs:** Auto-detect color-coded **`PH`** structure blocks (`Type="remix"`) and visually place all 8 canonical VirtualDJ **`AM`** mix-in / mix-out points (`Type="automix"`), automatically remapped around Track Cleaner edits.
+- **Song Maps &amp; 8 Automix POIs:** Auto-load and edit VirtualDJ Build 9860+ native **`SM`** Song Maps (`<Scan SongMap>` + `Type="remix"` POIs across all 13 VDJ section types) with safe **Sync to VDJ** backups, offline waveform **Auto-Detect** fallback, and all 8 canonical VirtualDJ **`AM`** mix-in / mix-out points (`Type="automix"`), automatically remapped around Track Cleaner edits.
 - **Word-by-Word Lyrics, Song Browser &amp; AI Transcription:** Browse all songs in VirtualDJ's database (filter missing lyrics, step with **Prev / Save Lyrics &amp; Next**), edit phrases on the **`LY`** lane and individual karaoke word timings in the Inspector, fetch online synced lyrics via **LRCLIB**, run **built-in vocal-stem Whisper AI** (local NVIDIA CUDA / CPU or Cloud Whisper) in single-track or **Batch** mode, drop precision `<mutevocal>` censors with **`Shift+Click`**, and sync safely to VirtualDJ's `extra.db` (`#CUSTOM`) with automatic backups and **unsaved-changes protection** on exit, New, Open, and song switching.
 - **Custom DX11 Video FX &amp; Auto-Discovery:** Author paired **ON → OFF** Action POIs across 8 built-in custom plugin presets, 12 VirtualDJ built-in FX entries, and any `.dll` + `.ini` plugins discovered in `Plugins64\VideoEffect\`.
 - **3 Blood &amp; Bone Studio Themes:** Switch live between **Obsidian Marrow** (dark obsidian, crimson &amp; bone), **Velvet Club** (midnight burgundy &amp; rose), and **Bleached Bone** (warm daylight paper &amp; deep crimson) — including theme-aware timeline canvases and faceted diamond playhead.
@@ -69,7 +69,7 @@ Tracks stack from top to bottom and match VirtualDJ's `.vdjedit` XML and POI str
 
 | Badge | Lane | VDJ Representation | What It Controls |
 | :---: | :--- | :--- | :--- |
-| ![PH](https://img.shields.io/badge/PH-Song_Phases-4A86E6?style=flat-square) | **Song Phases** | `Type="remix"` POIs | Intro, Verse, Build, Chorus, Drop, Breakdown, Bridge, Outro &amp; Section markers with **`Auto Phases`** detection (Track Cleaner `<cut>`-aware) |
+| ![SM](https://img.shields.io/badge/SM-Song_Maps-4A86E6?style=flat-square) | **Song Maps** | `<Scan SongMap>` + `Type="remix"` | All 13 VirtualDJ section types (Intro, Verse, Pre/Post-Chorus, Chorus, Buildup, Drop, Groove, Breakdown, Break, Bridge, Instrumental, Outro) with **Reload VDJ**, **Auto-Detect** fallback &amp; safe **Sync to VDJ** |
 | ![AM](https://img.shields.io/badge/AM-Automix_POIs-22C55E?style=flat-square) | **Automix POIs** | `Type="automix"` POIs | All 8 Mix-In / Mix-Out points with shaded zones, 2-row pin staggering, smart insert, and Beat/Bar nudging |
 | ![VFX](https://img.shields.io/badge/VFX-Action_POIs-C084FC?style=flat-square) | **Video FX POIs** | `Type="action"` POIs | Paired `video_fx_select` / `on` / `video_fx_slider` / `off` blocks with live Program Output previews |
 | ![V2](https://img.shields.io/badge/V1..Vn-Video_Layers-EC4899?style=flat-square) | **Video Layers** | `<video>` elements | Unlimited stacked video layers (`V3` > `V2` > `V1`), embedded 100 Hz waves, per-layer Eye/Mute/Solo &amp; `Full \| Aca \| Inst` stems |
@@ -152,7 +152,7 @@ Defined in [`src/shared/videoFx.ts`](src/shared/videoFx.ts) and automatically en
 | **`F11`** / **`F1`** / **`Esc`** | Toggle Borderless Fullscreen / Open User Manual / Close active modal |
 
 > [!TIP]
-> **Anti-Karaoke & Safe VirtualDJ Editing:** Use **`Save v2`** (`Ctrl+Alt+S`) when updating Song Phases, Automix POIs, or VFX on a track VirtualDJ already scanned—VirtualDJ treats the new filename as a fresh edit and imports updated POIs cleanly. When saving edited lyrics while **VirtualDJ is open**, Blood Soup stores private drafts in `vdj-video-nle/lyric-drafts/` instead of dropping automatic `.lrc` sidecars (which would flip VirtualDJ's flag from Video `0x40` to Karaoke `0x20`). Close VirtualDJ and click **Sync to VDJ** to write `#CUSTOM` lyrics into `extra.db` atomically with timestamped backups.
+> **Anti-Karaoke & Safe VirtualDJ Editing:** Use **`Save v2`** (`Ctrl+Alt+S`) when updating Song Maps, Automix POIs, or VFX on a track VirtualDJ already scanned—VirtualDJ treats the new filename as a fresh edit and imports updated POIs cleanly. When saving edited lyrics or Song Maps while **VirtualDJ is open**, Blood Soup stores private drafts in AppData instead of colliding with VirtualDJ's live database (and never drops automatic `.lrc` sidecars that would flip Video `0x40` to Karaoke `0x20`). Close VirtualDJ and click **Sync to VDJ** (or **Sync Drafts**) to write atomically with timestamped backups.
 
 ---
 
@@ -209,9 +209,9 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Rust backend unit tests
 
 ## Blood Soup Engine (Default Release Backend)
 
-Blood Soup ships with a full-parity **Blood v0.0.27** backend (`blood/core/` + `blood/server/`) serving the React 19 NLE UI over loopback HTTP + SSE (`src/renderer/bloodBridge.ts`).
+Blood Soup ships with a full-parity **Blood v0.0.30** backend (`blood/core/` + `blood/server/`) serving the React 19 NLE UI over loopback HTTP + SSE (`src/renderer/bloodBridge.ts`).
 
-Requirements: **Blood v0.0.27** (`%LOCALAPPDATA%\Programs\Blood\bin`), **LLVM/Clang** (`C:\Program Files\LLVM\bin`), **NSIS 3.x** (for installer builds), and **Node.js 22+**.
+Requirements: **Blood v0.0.30** (`%LOCALAPPDATA%\Programs\Blood\bin`), **LLVM/Clang** (`C:\Program Files\LLVM\bin`), **NSIS 3.x** (for installer builds), and **Node.js 22+**.
 
 ```powershell
 # Build frontend dist/ + compile and launch blood-soup.exe
@@ -249,9 +249,9 @@ Blood Soup preserves the legacy `vdj-video-nle` data directory so existing cache
 | :--- | :--- |
 | [`src/renderer/`](src/renderer/) | React 19 UI (`App.tsx`, `styles.css`, `bloodBridge.ts`, `tauriBridge.ts`, hooks, and studio components) |
 | [`src/renderer/components/`](src/renderer/components/) | `HeaderBar`, `MediaBin`, `ProgramMonitor`, `Timeline`, `InspectorPanel`, `CacheModal`, `ExitConfirmModal`, `LyricsAcquireModal`, `ManualModal`, `UpdatesModal`, `XmlModal`, `ProjectLoadingBar` |
-| [`src/shared/`](src/shared/) | Pure TS domain modules &amp; Vitest specs (`vdjedit.ts`, `timelineMath.ts`, `automix.ts`, `songPhases.ts`, `videoFx.ts`, `lyrics.ts`, `history.ts`, `types.ts`) |
+| [`src/shared/`](src/shared/) | Pure TS domain modules &amp; Vitest specs (`vdjedit.ts`, `timelineMath.ts`, `automix.ts`, `songMaps.ts`, `videoFx.ts`, `lyrics.ts`, `history.ts`, `types.ts`) |
 | [`src-tauri/src/`](src-tauri/src/) | Legacy Rust Tauri v2 backend (`lib.rs`, `media_server.rs`, `paths.rs`, `ai_lyrics.rs`, `lyrics_online.rs`, `vdj_database.rs`, `vdj_lyrics.rs`, `vdj_stems.rs`, `vdj_video_fx.rs`, `video_cache.rs`) |
-| [`blood/`](blood/), [`installer/blood-soup.nsi`](installer/blood-soup.nsi), [`scripts/`](scripts/) | Blood v0.0.27 backend (`blood/core/`, `blood/server/`), NSIS installer script, `launch-blood.ps1`, and `build-blood-release.ps1` |
+| [`blood/`](blood/), [`installer/blood-soup.nsi`](installer/blood-soup.nsi), [`scripts/`](scripts/) | Blood v0.0.30 backend (`blood/core/`, `blood/server/`), NSIS installer script, `launch-blood.ps1`, and `build-blood-release.ps1` |
 | [`public/`](public/) | Studio icons, splash screen HTML, and splash background artwork |
 | [`.github/workflows/release.yml`](.github/workflows/release.yml) &amp; [`.github/scripts/`](.github/scripts/) | Self-hosted Windows CI and incremental Blood Soup GitHub Releases workflow |
 | [`USER_MANUAL.md`](USER_MANUAL.md) | Complete end-to-end user manual (mirrored inside the in-app **Manual** modal) |

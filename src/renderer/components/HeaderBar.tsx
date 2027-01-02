@@ -60,6 +60,7 @@ interface HeaderBarProps {
   songQueueIndex?: number;
   songQueueTotal?: number;
   pendingDraftCount?: number;
+  onSyncPendingDrafts?: () => void;
   activeSongTitle?: string;
   onStepSongQueue?: (delta: number) => void;
   onSaveLyricsAndNext?: () => void;
@@ -116,6 +117,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   songQueueIndex,
   songQueueTotal,
   pendingDraftCount,
+  onSyncPendingDrafts,
   activeSongTitle,
   onStepSongQueue,
   onSaveLyricsAndNext,
@@ -320,10 +322,10 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         {pendingDraftCount !== undefined && pendingDraftCount > 0 && (
           <button
             className="btn btn-xs btn-accent-soft"
-            onClick={onOpenLibrary}
-            title="You have pending lyric drafts waiting to sync into VirtualDJ extra.db"
+            onClick={onSyncPendingDrafts ?? onOpenLibrary}
+            title="Sync pending lyric & Song Map drafts into VirtualDJ"
           >
-            {pendingDraftCount} Draft{pendingDraftCount === 1 ? '' : 's'}
+            Sync {pendingDraftCount} Draft{pendingDraftCount === 1 ? '' : 's'}
           </button>
         )}
       </div>

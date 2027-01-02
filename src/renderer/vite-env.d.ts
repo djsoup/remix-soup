@@ -14,7 +14,9 @@ import type {
   SearchVdjSongsArgs,
   SearchVdjSongsResult,
   StemBundleEntry,
+  SyncSongMapToVdjResult,
   VdjLibraryEditEntry,
+  VdjRawSongMapResult,
   VdjTrackMeta,
   VideoCacheSummary,
 } from '../shared/types';
@@ -109,6 +111,22 @@ export interface VdjDesktopApi {
   }>;
   syncAllPendingLyricDrafts: () => Promise<BatchSyncDraftsResult>;
   countPendingLyricDrafts: () => Promise<number>;
+  lookupVdjSongMap: (args: {
+    filePath?: string;
+    audioSig?: string;
+    editFilePath?: string;
+    skipDraft?: boolean;
+  }) => Promise<VdjRawSongMapResult | null>;
+  syncSongMapToVdj: (args: {
+    filePath?: string;
+    editFilePath?: string;
+    audioSig?: string;
+    songMapAttr: string;
+    draftOnly?: boolean;
+    force?: boolean;
+  }) => Promise<SyncSongMapToVdjResult>;
+  syncAllPendingSongMapDrafts: () => Promise<BatchSyncDraftsResult>;
+  countPendingSongMapDrafts: () => Promise<number>;
   searchOnlineLyrics: (args: {
     artist?: string;
     title?: string;

@@ -33,8 +33,8 @@ import type {
   LyricWord,
   SelectionItem,
   SelectionTarget,
-  SongPhaseKind,
-  SongPhaseMarker,
+  SongMapKind,
+  SongMapMarker,
   StemBundleEntry,
   StemMode,
   TrackLyricsData,
@@ -58,11 +58,12 @@ import {
 } from '../../shared/videoFx';
 import {
   getContrastTextColor,
-  getSongPhasePreset,
+  getSongMapPreset,
   hexToVdjArgb,
   resolveVdjCueColor,
-  SONG_PHASE_PRESETS,
-} from '../../shared/songPhases';
+  SONG_MAP_PRESETS,
+  songMapKindToVdjCode,
+} from '../../shared/songMaps';
 import { AUTOMIX_POINT_DEFS, getAutomixPointDef } from '../../shared/automix';
 import { formatVdjNumber } from '../../shared/vdjedit';
 
@@ -75,7 +76,9 @@ interface InspectorPanelProps {
   videoClips: VideoEditClip[];
   videoFxClips: VideoFxActionClip[];
   videoFxPresets?: VideoFxPresetDef[];
-  songPhases: SongPhaseMarker[];
+  songMaps: SongMapMarker[];
+  songMapSyncing?: boolean;
+  sourceDuration?: number;
   automixPois: AutomixPoiMarker[];
   lyrics: TrackLyricsData | null;
   lyricsEdited?: boolean;
@@ -106,8 +109,9 @@ interface InspectorPanelProps {
   onUpdateVideoFx: (id: string, patch: Partial<VideoFxActionClip>) => void;
   onDeleteVideoFx: (id: string) => void;
   onDuplicateVideoFxNext: (id: string) => void;
-  onUpdateSongPhase: (id: string, patch: Partial<SongPhaseMarker>) => void;
-  onDeleteSongPhase: (id: string) => void;
+  onUpdateSongMap: (id: string, patch: Partial<SongMapMarker>) => void;
+  onDeleteSongMap: (id: string) => void;
+  onSyncSongMapToVdj?: (options?: { draftOnly?: boolean; force?: boolean }) => void;
   onUpdateAutomixPoi: (id: string, patch: Partial<AutomixPoiMarker>) => void;
   onDeleteAutomixPoi: (id: string) => void;
   onUpdateLyricLine: (
@@ -160,7 +164,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   videoClips,
   videoFxClips,
   videoFxPresets,
-  songPhases,
+  songMaps,
+  songMapSyncing = false,
   automixPois,
   lyrics,
   lyricsEdited = false,
@@ -187,8 +192,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onUpdateVideoFx,
   onDeleteVideoFx,
   onDuplicateVideoFxNext,
-  onUpdateSongPhase,
-  onDeleteSongPhase,
+  onUpdateSongMap,
+  onDeleteSongMap,
+  onSyncSongMapToVdj,
   onUpdateAutomixPoi,
   onDeleteAutomixPoi,
   onUpdateLyricLine,
@@ -246,9 +252,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       ? videoFxClips.find((f) => f.id === selection.id) ?? null
       : null;
 
-  const selectedPhase =
-    selection?.kind === 'phase'
-      ? songPhases.find((p) => p.id === selection.id) ?? null
+  const selectedSongMap =
+    selection?.kind === 'songmap'
+      ? songMaps.find((p) => p.id === selection.id) ?? null
       : null;
 
   const selectedAutomix =
@@ -358,7 +364,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             video: 0,
             vfx: 0,
             audio: 0,
-            phase: 0,
+            songmap: 0,
             automix: 0,
             lyricLine: 0,
             lyricWord: 0,
@@ -375,7 +381,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           if (counts.video) summaryParts.push(`${counts.video} video`);
           if (counts.vfx) summaryParts.push(`${counts.vfx} VFX`);
           if (counts.audio) summaryParts.push(`${counts.audio} audio`);
-          if (counts.phase) summaryParts.push(`${counts.phase} phase${counts.phase === 1 ? '' : 's'}`);
+          if (counts.songmap) summaryParts.push(`${counts.songmap} section${counts.songmap === 1 ? '' : 's'}`);
           if (counts.automix) summaryParts.push(`${counts.automix} automix`);
           if (counts.lyricLine) summaryParts.push(`${counts.lyricLine} lyric line${counts.lyricLine === 1 ? '' : 's'}`);
           if (counts.lyricWord) summaryParts.push(`${counts.lyricWord} word${counts.lyricWord === 1 ? '' : 's'}`);
@@ -1266,25 +1272,25 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           );
         })()}
 
-        {selectedPhase && (
+        {selectedSongMap && (
           <div className="insp-section">
-            <button type="button" className="insp-heading insp-heading-btn" onClick={() => toggleSection('phase')}>
-              {collapsed['phase'] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-              <Flag size={14} style={{ color: selectedPhase.color }} />
-              <span>Song Phase (VDJ Remix POI)</span>
+            <button type="button" className="insp-heading insp-heading-btn" onClick={() => toggleSection('songmap')}>
+              {collapsed['songmap'] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+              <Flag size={14} style={{ color: selectedSongMap.color }} />
+              <span>Song Map Section</span>
             </button>
-            {!collapsed['phase'] && (
+            {!collapsed['songmap'] && (
               <div className="insp-body">
 
             <label className="insp-field">
-              <span>Phase Type</span>
+              <span>Section Type</span>
               <select
                 className="snap-select"
-                value={selectedPhase.kind}
+                value={selectedSongMap.kind}
                 onChange={(e) => {
-                  const kind = e.target.value as SongPhaseKind;
-                  const def = getSongPhasePreset(kind);
-                  onUpdateSongPhase(selectedPhase.id, {
+                  const kind = e.target.value as SongMapKind;
+                  const def = getSongMapPreset(kind);
+                  onUpdateSongMap(selectedSongMap.id, {
                     kind,
                     name: def.label,
                     color: def.color,
@@ -1292,7 +1298,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   });
                 }}
               >
-                {SONG_PHASE_PRESETS.map((p) => (
+                {SONG_MAP_PRESETS.map((p) => (
                   <option key={p.kind} value={p.kind}>
                     {p.label}
                   </option>
@@ -1301,14 +1307,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </label>
 
             <label className="insp-field">
-              <span>VirtualDJ Remix POI Name</span>
+              <span>Section Label</span>
               <input
                 type="text"
-                value={selectedPhase.name}
+                value={selectedSongMap.name}
                 onChange={(e) =>
-                  onUpdateSongPhase(selectedPhase.id, { name: e.target.value })
+                  onUpdateSongMap(selectedSongMap.id, { name: e.target.value })
                 }
-                placeholder="Intro, Verse, Chorus, Breakdown, Outro..."
+                placeholder="Intro, Verse, Pre-Chorus, Chorus, Drop, Outro..."
               />
             </label>
 
@@ -1318,20 +1324,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 step={0.01}
                 min={0}
                 decimals={4}
-                value={selectedPhase.pos}
-                onCommit={(v) => onUpdateSongPhase(selectedPhase.id, { pos: v })}
+                value={selectedSongMap.pos}
+                onCommit={(v) => onUpdateSongMap(selectedSongMap.id, { pos: v })}
               />
             </label>
 
             {beatDuration > 0 && (
               <div className="insp-block">
-                <span className="insp-label">Nudge Phase on Beatgrid</span>
+                <span className="insp-label">Nudge Section on Beatgrid</span>
                 <div className="nudge-row">
                   <button
                     className="btn btn-xs btn-ghost"
                     onClick={() =>
-                      onUpdateSongPhase(selectedPhase.id, {
-                        pos: Math.max(0, selectedPhase.pos - beatDuration * 16),
+                      onUpdateSongMap(selectedSongMap.id, {
+                        pos: Math.max(0, selectedSongMap.pos - beatDuration * 16),
                       })
                     }
                   >
@@ -1340,8 +1346,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <button
                     className="btn btn-xs btn-ghost"
                     onClick={() =>
-                      onUpdateSongPhase(selectedPhase.id, {
-                        pos: Math.max(0, selectedPhase.pos - beatDuration * 4),
+                      onUpdateSongMap(selectedSongMap.id, {
+                        pos: Math.max(0, selectedSongMap.pos - beatDuration * 4),
                       })
                     }
                   >
@@ -1350,8 +1356,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <button
                     className="btn btn-xs btn-ghost"
                     onClick={() =>
-                      onUpdateSongPhase(selectedPhase.id, {
-                        pos: selectedPhase.pos + beatDuration * 4,
+                      onUpdateSongMap(selectedSongMap.id, {
+                        pos: selectedSongMap.pos + beatDuration * 4,
                       })
                     }
                   >
@@ -1360,8 +1366,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <button
                     className="btn btn-xs btn-ghost"
                     onClick={() =>
-                      onUpdateSongPhase(selectedPhase.id, {
-                        pos: selectedPhase.pos + beatDuration * 16,
+                      onUpdateSongMap(selectedSongMap.id, {
+                        pos: selectedSongMap.pos + beatDuration * 16,
                       })
                     }
                   >
@@ -1372,17 +1378,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             )}
 
             <div className="insp-block">
-              <span className="insp-label">VirtualDJ Phase Color</span>
+              <span className="insp-label">Section Color</span>
               <div className="phase-color-row">
-                {SONG_PHASE_PRESETS.filter((p) => p.kind !== 'outro' && p.kind !== 'custom').map(
+                {SONG_MAP_PRESETS.filter((p) => p.kind !== 'outro' && p.kind !== 'custom').map(
                   (p) => (
                     <button
                       key={p.kind}
-                      className={`phase-swatch-btn ${selectedPhase.color === p.color ? 'active' : ''}`}
+                      className={`phase-swatch-btn ${selectedSongMap.color === p.color ? 'active' : ''}`}
                       style={{ background: p.color }}
                       title={`${p.label} color`}
                       onClick={() =>
-                        onUpdateSongPhase(selectedPhase.id, {
+                        onUpdateSongMap(selectedSongMap.id, {
                           color: p.color,
                           vdjColor: p.vdjColor,
                         })
@@ -1393,37 +1399,51 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 <input
                   type="color"
                   className="phase-color-picker"
-                  value={selectedPhase.color}
+                  value={selectedSongMap.color}
                   onChange={(e) =>
-                    onUpdateSongPhase(selectedPhase.id, {
+                    onUpdateSongMap(selectedSongMap.id, {
                       color: e.target.value,
                       vdjColor: hexToVdjArgb(e.target.value),
                     })
                   }
-                  title="Pick custom VirtualDJ Remix POI color"
+                  title="Pick custom Song Map color"
                 />
               </div>
             </div>
 
             <div className="vfx-script-preview">
               <div>
-                <span className="vfx-tag-on">POI</span>{' '}
-                <code>{`<Poi Name="${selectedPhase.name}" Pos="${formatVdjNumber(selectedPhase.pos)}" Color="${selectedPhase.vdjColor}" Type="remix" />`}</code>
+                <span className="vfx-tag-on">SM</span>{' '}
+                <code>{`${Number(selectedSongMap.pos.toFixed(5))}:${songMapKindToVdjCode(selectedSongMap.kind)} (${getSongMapPreset(selectedSongMap.kind).vdjLabel})`}</code>
+              </div>
+              <div>
+                <span className="vfx-tag-off">POI</span>{' '}
+                <code>{`<Poi Name="${selectedSongMap.name}" Pos="${formatVdjNumber(selectedSongMap.pos)}" Color="${selectedSongMap.vdjColor}" Type="remix" />`}</code>
               </div>
             </div>
 
             <div className="insp-actions">
               <button
                 className="btn btn-xs btn-ghost"
-                onClick={() => onJumpToTime(selectedPhase.pos)}
+                onClick={() => onJumpToTime(selectedSongMap.pos)}
               >
                 Jump to Start
               </button>
+              {onSyncSongMapToVdj && (
+                <button
+                  className="btn btn-xs btn-primary"
+                  disabled={songMapSyncing}
+                  onClick={() => onSyncSongMapToVdj()}
+                  title="Write this track's Song Map directly into VirtualDJ database.xml (with automatic backup)"
+                >
+                  <Database size={12} /> {songMapSyncing ? 'Syncing…' : 'Sync to VDJ'}
+                </button>
+              )}
               <button
                 className="btn btn-xs btn-danger-soft"
-                onClick={() => onDeleteSongPhase(selectedPhase.id)}
+                onClick={() => onDeleteSongMap(selectedSongMap.id)}
               >
-                <Trash2 size={12} /> Delete Phase
+                <Trash2 size={12} /> Delete Section
               </button>
             </div>
               </div>
@@ -1927,7 +1947,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           );
         })()}
 
-        {!selectedVideo && !selectedAudio && !selectedVfx && !selectedPhase && !selectedAutomix && !selectedLyric && (
+        {!selectedVideo && !selectedAudio && !selectedVfx && !selectedSongMap && !selectedAutomix && !selectedLyric && (
           <div className="insp-section">
             <button type="button" className="insp-heading insp-heading-btn" onClick={() => toggleSection('beatgrid')}>
               {collapsed['beatgrid'] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}

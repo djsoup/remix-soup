@@ -1,0 +1,857 @@
+namespace remix_core
+
+@derive(Eq, Show)
+pub struct VdjRawSongMapResult {
+    /// `"draft"`, `"vdj-database-xml"`, or `"vdj-extra-db"`
+    pub source: str = ""
+    /// `"scan-attr"` (VirtualDJ `<Scan SongMap="pos:code,...">`) or `"extra-db-json"` (`[[ms,"LABEL"],...]`)
+    pub format: str = ""
+    pub raw_data: str = ""
+    pub audio_sig: Option<str> = .None
+    pub db_path: Option<str> = .None
+    pub pending_sync: Option<bool> = .None
+}
+
+@derive(Eq, Show)
+pub struct LookupSongMapArgs {
+    pub file_path: Option<str> = .None
+    pub audio_sig: Option<str> = .None
+    pub edit_file_path: Option<str> = .None
+    pub skip_draft: bool = false
+}
+
+@derive(Eq, Show)
+pub struct SyncSongMapArgs {
+    pub file_path: Option<str> = .None
+    pub edit_file_path: Option<str> = .None
+    pub audio_sig: Option<str> = .None
+    pub song_map_attr: str = ""
+    pub draft_only: bool = false
+    pub force: bool = false
+}
+
+@derive(Eq, Show)
+pub struct SyncSongMapToVdjResult {
+    pub ok: bool = false
+    pub reason: Option<str> = .None
+    pub message: str = ""
+    pub db_path: Option<str> = .None
+    pub backup_path: Option<str> = .None
+    pub section_count: Option<u64> = .None
+}
+
+priv struct SongMapDraftMeta {
+    pub file_path: Option<str> = .None
+    pub edit_file_path: Option<str> = .None
+    pub audio_sig: Option<str> = .None
+    pub saved_at_ms: u64 = 0u64
+}
+
+priv struct PendingSongMapDraftItem {
+    pub txt_path: str
+    pub meta_path: str
+    pub file_path: str
+    pub edit_file_path: str
+    pub audio_sig: str
+    pub song_map_attr: str
+}
+
+// --- Draft Path Helpers ---
+
+pub fn song_map_drafts_dir(app_data_dir: str) -> str {
+    normalize_path_str(join_win_path(app_data_dir, "songmap-drafts"))
+}
+
+priv fn song_map_draft_txt_path(app_data_dir: str, key_seed: str) -> str needs { std.sys.Fs } {
+    let dir: str = song_map_drafts_dir(app_data_dir)
+    match (try std.sys.Fs.make_dir_all(dir)) {
+        .Ok(()) => {}
+        .Err(_) => {}
+    }
+    join_win_path(dir, "${draft_stem_for_key(key_seed)}.songmap.txt")
+}
+
+priv fn song_map_draft_meta_path(app_data_dir: str, key_seed: str) -> str needs { std.sys.Fs } {
+    let dir: str = song_map_drafts_dir(app_data_dir)
+    match (try std.sys.Fs.make_dir_all(dir)) {
+        .Ok(()) => {}
+        .Err(_) => {}
+    }
+    join_win_path(dir, "${draft_stem_for_key(key_seed)}.meta.json")
+}
+
+priv fn resolve_song_map_draft_key(file_path: str, audio_sig: str, edit_file_path: str) -> Option<str> {
+    if !file_path.trim().is_empty() {
+        return .Some("src:${normalize_path_str(file_path)}")
+    }
+    if !audio_sig.trim().is_empty() {
+        return .Some("sig:${audio_sig.trim()}")
+    }
+    if !edit_file_path.trim().is_empty() {
+        return .Some("edit:${normalize_path_str(edit_file_path)}")
+    }
+    .None
+}
+
+priv fn encode_song_map_draft_meta_json(meta: SongMapDraftMeta) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    if meta.file_path is .Some(v) { w.field_str("filePath", v) }
+    if meta.edit_file_path is .Some(v) { w.field_str("editFilePath", v) }
+    if meta.audio_sig is .Some(v) { w.field_str("audioSig", v) }
+    w.field_u64("savedAtMs", meta.saved_at_ms)
+    w.end_object()
+    w.finish()
+}
+
+priv fn parse_song_map_draft_meta_json(raw: str) -> Option<SongMapDraftMeta> {
+    let val: std.json.Value = match (try std.json.Value.parse(raw)) {
+        .Ok(v) => move v,
+        .Err(_) => return .None,
+    }
+    let file_path: Option<str> = match val.get_view("filePath") {
+        .Some(v) => match v.as_str_view() { .Some(s) => .Some(s.to_owned()), .None => .None },
+        .None => .None,
+    }
+    let edit_file_path: Option<str> = match val.get_view("editFilePath") {
+        .Some(v) => match v.as_str_view() { .Some(s) => .Some(s.to_owned()), .None => .None },
+        .None => .None,
+    }
+    let audio_sig: Option<str> = match val.get_view("audioSig") {
+        .Some(v) => match v.as_str_view() { .Some(s) => .Some(s.to_owned()), .None => .None },
+        .None => .None,
+    }
+    let saved_at_ms: u64 = match val.get_view("savedAtMs") {
+        .Some(v) => v.as_u64() ?? 0u64,
+        .None => 0u64,
+    }
+    .Some(SongMapDraftMeta {
+        file_path: move file_path
+        edit_file_path: move edit_file_path
+        audio_sig: move audio_sig
+        saved_at_ms
+    })
+}
+
+/// Counts non-silence sections in a VirtualDJ `<Scan SongMap="pos:code,...">` string (code != 13).
+pub fn count_song_map_sections(song_map_attr: str) -> u64 {
+    let count: u64 = 0u64
+    for token in song_map_attr.split(",") {
+        let trimmed: str = token.trim()
+        if trimmed.is_empty() { continue }
+        let Ok(colon) = (try trimmed.find(":")) else { continue }
+        let code_str: str = trimmed[(colon + 1u64)..].trim()
+        let code_opt: Option<u64> = try std.num.parse_u64(code_str)
+        if code_opt is .Some(code) {
+            if code != 13u64 {
+                count += 1u64
+            }
+        }
+    }
+    count
+}
+
+priv struct SongMapDraftTarget {
+    pub file_path: str
+    pub edit_file_path: str
+    pub audio_sig: str
+}
+
+priv fn save_pending_song_map_draft(
+    app_data_dir: str,
+    target: SongMapDraftTarget,
+    song_map_attr: str,
+) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    let clean: str = song_map_attr.trim()
+    if clean.is_empty() {
+        return .Err("No Song Map sections to save as draft.")
+    }
+    let .Some(key) = resolve_song_map_draft_key(target.file_path, target.audio_sig, target.edit_file_path) else {
+        return .Err("Could not determine a unique key for this Song Map draft.")
+    }
+    let txt_path: str = song_map_draft_txt_path(app_data_dir, key)
+    match (try write_text_file_atomic(txt_path, clean)) {
+        .Ok(()) => {}
+        .Err(err) => return .Err("Failed to write Song Map draft: ${err.kind}"),
+    }
+    let meta: SongMapDraftMeta = SongMapDraftMeta {
+        file_path: if !target.file_path.trim().is_empty() { .Some(normalize_path_str(target.file_path)) } else { .None }
+        edit_file_path: if !target.edit_file_path.trim().is_empty() { .Some(normalize_path_str(target.edit_file_path)) } else { .None }
+        audio_sig: if !target.audio_sig.trim().is_empty() { .Some(target.audio_sig.trim()) } else { .None }
+        saved_at_ms: wall_time_ms()
+    }
+    let meta_path: str = song_map_draft_meta_path(app_data_dir, key)
+    match (try write_text_file_atomic(meta_path, encode_song_map_draft_meta_json(meta))) {
+        .Ok(()) => .Ok(()),
+        .Err(err) => .Err("Failed to write Song Map draft metadata: ${err.kind}"),
+    }
+}
+
+priv fn clear_pending_song_map_drafts(
+    app_data_dir: str,
+    target: SongMapDraftTarget,
+) needs { std.sys.Fs } {
+    let keys: Vec<str> = []
+    if !target.file_path.trim().is_empty() {
+        keys.push("src:${normalize_path_str(target.file_path)}")
+    }
+    if !target.audio_sig.trim().is_empty() {
+        keys.push("sig:${target.audio_sig.trim()}")
+    }
+    if !target.edit_file_path.trim().is_empty() {
+        keys.push("edit:${normalize_path_str(target.edit_file_path)}")
+    }
+    for key in keys {
+        let tp: str = song_map_draft_txt_path(app_data_dir, key)
+        if is_file(tp) {
+            match (try std.sys.Fs.remove(tp)) { .Ok(()) => {}, .Err(_) => {} }
+        }
+        let mp: str = song_map_draft_meta_path(app_data_dir, key)
+        if is_file(mp) {
+            match (try std.sys.Fs.remove(mp)) { .Ok(()) => {}, .Err(_) => {} }
+        }
+    }
+}
+
+/// Counts pending Song Map drafts waiting to sync to VirtualDJ `database.xml`.
+pub fn count_pending_song_map_drafts(app_data_dir: str) -> u64 needs { std.sys.Fs } {
+    let dir: str = song_map_drafts_dir(app_data_dir)
+    let Ok(entries) = (try std.sys.Fs.list(dir)) else { return 0u64 }
+    let count: u64 = 0u64
+    for entry in entries {
+        if entry.name.ends_with(".songmap.txt") {
+            count += 1u64
+        }
+    }
+    count
+}
+
+// --- Legacy extra.db SongMap Query (Read-Only Fallback) ---
+
+/// Read-only query for a single track's legacy JSON Song Map in `extra.db` (`songmaps` table)
+/// by 18-byte `lid` BLOB using `bsqlite`.
+pub fn query_song_map_from_extra_db(extra_db_path: str, lid: [u8]) -> Option<str> needs { std.sys.Fs } {
+    let db: bsqlite.Database = match (try bsqlite.Database.open(extra_db_path)) {
+        .Ok(d) => move d,
+        .Err(_) => return .None,
+    }
+    defer bsqlite.Database.close(move db)
+
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.blob(lid)]
+    let rows = match (try db.query_params("SELECT v FROM songmaps WHERE lid = ?1 LIMIT 1", params)) {
+        .Ok(r) => move r,
+        .Err(_) => return .None,
+    }
+    if rows.is_empty() { return .None }
+    match rows.cell(0u64, 0u64) {
+        .Some(cell) => match cell.as_str() {
+            .Some(v) if !v.trim().is_empty() => .Some(move v),
+            _ => .None,
+        },
+        .None => .None,
+    }
+}
+
+// --- Lookup Song Map ---
+
+/// Looks up VirtualDJ Song Map data for a track with priority:
+/// 1. Pending AppData draft (unless `args.skip_draft` is true, and newer than `database.xml` or no VDJ entry)
+/// 2. VirtualDJ `database.xml` `<Scan ... SongMap="pos:code,..." />` (primary format in VDJ Build 9860+)
+/// 3. Legacy VirtualDJ `extra.db` `songmaps` table (`[[ms,"LABEL"],...]`, read-only via `bsqlite`)
+pub fn lookup_vdj_song_map(
+    mut cache: VdjLibraryCache,
+    app_data_dir: str,
+    args: LookupSongMapArgs,
+) -> Option<VdjRawSongMapResult> needs { std.sys.Fs, std.sys.Process } {
+    let file_path: str = (args.file_path ?? "").trim()
+    let edit_file_path: str = (args.edit_file_path ?? "").trim()
+    let initial_sig: str = (args.audio_sig ?? "").trim()
+
+    // Check database.xml <Scan SongMap="..."> (drive-prioritized)
+    let xml_song_map: Option<str> = .None
+    let xml_db_path: Option<str> = .None
+    let xml_db_mtime: u64 = 0u64
+    let audio_sig: str = initial_sig.clone()
+
+    if !file_path.is_empty() {
+        let normalized_target: str = normalize_path_str(file_path)
+        let target_drive: str = drive_tag_for_path(normalized_target)
+        let db_paths: Vec<str> = resolve_vdj_database_paths(mut cache, false)
+        db_paths.sort_by { a, b =>
+            let am: bool = drive_tag_for_path(a) == target_drive
+            let bm: bool = drive_tag_for_path(b) == target_drive
+            if am && !bm { .Less } else if !am && bm { .Greater } else { .Equal }
+        }
+        for db_path in db_paths {
+            let content_opt: Option<str> = try std.sys.Fs.read_text(db_path)
+            let .Some(content) = content_opt else { continue }
+            if lookup_in_xml_content(content, normalized_target) is .Some(found) {
+                if audio_sig.is_empty() {
+                    if found.audio_sig is .Some(sig) && !sig.is_empty() {
+                        audio_sig = sig.clone()
+                    }
+                }
+                if found.song_map is .Some(sm) && !sm.trim().is_empty() {
+                    xml_song_map = .Some(sm.trim())
+                    xml_db_path = .Some(db_path.clone())
+                    xml_db_mtime = file_mtime_ms(db_path)
+                }
+                break
+            }
+        }
+    }
+
+    // 1. Pending AppData draft (unless skip_draft == true, e.g. explicit "Reload VDJ Song Map")
+    if !args.skip_draft {
+        let draft_keys: Vec<str> = []
+        if !file_path.is_empty() { draft_keys.push("src:${normalize_path_str(file_path)}") }
+        if !audio_sig.is_empty() { draft_keys.push("sig:${audio_sig}") }
+        if !edit_file_path.is_empty() { draft_keys.push("edit:${normalize_path_str(edit_file_path)}") }
+
+        for key in draft_keys {
+            let tp: str = song_map_draft_txt_path(app_data_dir, key)
+            if is_file(tp) {
+                let raw_opt: Option<str> = try std.sys.Fs.read_text(tp)
+                if raw_opt is .Some(raw) {
+                    let trimmed: str = raw.trim()
+                    if !trimmed.is_empty() {
+                        let draft_mtime: u64 = file_mtime_ms(tp)
+                        if xml_song_map.is_none() || draft_mtime > xml_db_mtime + 1000u64 {
+                            return .Some(VdjRawSongMapResult {
+                                source: "draft"
+                                format: "scan-attr"
+                                raw_data: move trimmed
+                                audio_sig: if !audio_sig.is_empty() { .Some(audio_sig.clone()) } else { .None }
+                                db_path: .Some(move tp)
+                                pending_sync: .Some(true)
+                            })
+                        }
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Primary: database.xml <Scan SongMap="...">
+    if xml_song_map is .Some(sm) {
+        return .Some(VdjRawSongMapResult {
+            source: "vdj-database-xml"
+            format: "scan-attr"
+            raw_data: move sm
+            audio_sig: if !audio_sig.is_empty() { .Some(audio_sig.clone()) } else { .None }
+            db_path: move xml_db_path
+            pending_sync: .None
+        })
+    }
+
+    // 3. Legacy fallback: extra.db songmaps table (keyed by 18-byte AudioSig lid)
+    if !audio_sig.is_empty() {
+        if decode_vdj_audio_sig_to_lid(audio_sig) is .Some(lid) {
+            let db_paths: Vec<str> = resolve_vdj_database_paths(mut cache, false)
+            let prefer_drive: Option<str> = extract_drive_prefix(file_path)
+            let extra_dbs: Vec<str> = discover_vdj_extra_db_paths_from(db_paths, prefer_drive)
+            for ep in extra_dbs {
+                if query_song_map_from_extra_db(ep, lid) is .Some(raw_json) {
+                    return .Some(VdjRawSongMapResult {
+                        source: "vdj-extra-db"
+                        format: "extra-db-json"
+                        raw_data: move raw_json
+                        audio_sig: .Some(move audio_sig)
+                        db_path: .Some(ep.clone())
+                        pending_sync: .None
+                    })
+                }
+            }
+        }
+    }
+
+    .None
+}
+
+// --- XML In-Place Upsert for <Scan SongMap="..."> ---
+
+priv fn find_scan_tag_bounds(song_block: str) -> Option<(u64, u64)> {
+    let n: u64 = song_block.len()
+    loop (i: u64 = 0u64) {
+        if i + 5u64 >= n { break .None }
+        if song_block.byte(i) == '<' {
+            let b1: u8 = std.text.ascii_lower(song_block.byte(i + 1u64))
+            let b2: u8 = std.text.ascii_lower(song_block.byte(i + 2u64))
+            let b3: u8 = std.text.ascii_lower(song_block.byte(i + 3u64))
+            let b4: u8 = std.text.ascii_lower(song_block.byte(i + 4u64))
+            let b5: u8 = song_block.byte(i + 5u64)
+            if b1 == 's' && b2 == 'c' && b3 == 'a' && b4 == 'n'
+                && (std.text.is_ascii_space(b5) || b5 == '/' || b5 == '>') {
+                let end_gt: Option<u64> = loop (k: u64 = i + 5u64) {
+                    if k >= n { break .None }
+                    if song_block.byte(k) == '>' { break .Some(k) }
+                    continue(k + 1u64)
+                }
+                if end_gt is .Some(gt) {
+                    break .Some((i, gt + 1u64))
+                }
+                break .None
+            }
+        }
+        continue(i + 1u64)
+    }
+}
+
+priv fn is_xml_attr_ident_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '_' || b == ':' || b == '.' || b == '-'
+}
+
+priv fn find_songmap_attr_span(tag: str) -> Option<(u64, u64)> {
+    let n: u64 = tag.len()
+    let name: str = "songmap"
+    let nlen: u64 = 7u64
+    loop (i: u64 = 0u64) {
+        if i + nlen + 2u64 > n { break .None }
+        let matched: bool = for j in 0u64..nlen {
+            if std.text.ascii_lower(tag.byte(i + j)) != name.byte(j) {
+                break false
+            }
+        } else {
+            true
+        }
+        if matched {
+            let before_ok: bool = i == 0u64 || !is_xml_attr_ident_byte(tag.byte(i - 1u64))
+            let after: u64 = i + nlen
+            if before_ok && after + 1u64 < n && tag.byte(after) == '=' && tag.byte(after + 1u64) == '"' {
+                let val_start: u64 = after + 2u64
+                let val_end: Option<u64> = loop (k: u64 = val_start) {
+                    if k >= n { break .None }
+                    if tag.byte(k) == '"' { break .Some(k) }
+                    continue(k + 1u64)
+                }
+                if val_end is .Some(ve) {
+                    break .Some((i, ve + 1u64))
+                }
+            }
+        }
+        continue(i + 1u64)
+    }
+}
+
+priv fn update_scan_tag_song_map(scan_tag: str, escaped_song_map: str) -> str {
+    let new_attr: str = "SongMap=\"${escaped_song_map}\""
+    if find_songmap_attr_span(scan_tag) is .Some(span) {
+        return "${scan_tag[0u64..span.0]}${new_attr}${scan_tag[span.1..]}"
+    }
+    let n: u64 = scan_tag.len()
+    if n >= 2u64 && scan_tag.byte(n - 2u64) == '/' && scan_tag.byte(n - 1u64) == '>' {
+        let insert_at: u64 = loop (p: u64 = n - 2u64) {
+            if p == 0u64 || !std.text.is_ascii_space(scan_tag.byte(p - 1u64)) { break p }
+            continue(p - 1u64)
+        }
+        return "${scan_tag[0u64..insert_at]} ${new_attr} />"
+    }
+    if n >= 1u64 && scan_tag.byte(n - 1u64) == '>' {
+        return "${scan_tag[0u64..(n - 1u64)]} ${new_attr}>"
+    }
+    scan_tag.clone()
+}
+
+/// Pure helper that updates or inserts `<Scan ... SongMap="..." />` inside the `<Song>` entry
+/// matching `target_file_path` in a VirtualDJ `database.xml` string.
+/// Returns `.Some(updated_xml)` if the track was found, or `.None` if absent.
+pub fn upsert_song_map_in_database_xml_content(
+    xml: str,
+    target_file_path: str,
+    song_map_attr: str,
+) -> Option<str> {
+    let normalized: str = normalize_path_str(target_file_path)
+    let .Some(span) = find_song_block_range_in_xml(xml, normalized) else {
+        return .None
+    }
+    let song_start: u64 = span.0
+    let block_end: u64 = span.1
+    let is_self: bool = span.2
+    let block: str = xml[song_start..block_end].clone()
+    let escaped: str = escape_xml_attr(song_map_attr.trim())
+    let use_crlf: bool = xml.contains("\r\n")
+    let nl: str = if use_crlf { "\r\n" } else { "\n" }
+
+    let updated_block: str = if is_self {
+        // Expand self-closing <Song ... /> to <Song ...>\r\n  <Scan ... SongMap="..." />\r\n </Song>
+        let bn: u64 = block.len()
+        if bn < 2u64 { return .None }
+        let trim_end: u64 = loop (p: u64 = bn - 2u64) {
+            if p == 0u64 || !std.text.is_ascii_space(block.byte(p - 1u64)) { break p }
+            continue(p - 1u64)
+        }
+        "${block[0u64..trim_end]}>${nl}  <Scan Version=\"801\" SongMap=\"${escaped}\" />${nl} </Song>"
+    } else if find_scan_tag_bounds(block) is .Some(sc) {
+        let scan_tag: str = block[sc.0..sc.1].clone()
+        let next_scan: str = update_scan_tag_song_map(scan_tag, escaped)
+        "${block[0u64..sc.0]}${next_scan}${block[sc.1..]}"
+    } else {
+        // Insert a <Scan> tag right before </Song>
+        let bn: u64 = block.len()
+        if bn < 7u64 { return .None }
+        let close_pos: u64 = bn - 7u64
+        "${block[0u64..close_pos]}  <Scan Version=\"801\" SongMap=\"${escaped}\" />${nl} ${block[close_pos..]}"
+    }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(xml.len() + 128u64)
+    out.push_str(xml[0u64..song_start])
+    out.push_str(updated_block)
+    out.push_str(xml[block_end..])
+    match (try out.to_str()) {
+        .Ok(s) => .Some(move s),
+        .Err(_) => .None,
+    }
+}
+
+priv fn create_database_xml_backup(
+    db_path: str,
+    app_data_dir: str,
+) -> Result<str, str> needs { std.sys.Fs, std.sys.Clock } {
+    let backup_dir: str = normalize_path_str(join_win_path(app_data_dir, "database-xml-backups"))
+    match (try std.sys.Fs.make_dir_all(backup_dir)) {
+        .Ok(()) => {}
+        .Err(err) => return .Err("Failed to create backup directory: ${err.kind}"),
+    }
+    let prefix: str = "${drive_tag_for_path(db_path)}_database_"
+    let stamp: str = local_backup_timestamp()
+    let backup_path: str = join_win_path(backup_dir, "${prefix}${stamp}.xml.bak")
+    match (try std.sys.Fs.copy_file(db_path, backup_path)) {
+        .Ok(_) => {}
+        .Err(err) => return .Err("Failed to copy database.xml backup: ${err.kind}"),
+    }
+    prune_backups(backup_dir, prefix, ".xml.bak", 5u64)
+    .Ok(move backup_path)
+}
+
+// --- Sync Song Map to VirtualDJ database.xml ---
+
+/// Core implementation of `sync_song_map_to_vdj` with explicit `vdj_running` flag for deterministic testing.
+pub fn sync_song_map_to_vdj_with_options(
+    mut cache: VdjLibraryCache,
+    app_data_dir: str,
+    args: SyncSongMapArgs,
+    vdj_running: bool,
+) -> SyncSongMapToVdjResult needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let song_map_attr: str = args.song_map_attr.trim()
+    if song_map_attr.is_empty() {
+        return SyncSongMapToVdjResult {
+            ok: false
+            reason: .Some("empty")
+            message: "No Song Map sections to sync to VirtualDJ."
+        }
+    }
+
+    let file_path: str = (args.file_path ?? "").trim()
+    let edit_file_path: str = (args.edit_file_path ?? "").trim()
+    let audio_sig: str = (args.audio_sig ?? "").trim()
+    let sections: u64 = count_song_map_sections(song_map_attr)
+
+    if file_path.is_empty() {
+        return SyncSongMapToVdjResult {
+            ok: false
+            reason: .Some("no-track")
+            message: "No base audio track path available to sync Song Map."
+        }
+    }
+
+    let draft_target: SongMapDraftTarget = SongMapDraftTarget {
+        file_path: file_path.clone()
+        edit_file_path: edit_file_path.clone()
+        audio_sig: audio_sig.clone()
+    }
+
+    if args.draft_only {
+        match save_pending_song_map_draft(app_data_dir, draft_target, song_map_attr) {
+            .Ok(()) => {}
+            .Err(err) => return SyncSongMapToVdjResult {
+                ok: false
+                reason: .Some("error")
+                message: err
+            },
+        }
+        return SyncSongMapToVdjResult {
+            ok: true
+            reason: .Some("draft-saved")
+            message: "Saved ${sections} Song Map sections as pending draft."
+            section_count: .Some(sections)
+        }
+    }
+
+    if vdj_running && !args.force {
+        match save_pending_song_map_draft(app_data_dir, draft_target, song_map_attr) {
+            .Ok(()) => {}
+            .Err(err) => return SyncSongMapToVdjResult {
+                ok: false
+                reason: .Some("error")
+                message: err
+            },
+        }
+        return SyncSongMapToVdjResult {
+            ok: false
+            reason: .Some("vdj-running")
+            message: "VirtualDJ is running — Song Map draft saved in Blood Soup. Close VirtualDJ to sync safely, or use Force Sync."
+            section_count: .Some(sections)
+        }
+    }
+
+    let normalized_target: str = normalize_path_str(file_path)
+    let target_drive: str = drive_tag_for_path(normalized_target)
+    let db_paths: Vec<str> = resolve_vdj_database_paths(mut cache, false)
+    db_paths.sort_by { a, b =>
+        let am: bool = drive_tag_for_path(a) == target_drive
+        let bm: bool = drive_tag_for_path(b) == target_drive
+        if am && !bm { .Less } else if !am && bm { .Greater } else { .Equal }
+    }
+
+    if db_paths.is_empty() {
+        let _ = save_pending_song_map_draft(app_data_dir, draft_target, song_map_attr)
+        return SyncSongMapToVdjResult {
+            ok: false
+            reason: .Some("no-db")
+            message: "Could not locate a VirtualDJ database.xml on your drives. Song Map draft saved locally."
+            section_count: .Some(sections)
+        }
+    }
+
+    let target_db_opt: Option<str> = .None
+    let updated_xml_opt: Option<str> = .None
+    for db_path in db_paths {
+        let content_opt: Option<str> = try std.sys.Fs.read_text(db_path)
+        let .Some(xml) = content_opt else { continue }
+        if upsert_song_map_in_database_xml_content(xml, normalized_target, song_map_attr) is .Some(next_xml) {
+            target_db_opt = .Some(db_path.clone())
+            updated_xml_opt = .Some(move next_xml)
+            break
+        }
+    }
+
+    let .Some(target_db_path) = target_db_opt else {
+        let _ = save_pending_song_map_draft(app_data_dir, draft_target, song_map_attr)
+        return SyncSongMapToVdjResult {
+            ok: false
+            reason: .Some("not-in-db")
+            message: "Track was not found in VirtualDJ database.xml yet — load it in VirtualDJ once, then sync Song Map."
+            section_count: .Some(sections)
+        }
+    }
+    let .Some(updated_xml) = updated_xml_opt else {
+        return SyncSongMapToVdjResult {
+            ok: false
+            reason: .Some("error")
+            message: "Failed to build updated database.xml payload."
+        }
+    }
+
+    let backup_path: str = match create_database_xml_backup(target_db_path, app_data_dir) {
+        .Ok(bp) => move bp,
+        .Err(err) => return SyncSongMapToVdjResult {
+            ok: false
+            reason: .Some("error")
+            message: "Could not create database.xml safety backup: ${err}"
+            db_path: .Some(move target_db_path)
+        },
+    }
+
+    match (try write_text_file_atomic(target_db_path, updated_xml)) {
+        .Ok(()) => {}
+        .Err(err) => return SyncSongMapToVdjResult {
+            ok: false
+            reason: .Some("error")
+            message: "Failed to write database.xml (backup preserved): ${err.kind}"
+            db_path: .Some(move target_db_path)
+            backup_path: .Some(move backup_path)
+        },
+    }
+
+    // Invalidate cached track metadata so subsequent lookups immediately see the updated SongMap
+    let cache_key: str = std.text.ascii_lower_str(normalized_target)
+    let _ = cache.track_meta.remove(cache_key)
+    clear_pending_song_map_drafts(app_data_dir, draft_target)
+
+    SyncSongMapToVdjResult {
+        ok: true
+        reason: .None
+        message: "Synced ${sections} Song Map sections to VirtualDJ database.xml"
+        db_path: .Some(move target_db_path)
+        backup_path: .Some(move backup_path)
+        section_count: .Some(sections)
+    }
+}
+
+/// Live entry point for syncing a Song Map to VirtualDJ `database.xml`.
+pub fn sync_song_map_to_vdj(
+    mut cache: VdjLibraryCache,
+    app_data_dir: str,
+    args: SyncSongMapArgs,
+) -> SyncSongMapToVdjResult needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let running: bool = is_virtual_dj_running()
+    sync_song_map_to_vdj_with_options(mut cache, app_data_dir, args, running)
+}
+
+/// Batch-syncs all pending Song Map drafts in `<app_data_dir>/songmap-drafts/` to VirtualDJ `database.xml`.
+pub fn sync_all_pending_song_map_drafts_with_options(
+    mut cache: VdjLibraryCache,
+    app_data_dir: str,
+    vdj_running: bool,
+) -> BatchSyncDraftsResult needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if vdj_running {
+        return BatchSyncDraftsResult {
+            ok: false
+            reason: .Some("vdj-running")
+            message: "Close VirtualDJ first so database.xml is not overwritten while open, then click Sync Drafts."
+        }
+    }
+
+    let dir: str = song_map_drafts_dir(app_data_dir)
+    let Ok(entries) = (try std.sys.Fs.list(dir)) else {
+        return BatchSyncDraftsResult {
+            ok: true
+            message: "No pending Song Map drafts to sync."
+        }
+    }
+
+    let items: Vec<PendingSongMapDraftItem> = []
+    for entry in entries {
+        if !entry.name.ends_with(".songmap.txt") { continue }
+        let stem_len: u64 = entry.name.len() - 12u64
+        let stem: str = entry.name[0u64..stem_len].clone()
+        let txt_path: str = join_win_path(dir, entry.name)
+        let meta_path: str = join_win_path(dir, "${stem}.meta.json")
+        let raw_map_opt: Option<str> = try std.sys.Fs.read_text(txt_path)
+        let .Some(raw_map) = raw_map_opt else { continue }
+        let clean_map: str = raw_map.trim()
+        if clean_map.is_empty() { continue }
+        let meta_raw_opt: Option<str> = try std.sys.Fs.read_text(meta_path)
+        let meta_opt: Option<SongMapDraftMeta> = match meta_raw_opt {
+            .Some(mraw) => parse_song_map_draft_meta_json(mraw),
+            .None => .None,
+        }
+        let fp: str = match meta_opt {
+            .Some(m) => (m.file_path ?? "").clone(),
+            .None => "",
+        }
+        let efp: str = match meta_opt {
+            .Some(m) => (m.edit_file_path ?? "").clone(),
+            .None => "",
+        }
+        let sig: str = match meta_opt {
+            .Some(m) => (m.audio_sig ?? "").clone(),
+            .None => "",
+        }
+        items.push(PendingSongMapDraftItem {
+            txt_path: move txt_path
+            meta_path: move meta_path
+            file_path: move fp
+            edit_file_path: move efp
+            audio_sig: move sig
+            song_map_attr: move clean_map
+        })
+    }
+
+    if items.is_empty() {
+        return BatchSyncDraftsResult {
+            ok: true
+            message: "No pending Song Map drafts to sync."
+        }
+    }
+
+    let synced_count: u64 = 0u64
+    let skipped_count: u64 = 0u64
+    let failed_count: u64 = 0u64
+    let backup_paths: Vec<str> = []
+    let seen_backups: Set<str> = Set.new()
+
+    for item in items {
+        if item.file_path.trim().is_empty() {
+            skipped_count += 1u64
+            continue
+        }
+        let res: SyncSongMapToVdjResult = sync_song_map_to_vdj_with_options(
+            mut cache,
+            app_data_dir,
+            SyncSongMapArgs {
+                file_path: .Some(item.file_path.clone())
+                edit_file_path: if !item.edit_file_path.is_empty() { .Some(item.edit_file_path.clone()) } else { .None }
+                audio_sig: if !item.audio_sig.is_empty() { .Some(item.audio_sig.clone()) } else { .None }
+                song_map_attr: item.song_map_attr.clone()
+                draft_only: false
+                force: false
+            },
+            false,
+        )
+        if res.ok {
+            synced_count += 1u64
+            if res.backup_path is .Some(bp) {
+                let bkey: str = std.text.ascii_lower_str(bp)
+                if seen_backups.insert(move bkey) {
+                    backup_paths.push(move bp)
+                }
+            }
+            if is_file(item.txt_path) {
+                match (try std.sys.Fs.remove(item.txt_path)) { .Ok(()) => {}, .Err(_) => {} }
+            }
+            if is_file(item.meta_path) {
+                match (try std.sys.Fs.remove(item.meta_path)) { .Ok(()) => {}, .Err(_) => {} }
+            }
+        } else if res.reason == .Some("not-in-db") || res.reason == .Some("no-db") {
+            skipped_count += 1u64
+        } else {
+            failed_count += 1u64
+        }
+    }
+
+    let ok_flag: bool = synced_count > 0u64 || (failed_count == 0u64 && skipped_count == 0u64)
+    let msg: str = "Synced ${synced_count} Song Map draft(s) to VirtualDJ database.xml"
+    if skipped_count > 0u64 {
+        msg.push(" (${skipped_count} skipped)")
+    }
+    if failed_count > 0u64 {
+        msg.push(" (${failed_count} failed)")
+    }
+    BatchSyncDraftsResult {
+        ok: ok_flag
+        reason: if ok_flag { .None } else { .Some("partial-or-failed") }
+        synced_count
+        skipped_no_sig_count: skipped_count
+        failed_count
+        message: move msg
+        backup_paths: move backup_paths
+    }
+}
+
+pub fn sync_all_pending_song_map_drafts(
+    mut cache: VdjLibraryCache,
+    app_data_dir: str,
+) -> BatchSyncDraftsResult needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let running: bool = is_virtual_dj_running()
+    sync_all_pending_song_map_drafts_with_options(mut cache, app_data_dir, running)
+}
+
+// --- JSON Encoders ---
+
+pub fn encode_vdj_raw_song_map_result_json(res: VdjRawSongMapResult) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("source", res.source)
+    w.field_str("format", res.format)
+    w.field_str("rawData", res.raw_data)
+    if res.audio_sig is .Some(v) { w.field_str("audioSig", v) }
+    if res.db_path is .Some(v) { w.field_str("dbPath", v) }
+    if res.pending_sync is .Some(v) { w.field_bool("pendingSync", v) }
+    w.end_object()
+    w.finish()
+}
+
+pub fn encode_sync_song_map_result_json(res: SyncSongMapToVdjResult) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_bool("ok", res.ok)
+    if res.reason is .Some(v) { w.field_str("reason", v) }
+    w.field_str("message", res.message)
+    if res.db_path is .Some(v) { w.field_str("dbPath", v) }
+    if res.backup_path is .Some(v) { w.field_str("backupPath", v) }
+    if res.section_count is .Some(v) { w.field_u64("sectionCount", v) }
+    w.end_object()
+    w.finish()
+}

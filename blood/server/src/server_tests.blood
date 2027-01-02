@@ -444,6 +444,37 @@ test "server: Stage 1B RPC endpoints over isolated TempDir database.xml and extr
         let (st8, b8) = handle_rpc("sync_all_pending_lyric_drafts", "{}", state)
         assert st8 == 200u16
         assert b8.contains("\"ok\":false")
+
+        // 7. sync_song_map_to_vdj (draftOnly: true) + count_pending_song_map_drafts + lookup_vdj_song_map
+        let w_sm: std.json.Writer = std.json.Writer.new()
+        w_sm.begin_object()
+        w_sm.key("args")
+        w_sm.begin_object()
+        w_sm.field_str("filePath", track1)
+        w_sm.field_str("audioSig", sig1)
+        w_sm.field_str("songMapAttr", "0:0,16:9,32:8,64:1")
+        w_sm.field_bool("draftOnly", true)
+        w_sm.end_object()
+        w_sm.end_object()
+        let (st9, b9) = handle_rpc("sync_song_map_to_vdj", w_sm.finish(), state)
+        assert st9 == 200u16
+        assert b9.contains("\"reason\":\"draft-saved\"")
+
+        let (st10, b10) = handle_rpc("count_pending_song_map_drafts", "{}", state)
+        assert st10 == 200u16
+        assert b10 == "1"
+
+        let w_smlu: std.json.Writer = std.json.Writer.new()
+        w_smlu.begin_object()
+        w_smlu.key("args")
+        w_smlu.begin_object()
+        w_smlu.field_str("filePath", track1)
+        w_smlu.end_object()
+        w_smlu.end_object()
+        let (st11, b11) = handle_rpc("lookup_vdj_song_map", w_smlu.finish(), state)
+        assert st11 == 200u16
+        assert b11.contains("\"source\":\"draft\"")
+        assert b11.contains("0:0,16:9,32:8,64:1")
     }
 }
 

@@ -1,28 +1,68 @@
-import type { AudioEditClip, SongPhaseKind, SongPhaseMarker } from './types';
+import type { AudioEditClip, SongMapKind, SongMapMarker } from './types';
 
-export interface SongPhasePresetDef {
-  kind: SongPhaseKind;
+export interface SongMapPresetDef {
+  kind: SongMapKind;
   label: string;
+  /** Exact VirtualDJ numeric section code stored in `<Scan SongMap="pos:code,..." />` */
+  vdjCode: number;
+  /** Exact uppercase label stored in legacy VirtualDJ `extra.db` `songmaps` JSON */
+  vdjLabel: string;
   /** UI hex color */
   color: string;
-  /** Exact VirtualDJ 32-bit ARGB decimal color string (matching VDJ database.xml) */
+  /** Exact VirtualDJ 32-bit ARGB decimal color string (matching VDJ `database.xml`) */
   vdjColor: string;
 }
 
-export const SONG_PHASE_PRESETS: SongPhasePresetDef[] = [
-  { kind: 'intro', label: 'Intro', color: '#4a86e6', vdjColor: '4283074278' },
-  { kind: 'verse', label: 'Verse', color: '#22c55e', vdjColor: '4278255360' },
-  { kind: 'build', label: 'Build', color: '#f97316', vdjColor: '4294537984' },
-  { kind: 'chorus', label: 'Chorus', color: '#ef4444', vdjColor: '4294901760' },
-  { kind: 'drop', label: 'Drop', color: '#ec4899', vdjColor: '4293675161' },
-  { kind: 'breakdown', label: 'Breakdown', color: '#eab308', vdjColor: '4294967040' },
-  { kind: 'bridge', label: 'Bridge', color: '#a855f7', vdjColor: '4289222135' },
-  { kind: 'outro', label: 'Outro', color: '#4a86e6', vdjColor: '4283074278' },
-  { kind: 'custom', label: 'Section', color: '#38bdf8', vdjColor: '4281908728' },
+/**
+ * VirtualDJ Build 9860+ native SongMap section table (all 13 musical section types;
+ * code 13 = Silence/End is filtered on import and emitted on export as track bookends).
+ */
+export const VDJ_SONG_MAP_SILENCE_CODE = 13;
+
+export const SONG_MAP_PRESETS: SongMapPresetDef[] = [
+  { kind: 'intro', label: 'Intro', vdjCode: 0, vdjLabel: 'INTRO', color: '#4a86e6', vdjColor: '4283074278' },
+  { kind: 'verse', label: 'Verse', vdjCode: 9, vdjLabel: 'VERSE', color: '#22c55e', vdjColor: '4278255360' },
+  { kind: 'prechorus', label: 'Pre-Chorus', vdjCode: 6, vdjLabel: 'PRE-CHORUS', color: '#14b8a6', vdjColor: '4279548070' },
+  { kind: 'chorus', label: 'Chorus', vdjCode: 8, vdjLabel: 'CHORUS', color: '#ef4444', vdjColor: '4294901760' },
+  { kind: 'postchorus', label: 'Post-Chorus', vdjCode: 7, vdjLabel: 'POST-CHORUS', color: '#f43f5e', vdjColor: '4294197086' },
+  { kind: 'buildup', label: 'Buildup', vdjCode: 2, vdjLabel: 'BUILDUP', color: '#f97316', vdjColor: '4294537984' },
+  { kind: 'drop', label: 'Drop', vdjCode: 3, vdjLabel: 'DROP', color: '#ec4899', vdjColor: '4293675161' },
+  { kind: 'groove', label: 'Groove', vdjCode: 4, vdjLabel: 'GROOVE', color: '#06b6d4', vdjColor: '4278629844' },
+  { kind: 'breakdown', label: 'Breakdown', vdjCode: 5, vdjLabel: 'BREAKDOWN', color: '#eab308', vdjColor: '4294967040' },
+  { kind: 'break', label: 'Break', vdjCode: 11, vdjLabel: 'BREAK', color: '#f59e0b', vdjColor: '4294286859' },
+  { kind: 'bridge', label: 'Bridge', vdjCode: 10, vdjLabel: 'BRIDGE', color: '#a855f7', vdjColor: '4289222135' },
+  { kind: 'instrumental', label: 'Instrumental', vdjCode: 12, vdjLabel: 'INSTRUMENTAL', color: '#6366f1', vdjColor: '4284704497' },
+  { kind: 'outro', label: 'Outro', vdjCode: 1, vdjLabel: 'OUTRO', color: '#4a86e6', vdjColor: '4283074278' },
+  { kind: 'custom', label: 'Section', vdjCode: 12, vdjLabel: 'INSTRUMENTAL', color: '#38bdf8', vdjColor: '4281908728' },
 ];
 
-export function getSongPhasePreset(kind: SongPhaseKind): SongPhasePresetDef {
-  return SONG_PHASE_PRESETS.find((p) => p.kind === kind) ?? SONG_PHASE_PRESETS[0];
+export const VDJ_SONG_MAP_CODE_TO_KIND: Record<number, SongMapKind> = {
+  0: 'intro',
+  1: 'outro',
+  2: 'buildup',
+  3: 'drop',
+  4: 'groove',
+  5: 'breakdown',
+  6: 'prechorus',
+  7: 'postchorus',
+  8: 'chorus',
+  9: 'verse',
+  10: 'bridge',
+  11: 'break',
+  12: 'instrumental',
+};
+
+export function getSongMapPreset(kind: SongMapKind): SongMapPresetDef {
+  return SONG_MAP_PRESETS.find((p) => p.kind === kind) ?? SONG_MAP_PRESETS[0];
+}
+
+export function vdjCodeToSongMapKind(code: number): SongMapKind | null {
+  if (code === VDJ_SONG_MAP_SILENCE_CODE) return null;
+  return VDJ_SONG_MAP_CODE_TO_KIND[code] ?? 'custom';
+}
+
+export function songMapKindToVdjCode(kind: SongMapKind): number {
+  return getSongMapPreset(kind).vdjCode;
 }
 
 /**
@@ -53,21 +93,31 @@ export function vdjArgbToHex(vdjColor?: string): string | null {
 }
 
 /**
- * Maps a VirtualDJ Remix POI name (e.g., "Chorus 2", "Break 1", "Intro") to a SongPhaseKind.
+ * Maps a VirtualDJ Song Map label or Remix POI name (e.g. "Chorus 2", "PRE-CHORUS", "Break 1", "Groove")
+ * to a `SongMapKind`.
  */
-export function inferSongPhaseKind(name?: string): SongPhaseKind {
+export function inferSongMapKind(name?: string): SongMapKind {
   const lower = (name ?? '').trim().toLowerCase();
   if (!lower) return 'custom';
   if (lower.startsWith('intro')) return 'intro';
   if (lower.startsWith('outro')) return 'outro';
+  if (lower.startsWith('pre-chorus') || lower.startsWith('prechorus') || lower.startsWith('pre chorus')) {
+    return 'prechorus';
+  }
+  if (lower.startsWith('post-chorus') || lower.startsWith('postchorus') || lower.startsWith('post chorus')) {
+    return 'postchorus';
+  }
   if (lower.startsWith('verse')) return 'verse';
   if (lower.startsWith('chorus') || lower.startsWith('hook')) return 'chorus';
-  if (lower.startsWith('drop')) return 'drop';
-  if (lower.startsWith('build') || lower.startsWith('pre-chorus') || lower.startsWith('prechorus')) {
-    return 'build';
+  if (lower.startsWith('buildup') || lower.startsWith('build-up') || lower.startsWith('build')) {
+    return 'buildup';
   }
-  if (lower.startsWith('break')) return 'breakdown';
+  if (lower.startsWith('drop')) return 'drop';
+  if (lower.startsWith('groove')) return 'groove';
+  if (lower.startsWith('breakdown') || lower.startsWith('break down')) return 'breakdown';
+  if (lower.startsWith('break')) return 'break';
   if (lower.startsWith('bridge')) return 'bridge';
+  if (lower.startsWith('instrumental') || lower.startsWith('solo')) return 'instrumental';
   if (lower.startsWith('end break')) return 'chorus';
   return 'custom';
 }
@@ -76,10 +126,9 @@ export function inferSongPhaseKind(name?: string): SongPhaseKind {
  * Produces a nice UI display hex color from VirtualDJ's ARGB color (softening pure neon 0xFF00FF00/0xFFFF0000
  * slightly for readability while preserving exact VirtualDJ ARGB value on export).
  */
-export function displayColorForPhase(kind: SongPhaseKind, vdjColor?: string): string {
-  const preset = getSongPhasePreset(kind);
+export function displayColorForSongMap(kind: SongMapKind, vdjColor?: string): string {
+  const preset = getSongMapPreset(kind);
   if (!vdjColor) return preset.color;
-  // If the stored ARGB matches one of VirtualDJ's canonical primary colors, return our crisp studio swatch
   if (vdjColor === '4278255360') return '#22c55e';
   if (vdjColor === '4294901760') return '#ef4444';
   if (vdjColor === '4294967040') return '#eab308';
@@ -98,7 +147,7 @@ export function resolveVdjCueColor(cue: {
 }): string {
   const type = (cue.type || 'cue').toLowerCase();
   if (type === 'remix') {
-    return displayColorForPhase(inferSongPhaseKind(cue.name), cue.color);
+    return displayColorForSongMap(inferSongMapKind(cue.name), cue.color);
   }
   const parsed = vdjArgbToHex(cue.color);
   if (parsed) return parsed;
@@ -125,19 +174,159 @@ export function getContrastTextColor(hex: string): '#0b101a' | '#ffffff' {
 }
 
 /**
- * Auto-numbers repeated phase labels cleanly (e.g. Verse, Verse 2, Chorus, Chorus 2).
+ * Auto-numbers repeated Song Map labels cleanly (e.g. Verse, Verse 2, Chorus, Chorus 2).
  */
-export function nextPhaseNameForKind(
-  kind: SongPhaseKind,
-  existing: SongPhaseMarker[]
+export function nextSongMapNameForKind(
+  kind: SongMapKind,
+  existing: SongMapMarker[]
 ): string {
-  const preset = getSongPhasePreset(kind);
+  const preset = getSongMapPreset(kind);
   if (kind === 'intro' || kind === 'outro') return preset.label;
   const count = existing.filter((p) => p.kind === kind).length;
   return count === 0 ? preset.label : `${preset.label} ${count + 1}`;
 }
 
-export interface DetectSongPhasesParams {
+function buildNumberedSongMapMarkers(
+  entries: Array<{ pos: number; kind: SongMapKind }>,
+  createId?: () => string
+): SongMapMarker[] {
+  const sorted = [...entries].sort((a, b) => a.pos - b.pos);
+  const counts = new Map<SongMapKind, number>();
+  const markers: SongMapMarker[] = [];
+
+  for (let i = 0; i < sorted.length; i++) {
+    const { pos, kind } = sorted[i];
+    const preset = getSongMapPreset(kind);
+    let name: string;
+    if (kind === 'intro' || kind === 'outro') {
+      name = preset.label;
+    } else {
+      const nextCount = (counts.get(kind) ?? 0) + 1;
+      counts.set(kind, nextCount);
+      name = nextCount === 1 ? preset.label : `${preset.label} ${nextCount}`;
+    }
+    markers.push({
+      id: createId ? createId() : `sm_${i + 1}`,
+      kind,
+      name,
+      pos: Math.max(0, pos),
+      color: preset.color,
+      vdjColor: preset.vdjColor,
+    });
+  }
+  return markers;
+}
+
+/**
+ * Parses VirtualDJ's native `<Scan ... SongMap="0:13,1.1101:0,30.381:9,..." />` attribute
+ * into `SongMapMarker[]`. Strips Silence/End (`code === 13`) markers and optionally unmaps
+ * edited `.vdjedit` timestamps back to source-audio timestamps.
+ */
+export function parseVdjScanSongMap(
+  rawAttr: string,
+  options?: {
+    mapPos?: (pos: number) => number;
+    createId?: () => string;
+  }
+): SongMapMarker[] {
+  if (!rawAttr || !rawAttr.trim()) return [];
+  const entries: Array<{ pos: number; kind: SongMapKind }> = [];
+
+  for (const rawToken of rawAttr.split(',')) {
+    const token = rawToken.trim();
+    if (!token) continue;
+    const colonIdx = token.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const posNum = Number(token.slice(0, colonIdx).trim());
+    const codeNum = Number(token.slice(colonIdx + 1).trim());
+    if (!Number.isFinite(posNum) || !Number.isFinite(codeNum)) continue;
+    const kind = vdjCodeToSongMapKind(Math.round(codeNum));
+    if (!kind) continue; // skip code 13 (Silence / End)
+    const clampedPos = Math.max(0, posNum);
+    const mappedPos = options?.mapPos ? options.mapPos(clampedPos) : clampedPos;
+    entries.push({ pos: mappedPos, kind });
+  }
+
+  return buildNumberedSongMapMarkers(entries, options?.createId);
+}
+
+/**
+ * Parses legacy VirtualDJ `extra.db` `songmaps` JSON (`[[-70,"INTRO"],[22155,"DROP"],...]`)
+ * into `SongMapMarker[]`, clamping any slight negative leading millisecond offset to `0`.
+ */
+export function parseVdjExtraDbSongMap(
+  rawJson: string,
+  createId?: () => string
+): SongMapMarker[] {
+  if (!rawJson || !rawJson.trim()) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+
+  const entries: Array<{ pos: number; kind: SongMapKind }> = [];
+  for (const item of parsed) {
+    if (!Array.isArray(item) || item.length < 2) continue;
+    const ms = Number(item[0]);
+    const rawLabel = typeof item[1] === 'string' ? item[1].trim() : '';
+    if (!Number.isFinite(ms) || !rawLabel) continue;
+    if (rawLabel.toUpperCase() === 'SILENCE' || rawLabel.toUpperCase() === 'END') continue;
+    entries.push({
+      pos: Math.max(0, ms / 1000),
+      kind: inferSongMapKind(rawLabel),
+    });
+  }
+
+  return buildNumberedSongMapMarkers(entries, createId);
+}
+
+function formatSongMapSeconds(sec: number): string {
+  const safe = Math.max(0, sec);
+  if (Math.abs(safe) < 1e-6) return '0';
+  return Number(safe.toFixed(5)).toString();
+}
+
+/**
+ * Serializes `SongMapMarker[]` into VirtualDJ's native `<Scan SongMap="pos:code,..." />` attribute.
+ * Emits leading `0:13` if the first section starts after `0.05s` and trailing `<duration>:13` when
+ * `durationSec` extends past the last section.
+ */
+export function serializeVdjScanSongMap(
+  markers: SongMapMarker[],
+  durationSec?: number
+): string {
+  if (!markers || markers.length === 0) return '';
+  const sorted = [...markers]
+    .filter((m) => Number.isFinite(m.pos))
+    .sort((a, b) => a.pos - b.pos);
+  if (sorted.length === 0) return '';
+
+  const pairs: string[] = [];
+  const firstPos = Math.max(0, sorted[0].pos);
+  if (firstPos > 0.05) {
+    pairs.push(`0:${VDJ_SONG_MAP_SILENCE_CODE}`);
+  }
+
+  let lastWrittenPos = -Infinity;
+  for (const m of sorted) {
+    const pos = Math.max(0, m.pos);
+    if (Math.abs(pos - lastWrittenPos) <= 0.02) continue;
+    lastWrittenPos = pos;
+    const code = songMapKindToVdjCode(m.kind);
+    pairs.push(`${formatSongMapSeconds(pos)}:${code}`);
+  }
+
+  if (durationSec && Number.isFinite(durationSec) && durationSec > lastWrittenPos + 0.05) {
+    pairs.push(`${formatSongMapSeconds(durationSec)}:${VDJ_SONG_MAP_SILENCE_CODE}`);
+  }
+
+  return pairs.join(',');
+}
+
+export interface DetectSongMapsParams {
   peaks: Float32Array;
   peaksPerSec: number;
   duration: number;
@@ -171,14 +360,14 @@ function mergeCutRanges(audioEdits?: AudioEditClip[]): Array<{ start: number; en
 }
 
 /**
- * Algoriddim djay-inspired structural phrase analyzer.
+ * Offline structural waveform analyzer (fallback for tracks without a VirtualDJ Song Map).
  * Segments the track onto exact 4-bar / 8-bar DJ phrase boundaries using waveform energy,
- * dynamic punch, bar-to-bar novelty, and optional vocal stem presence, labeling sections as
- * Intro, Verse, Build, Chorus, Breakdown, and Outro.
+ * bar-to-bar novelty, and optional vocal stem presence, labeling sections as
+ * Intro, Verse, Buildup, Chorus, Breakdown, and Outro.
  */
-export function detectSongPhasesFromWaveform(
-  params: DetectSongPhasesParams
-): SongPhaseMarker[] {
+export function detectSongMapsFromWaveform(
+  params: DetectSongMapsParams
+): SongMapMarker[] {
   const {
     peaks,
     peaksPerSec,
@@ -193,7 +382,6 @@ export function detectSongPhasesFromWaveform(
 
   const safeBeat = beatDuration > 0.2 && beatDuration < 1.5 ? beatDuration : 0.5;
   const barSec = safeBeat * 4;
-  // Snap phrase grid anchor cleanly to the first non-negative beatgrid bar
   let gridStart = phase % barSec;
   if (gridStart < 0) gridStart += barSec;
   if (gridStart > barSec * 0.5) gridStart = Math.max(0, gridStart - barSec);
@@ -201,8 +389,6 @@ export function detectSongPhasesFromWaveform(
   const totalRawBars = Math.max(4, Math.floor((duration - gridStart) / barSec));
   const cutRanges = mergeCutRanges(params.audioEdits);
 
-  // Build ordered list of AUDIBLE bars (skipping any bars inside Track Cleaner <cut> regions)
-  // so 100% of detected Song Phases land on audible music and survive .vdjedit export!
   const audibleBars: Array<{
     sourcePos: number;
     energy: number;
@@ -223,7 +409,6 @@ export function detectSongPhasesFromWaveform(
       continue;
     }
 
-    // If the bar's start sits slightly inside a cut that ended right before tMid, clamp to cut exit
     let barPos = t0;
     const overlappingCut = cutRanges.find((c) => barPos > c.start + 0.005 && barPos < c.end - 0.005);
     if (overlappingCut) {
@@ -267,10 +452,10 @@ export function detectSongPhasesFromWaveform(
 
   const totalBars = audibleBars.length;
   if (totalBars < 4) {
-    const intro = getSongPhasePreset('intro');
+    const intro = getSongMapPreset('intro');
     return [
       {
-        id: params.createId ? params.createId() : 'phase_1',
+        id: params.createId ? params.createId() : 'sm_1',
         kind: 'intro',
         name: 'Intro',
         pos: audibleBars[0]?.sourcePos ?? gridStart,
@@ -280,7 +465,6 @@ export function detectSongPhasesFromWaveform(
     ];
   }
 
-  // Normalize energies 0..1 across audible bars
   const barEnergy = new Float32Array(totalBars);
   const barVocal = new Float32Array(totalBars);
   for (let b = 0; b < totalBars; b++) {
@@ -288,9 +472,8 @@ export function detectSongPhasesFromWaveform(
     barVocal[b] = vocalPeaks ? audibleBars[b].vocal / maxVocal : 0;
   }
 
-  // Group into 4-bar blocks (16 beats — standard DJ phrase grid!)
   const phraseBars = totalBars >= 48 ? 8 : 4;
-  const stepBars = 4; // evaluate candidate boundaries every 4 bars (16 beats)
+  const stepBars = 4;
   const blockNovelty: Array<{ bar: number; score: number }> = [];
 
   for (let b = stepBars; b <= totalBars - stepBars; b += stepBars) {
@@ -310,7 +493,6 @@ export function detectSongPhasesFromWaveform(
     leftV /= win;
     rightV /= win;
 
-    // Novelty = energy jump + vocal presence shift + subtle preference for 8-bar multiples
     const energyDelta = Math.abs(rightE - leftE);
     const vocalDelta = vocalPeaks ? Math.abs(rightV - leftV) * 0.45 : 0;
     const bar8Bonus = b % 8 === 0 ? 1.18 : 0.92;
@@ -320,12 +502,10 @@ export function detectSongPhasesFromWaveform(
     });
   }
 
-  // Pick strong structural boundaries with minimum spacing of 8 bars (or 4 bars on short/cut tracks)
   const minGapBars = totalBars >= 40 ? 8 : 4;
   const targetSections = Math.max(4, Math.min(9, Math.round(totalBars / (totalBars >= 64 ? 14 : 10))));
   const boundaries: number[] = [0];
 
-  // Always seed structural boundaries right where audio resumes after a Track Cleaner <cut>
   for (let b = 1; b < totalBars; b++) {
     if (audibleBars[b].isCutResume) {
       const tooClose = boundaries.some((prev) => Math.abs(prev - b) < 2);
@@ -348,7 +528,6 @@ export function detectSongPhasesFromWaveform(
 
   boundaries.sort((a, b) => a - b);
 
-  // Fill any overly long untouched stretch (> 24 bars) cleanly at an 8-bar midpoint
   const refinedBounds: number[] = [boundaries[0]];
   for (let i = 1; i < boundaries.length; i++) {
     const prev = refinedBounds[refinedBounds.length - 1];
@@ -359,20 +538,18 @@ export function detectSongPhasesFromWaveform(
     }
     refinedBounds.push(cur);
   }
-  // Ensure there is an Outro boundary near the end if the last section is very long
   const lastB = refinedBounds[refinedBounds.length - 1];
   if (totalBars - lastB >= 16) {
     const outroBar = Math.max(lastB + 8, Math.floor((totalBars - 8) / 4) * 4);
     if (outroBar < totalBars - 3) refinedBounds.push(outroBar);
   }
 
-  // Compute average energy per detected section
   const sections: Array<{
     startBar: number;
     endBar: number;
     energy: number;
     vocal: number;
-    kind?: SongPhaseKind;
+    kind?: SongMapKind;
   }> = refinedBounds.map((startBar, i) => {
     const endBar = i + 1 < refinedBounds.length ? refinedBounds[i + 1] : totalBars;
     let sumE = 0;
@@ -390,13 +567,12 @@ export function detectSongPhasesFromWaveform(
     };
   });
 
-  // Compute quantiles of section energy for robust classification across loud/quiet masters
   const sortedEnergies = sections.map((s) => s.energy).sort((a, b) => a - b);
   const medianE = sortedEnergies[Math.floor(sortedEnergies.length * 0.5)] ?? 0.5;
   const highE = sortedEnergies[Math.floor(sortedEnergies.length * 0.72)] ?? 0.7;
   const lowE = sortedEnergies[Math.floor(sortedEnergies.length * 0.28)] ?? 0.35;
 
-  const markers: SongPhaseMarker[] = [];
+  const markers: SongMapMarker[] = [];
   let verseNum = 0;
   let chorusNum = 0;
   let breakNum = 0;
@@ -406,7 +582,7 @@ export function detectSongPhasesFromWaveform(
     const sec = sections[i];
     const nextSec = sections[i + 1];
     const prevSec = sections[i - 1];
-    let kind: SongPhaseKind;
+    let kind: SongMapKind;
 
     if (i === 0) {
       kind = 'intro';
@@ -419,9 +595,8 @@ export function detectSongPhasesFromWaveform(
       i <= sections.length - 2 &&
       (sec.energy <= lowE || (prevSec && sec.energy < prevSec.energy - 0.14))
     ) {
-      // If energy rises sharply into the very next Chorus and this section is short (<= 8 bars), call it a Build
       if (nextSec && nextSec.energy >= highE && sec.endBar - sec.startBar <= 8 && sec.energy > lowE * 0.85) {
-        kind = 'build';
+        kind = 'buildup';
       } else {
         kind = 'breakdown';
       }
@@ -432,13 +607,12 @@ export function detectSongPhasesFromWaveform(
       prevSec &&
       prevSec.kind === 'verse'
     ) {
-      kind = 'build';
+      kind = 'buildup';
     } else {
       kind = 'verse';
     }
 
-    // Store assigned kind back on section object for next iteration reference
-    (sec as { kind?: SongPhaseKind }).kind = kind;
+    (sec as { kind?: SongMapKind }).kind = kind;
 
     let name: string;
     if (kind === 'intro') {
@@ -454,17 +628,17 @@ export function detectSongPhasesFromWaveform(
     } else if (kind === 'breakdown') {
       breakNum++;
       name = breakNum === 1 ? 'Breakdown' : `Breakdown ${breakNum}`;
-    } else if (kind === 'build') {
+    } else if (kind === 'buildup') {
       buildNum++;
-      name = buildNum === 1 ? 'Build' : `Build ${buildNum}`;
+      name = buildNum === 1 ? 'Buildup' : `Buildup ${buildNum}`;
     } else {
-      name = getSongPhasePreset(kind).label;
+      name = getSongMapPreset(kind).label;
     }
 
-    const preset = getSongPhasePreset(kind);
+    const preset = getSongMapPreset(kind);
     const pos = Math.max(0, audibleBars[sec.startBar]?.sourcePos ?? gridStart + sec.startBar * barSec);
     markers.push({
-      id: params.createId ? params.createId() : `phase_${i + 1}`,
+      id: params.createId ? params.createId() : `sm_${i + 1}`,
       kind,
       name,
       pos,

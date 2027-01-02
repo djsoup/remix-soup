@@ -145,7 +145,7 @@ jobs:
             $match = Get-ChildItem -Path 'C:\Users\*\AppData\Local\Programs\Blood\bin\blood.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($match) { $bloodDir = $match.DirectoryName }
           }
-          if (-not $bloodDir) { throw 'blood.exe not found on self-hosted Windows runner. Install Blood v0.0.27 or set BLOOD_BIN.' }
+          if (-not $bloodDir) { throw 'blood.exe not found on self-hosted Windows runner. Install Blood v0.0.30 or set BLOOD_BIN.' }
 
           $llvmDir = $null
           if ($env:LLVM_BIN) {
@@ -166,6 +166,34 @@ jobs:
           }
           if (-not $llvmDir) { throw 'clang.exe not found on self-hosted Windows runner. Install LLVM/Clang or set LLVM_BIN.' }
 
+          $env:PATH = "$bloodDir;$llvmDir;$env:PATH"
+          $wsText = Get-Content -Path 'workspace.blood' -Raw
+          if ($wsText -match 'toolchain:\s*"([^"]+)"') {
+            $pinnedVer = $Matches[1]
+            $curVerOut = (& blood --version 2>&1 | Out-String)
+            $tcDir = Join-Path $env:LOCALAPPDATA "Blood\toolchains\v$pinnedVer"
+            $tcBin = Join-Path $tcDir 'blood.exe'
+            $tcBinSub = Join-Path $tcDir 'bin\blood.exe'
+            if ($curVerOut -notmatch [regex]::Escape("blood $pinnedVer ") -and -not (Test-Path $tcBin -PathType Leaf) -and -not (Test-Path $tcBinSub -PathType Leaf)) {
+              Write-Host "[blood] Installing pinned Blood toolchain v$pinnedVer..."
+              $prevEap = $ErrorActionPreference
+              $ErrorActionPreference = 'Continue'
+              & blood toolchain install $pinnedVer
+              $installRc = $LASTEXITCODE
+              $ErrorActionPreference = $prevEap
+              if ($installRc -ne 0 -and -not (Test-Path $tcBin -PathType Leaf) -and -not (Test-Path $tcBinSub -PathType Leaf)) {
+                $tmpInstaller = Join-Path $env:TEMP "blood-install-v$pinnedVer.ps1"
+                Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1' -OutFile $tmpInstaller
+                & powershell -NoProfile -ExecutionPolicy Bypass -File $tmpInstaller -InstallRoot $tcDir -Version $pinnedVer -NoPathUpdate
+                if ($LASTEXITCODE -ne 0) { throw "Failed to install Blood v$pinnedVer (exit code $LASTEXITCODE)" }
+              }
+            }
+            if (Test-Path $tcBin -PathType Leaf) {
+              $bloodDir = $tcDir
+            } elseif (Test-Path $tcBinSub -PathType Leaf) {
+              $bloodDir = Split-Path -Parent $tcBinSub
+            }
+          }
           $env:PATH = "$bloodDir;$llvmDir;$env:PATH"
           Add-Content -Path $env:GITHUB_PATH -Value $bloodDir
           Add-Content -Path $env:GITHUB_PATH -Value $llvmDir
@@ -229,7 +257,7 @@ jobs:
             $match = Get-ChildItem -Path 'C:\Users\*\AppData\Local\Programs\Blood\bin\blood.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($match) { $bloodDir = $match.DirectoryName }
           }
-          if (-not $bloodDir) { throw 'blood.exe not found on self-hosted Windows runner. Install Blood v0.0.27 or set BLOOD_BIN.' }
+          if (-not $bloodDir) { throw 'blood.exe not found on self-hosted Windows runner. Install Blood v0.0.30 or set BLOOD_BIN.' }
 
           $llvmDir = $null
           if ($env:LLVM_BIN) {
@@ -250,6 +278,34 @@ jobs:
           }
           if (-not $llvmDir) { throw 'clang.exe not found on self-hosted Windows runner. Install LLVM/Clang or set LLVM_BIN.' }
 
+          $env:PATH = "$bloodDir;$llvmDir;$env:PATH"
+          $wsText = Get-Content -Path 'workspace.blood' -Raw
+          if ($wsText -match 'toolchain:\s*"([^"]+)"') {
+            $pinnedVer = $Matches[1]
+            $curVerOut = (& blood --version 2>&1 | Out-String)
+            $tcDir = Join-Path $env:LOCALAPPDATA "Blood\toolchains\v$pinnedVer"
+            $tcBin = Join-Path $tcDir 'blood.exe'
+            $tcBinSub = Join-Path $tcDir 'bin\blood.exe'
+            if ($curVerOut -notmatch [regex]::Escape("blood $pinnedVer ") -and -not (Test-Path $tcBin -PathType Leaf) -and -not (Test-Path $tcBinSub -PathType Leaf)) {
+              Write-Host "[blood] Installing pinned Blood toolchain v$pinnedVer..."
+              $prevEap = $ErrorActionPreference
+              $ErrorActionPreference = 'Continue'
+              & blood toolchain install $pinnedVer
+              $installRc = $LASTEXITCODE
+              $ErrorActionPreference = $prevEap
+              if ($installRc -ne 0 -and -not (Test-Path $tcBin -PathType Leaf) -and -not (Test-Path $tcBinSub -PathType Leaf)) {
+                $tmpInstaller = Join-Path $env:TEMP "blood-install-v$pinnedVer.ps1"
+                Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1' -OutFile $tmpInstaller
+                & powershell -NoProfile -ExecutionPolicy Bypass -File $tmpInstaller -InstallRoot $tcDir -Version $pinnedVer -NoPathUpdate
+                if ($LASTEXITCODE -ne 0) { throw "Failed to install Blood v$pinnedVer (exit code $LASTEXITCODE)" }
+              }
+            }
+            if (Test-Path $tcBin -PathType Leaf) {
+              $bloodDir = $tcDir
+            } elseif (Test-Path $tcBinSub -PathType Leaf) {
+              $bloodDir = Split-Path -Parent $tcBinSub
+            }
+          }
           $env:PATH = "$bloodDir;$llvmDir;$env:PATH"
           Add-Content -Path $env:GITHUB_PATH -Value $bloodDir
           Add-Content -Path $env:GITHUB_PATH -Value $llvmDir

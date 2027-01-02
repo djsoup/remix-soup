@@ -62,7 +62,7 @@ $BloodDir = Resolve-ToolDir -ExeName 'blood.exe' -EnvOverride $env:BLOOD_BIN -Ca
     'C:\Users\*\AppData\Local\Programs\Blood\bin\blood.exe'
 )
 if (-not $BloodDir) {
-    throw 'blood.exe not found. Install Blood v0.0.27 or set BLOOD_BIN.'
+    throw 'blood.exe not found. Install Blood v0.0.30 or set BLOOD_BIN.'
 }
 $env:PATH = "$BloodDir;$env:PATH"
 

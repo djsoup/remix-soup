@@ -48,8 +48,8 @@ import type {
   SelectionItem,
   SelectionTarget,
   SnapDivision,
-  SongPhaseKind,
-  SongPhaseMarker,
+  SongMapKind,
+  SongMapMarker,
   StemBundleEntry,
   StemMode,
   TimelineClipboardItem,
@@ -66,7 +66,7 @@ import {
   getVideoFxPreset,
   type VideoFxPresetDef,
 } from '../../shared/videoFx';
-import { resolveVdjCueColor, SONG_PHASE_PRESETS } from '../../shared/songPhases';
+import { resolveVdjCueColor, SONG_MAP_PRESETS } from '../../shared/songMaps';
 import {
   AUTOMIX_POINT_DEFS,
   getAutomixPointDef,
@@ -194,7 +194,14 @@ interface TimelineProps {
   videoFxClips: VideoFxActionClip[];
   videoFxPresets?: VideoFxPresetDef[];
   onRefreshVideoFx?: () => void;
-  songPhases: SongPhaseMarker[];
+  songMaps: SongMapMarker[];
+  songMapSourceInfo?: {
+    source: 'vdj-database-xml' | 'vdj-extra-db' | 'draft' | 'vdjedit' | 'detected' | 'manual';
+    pendingSync?: boolean;
+  } | null;
+  songMapSyncing?: boolean;
+  songMapVdjRunningPrompt?: string | null;
+  onDismissSongMapPrompt?: () => void;
   automixPois: AutomixPoiMarker[];
   lyrics: TrackLyricsData | null;
   lyricsEdited?: boolean;
@@ -232,8 +239,6 @@ interface TimelineProps {
   onSyncLyricsToVdj: () => void;
   onOpenLyricsAcquire: (tab: 'online' | 'ai') => void;
   onAlignFirstLyricToPlayhead: () => void;
-  clearHotCuesForPhases: boolean;
-  onToggleClearHotCuesForPhases: () => void;
   audioEdits: AudioEditClip[];
   selection: SelectionTarget;
   multiSelection: SelectionItem[];
@@ -260,7 +265,7 @@ interface TimelineProps {
       videoClips: VideoEditClip[];
       videoFxClips: VideoFxActionClip[];
       audioEdits: AudioEditClip[];
-      songPhases: SongPhaseMarker[];
+      songMaps: SongMapMarker[];
       automixPois: AutomixPoiMarker[];
       lyrics: TrackLyricsData | null;
     },
@@ -268,9 +273,11 @@ interface TimelineProps {
   ) => void;
   onChangeTool: (tool: EditTool) => void;
   onSeek: (time: number) => void;
-  onAutoDetectPhases: () => void;
-  onAddSongPhase: (kind: SongPhaseKind, atPos?: number) => void;
-  onMoveSongPhase: (phaseId: string, newPos: number, commitHistory: boolean) => void;
+  onReloadVdjSongMap: () => void;
+  onAutoDetectSongMaps: () => void;
+  onAddSongMap: (kind: SongMapKind, atPos?: number) => void;
+  onMoveSongMap: (sectionId: string, newPos: number, commitHistory: boolean) => void;
+  onSyncSongMapToVdj: (options?: { draftOnly?: boolean; force?: boolean }) => void;
   onAddAutomixPoi: (point: AutomixPointKind, atPos?: number) => void;
   onMoveAutomixPoi: (amxId: string, newPos: number, commitHistory: boolean) => void;
   onAddVideoFx: (preset: VideoFxPresetId, beatsLength: number, atPos?: number) => void;
@@ -308,14 +315,14 @@ type TimelineContextMenuTarget =
   | { kind: 'video'; clip: VideoEditClip }
   | { kind: 'vfx'; clip: VideoFxActionClip }
   | { kind: 'audio'; clip: AudioEditClip }
-  | { kind: 'phase'; clip: SongPhaseMarker }
+  | { kind: 'songmap'; clip: SongMapMarker }
   | { kind: 'automix'; clip: AutomixPoiMarker }
   | { kind: 'lyric'; clip: LyricLine }
   | { kind: 'lyric-word'; line: LyricLine; word: LyricWord; wordIndex: number }
   | { kind: 'lane-video'; layerIndex: number }
   | { kind: 'lane-vfx' }
   | { kind: 'lane-audio' }
-  | { kind: 'lane-phase' }
+  | { kind: 'lane-songmap' }
   | { kind: 'lane-automix' }
   | { kind: 'lane-lyrics' }
   | { kind: 'lane-wave' };
@@ -340,7 +347,7 @@ function describeClipboardItem(item: TimelineClipboardItem | null): string {
     const txt = item.clip.text;
     return `Lyric "${txt.length > 18 ? `${txt.slice(0, 16)}…` : txt}"`;
   }
-  return `"${item.clip.name}" Phase`;
+  return `"${item.clip.name}" Section`;
 }
 
 type DragOp =
@@ -377,10 +384,10 @@ type DragOp =
       orig: AudioEditClip;
     }
   | {
-      kind: 'phase-move';
-      phaseId: string;
+      kind: 'songmap-move';
+      sectionId: string;
       startX: number;
-      orig: SongPhaseMarker;
+      orig: SongMapMarker;
     }
   | {
       kind: 'automix-move';
@@ -421,7 +428,7 @@ type DragOp =
         videoClips: VideoEditClip[];
         videoFxClips: VideoFxActionClip[];
         audioEdits: AudioEditClip[];
-        songPhases: SongPhaseMarker[];
+        songMaps: SongMapMarker[];
         automixPois: AutomixPoiMarker[];
         lyrics: TrackLyricsData | null;
       };
@@ -452,7 +459,11 @@ export const Timeline: React.FC<TimelineProps> = ({
   videoFxClips,
   videoFxPresets,
   onRefreshVideoFx,
-  songPhases,
+  songMaps,
+  songMapSourceInfo = null,
+  songMapSyncing = false,
+  songMapVdjRunningPrompt = null,
+  onDismissSongMapPrompt,
   automixPois,
   lyrics,
   lyricsEdited = false,
@@ -477,8 +488,6 @@ export const Timeline: React.FC<TimelineProps> = ({
   onSyncLyricsToVdj,
   onOpenLyricsAcquire,
   onAlignFirstLyricToPlayhead,
-  clearHotCuesForPhases,
-  onToggleClearHotCuesForPhases,
   audioEdits,
   selection,
   multiSelection,
@@ -501,9 +510,11 @@ export const Timeline: React.FC<TimelineProps> = ({
   onMultiMove,
   onChangeTool,
   onSeek,
-  onAutoDetectPhases,
-  onAddSongPhase,
-  onMoveSongPhase,
+  onReloadVdjSongMap,
+  onAutoDetectSongMaps,
+  onAddSongMap,
+  onMoveSongMap,
+  onSyncSongMapToVdj,
   onAddAutomixPoi,
   onMoveAutomixPoi,
   onAddVideoFx,
@@ -567,7 +578,7 @@ export const Timeline: React.FC<TimelineProps> = ({
       videoClips: videoClips.map((c) => ({ ...c })),
       videoFxClips: videoFxClips.map((f) => ({ ...f })),
       audioEdits: audioEdits.map((a) => ({ ...a })),
-      songPhases: songPhases.map((ph) => ({ ...ph })),
+      songMaps: songMaps.map((sm) => ({ ...sm })),
       automixPois: automixPois.map((am) => ({ ...am })),
       lyrics: lyrics
         ? {
@@ -580,7 +591,7 @@ export const Timeline: React.FC<TimelineProps> = ({
           }
         : null,
     }),
-    [videoClips, videoFxClips, audioEdits, songPhases, automixPois, lyrics]
+    [videoClips, videoFxClips, audioEdits, songMaps, automixPois, lyrics]
   );
   const tryStartMultiMove = useCallback(
     (e: React.MouseEvent, item: SelectionItem, anchorStart: number): boolean => {
@@ -744,11 +755,11 @@ export const Timeline: React.FC<TimelineProps> = ({
     for (const c of cues) {
       if (c.type === 'cue' || c.type === 'remix') edges.add(c.pos);
     }
-    for (const p of songPhases) {
+    for (const p of songMaps) {
       edges.add(p.pos);
     }
     return Array.from(edges);
-  }, [videoClips, audioEdits, cues, songPhases, currentTime]);
+  }, [videoClips, audioEdits, cues, songMaps, currentTime]);
 
   const timeFromClientX = (clientX: number): number => {
     const scroller = scrollRef.current;
@@ -1087,7 +1098,7 @@ export const Timeline: React.FC<TimelineProps> = ({
               kind === 'video' ||
               kind === 'vfx' ||
               kind === 'audio' ||
-              kind === 'phase' ||
+              kind === 'songmap' ||
               kind === 'automix'
             ) {
               hits.push({ kind, id });
@@ -1288,10 +1299,10 @@ export const Timeline: React.FC<TimelineProps> = ({
           { pos: snappedPos, length: origEnd - snappedPos },
           false
         );
-      } else if (op.kind === 'phase-move') {
+      } else if (op.kind === 'songmap-move') {
         const rawPos = clamp(op.orig.pos + dxSec, 0, safeDuration);
         const snappedPos = snap(rawPos, [op.orig.pos]);
-        onMoveSongPhase(op.phaseId, snappedPos, false);
+        onMoveSongMap(op.sectionId, snappedPos, false);
       } else if (op.kind === 'automix-move') {
         const rawPos = clamp(op.orig.pos + dxSec, 0, safeDuration);
         const snappedPos = e.altKey ? rawPos : snap(rawPos, [op.orig.pos]);
@@ -1381,8 +1392,8 @@ export const Timeline: React.FC<TimelineProps> = ({
         op.kind === 'audio-trim-right'
       ) {
         onMoveResizeAudio(op.editId, {}, true);
-      } else if (op.kind === 'phase-move') {
-        onMoveSongPhase(op.phaseId, op.orig.pos, true);
+      } else if (op.kind === 'songmap-move') {
+        onMoveSongMap(op.sectionId, op.orig.pos, true);
       } else if (op.kind === 'automix-move') {
         onMoveAutomixPoi(op.amxId, op.orig.pos, true);
       } else if (
@@ -1429,7 +1440,7 @@ export const Timeline: React.FC<TimelineProps> = ({
     onReplaceVideoClips,
     onMoveResizeVideoFx,
     onMoveResizeAudio,
-    onMoveSongPhase,
+    onMoveSongMap,
     onMoveAutomixPoi,
     onMoveResizeLyric,
     onMoveResizeLyricWord,
@@ -1603,48 +1614,81 @@ export const Timeline: React.FC<TimelineProps> = ({
 
         <div className="header-divider" />
 
-        {/* Song Phases (VirtualDJ Remix POIs — Algoriddim djay-style Structure) */}
+        {/* Song Maps (VirtualDJ Build 9860+ native <Scan SongMap> + Remix POI fallback) */}
         <div className="btn-group">
           <button
+            className="btn btn-xs btn-ghost"
+            onClick={onReloadVdjSongMap}
+            disabled={!baseSourcePath}
+            title="Reload VirtualDJ's native Song Map (database.xml or legacy extra.db) for this track"
+          >
+            <RefreshCw size={11} />
+            <span>Reload VDJ</span>
+          </button>
+          <button
             className="btn btn-xs btn-phases-auto"
-            onClick={onAutoDetectPhases}
+            onClick={onAutoDetectSongMaps}
             disabled={!baseWaveform || baseWaveform.peaks.length === 0}
-            title="Auto-detect Song Phases (Intro, Verse, Build, Chorus, Breakdown, Outro) onto beatgrid bars & export as VirtualDJ Remix POIs"
+            title="Auto-detect Song Maps from the waveform onto beatgrid bars (offline fallback for tracks without a VirtualDJ Song Map)"
           >
             <Sparkles size={11} />
-            <span>Auto Phases</span>
+            <span>Auto-Detect</span>
           </button>
           <select
             className="snap-select"
             value=""
             onChange={(e) => {
-              const kind = e.target.value as SongPhaseKind | '';
+              const kind = e.target.value as SongMapKind | '';
               if (!kind) return;
-              onAddSongPhase(kind);
+              onAddSongMap(kind);
             }}
-            title="Drop a Song Phase marker (VirtualDJ Remix POI) at playhead"
+            title="Drop a VirtualDJ Song Map section marker at playhead"
           >
             <option value="" disabled>
-              + Phase…
+              + Section…
             </option>
-            {SONG_PHASE_PRESETS.filter((p) => p.kind !== 'custom').map((p) => (
+            {SONG_MAP_PRESETS.filter((p) => p.kind !== 'custom').map((p) => (
               <option key={p.kind} value={p.kind}>
                 + {p.label}
               </option>
             ))}
           </select>
           <button
-            className={`btn btn-xs btn-phases-clear ${clearHotCuesForPhases ? 'active' : ''}`}
-            onClick={onToggleClearHotCuesForPhases}
-            title={
-              clearHotCuesForPhases
-                ? 'ON: Also clears Hot Cues (in addition to old Remix Points) before writing Song Phases. Click to keep Hot Cues.'
-                : 'Default: Clears only existing Remix Points while keeping all Hot Cues intact. Click if you also want to clear Hot Cues.'
-            }
+            className="btn btn-xs btn-accent-soft"
+            onClick={() => onSyncSongMapToVdj()}
+            disabled={songMapSyncing || songMaps.length === 0}
+            title="Write original-timeline Song Map to VirtualDJ database.xml (with automatic backup & draft fallback if VirtualDJ is running)"
           >
-            <Eraser size={11} />
-            <span>{clearHotCuesForPhases ? 'Clear Hot Cues' : 'Keep Hot Cues'}</span>
+            <Database size={11} />
+            <span>{songMapSyncing ? 'Syncing…' : 'Sync to VDJ'}</span>
           </button>
+          {songMapVdjRunningPrompt && (
+            <span
+              className="songmap-vdj-prompt"
+              title={songMapVdjRunningPrompt}
+            >
+              <span>VDJ running • Draft saved</span>
+              <button
+                type="button"
+                className="btn btn-xs btn-danger-soft"
+                disabled={songMapSyncing}
+                onClick={() => onSyncSongMapToVdj({ force: true })}
+                title="Write directly to VirtualDJ database.xml anyway (automatic backup is still created first)"
+              >
+                Force Sync
+              </button>
+              {onDismissSongMapPrompt && (
+                <button
+                  type="button"
+                  className="btn btn-xs btn-ghost"
+                  onClick={onDismissSongMapPrompt}
+                  title="Keep draft and dismiss notice"
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </span>
+          )}
         </div>
 
         <div className="header-divider" />
@@ -1813,12 +1857,20 @@ export const Timeline: React.FC<TimelineProps> = ({
           <div className="track-header-cell ruler-spacer">TIME / CUES</div>
 
           <div className="track-header-cell track-h-phases">
-            <span className="track-badge badge-phases">PH</span>
+            <span className="track-badge badge-phases">SM</span>
             <div className="track-header-meta">
-              <div className="track-name">Song Phases</div>
+              <div className="track-name">Song Maps</div>
               <div className="track-sub">
-                {songPhases.length} remix POIs
-                {clearHotCuesForPhases && songPhases.length > 0 ? ' • replaces cues' : ''}
+                {songMaps.length} section{songMaps.length === 1 ? '' : 's'}
+                {songMapSourceInfo?.pendingSync
+                  ? ' • Draft'
+                  : songMapSourceInfo?.source === 'vdj-database-xml'
+                    ? ' • VDJ DB'
+                    : songMapSourceInfo?.source === 'vdj-extra-db'
+                      ? ' • extra.db'
+                      : songMapSourceInfo?.source === 'detected'
+                        ? ' • Detected'
+                        : ''}
               </div>
             </div>
           </div>
@@ -2152,14 +2204,14 @@ export const Timeline: React.FC<TimelineProps> = ({
               <canvas ref={rulerCanvasRef} />
             </div>
 
-            {/* PHASES: Algoriddim djay-style Color-Coded Song Structure Bar (VirtualDJ Type="remix" POIs) */}
+            {/* SONG MAPS: Color-Coded VirtualDJ Song Map Bar (<Scan SongMap> + Type="remix" POIs) */}
             <div
               className="track-lane lane-phases"
               onClick={(e) => {
                 if (justFinishedMarqueeRef.current) return;
                 if (e.target === e.currentTarget) {
                   if (tool === 'razor') {
-                    onAddSongPhase('verse', timeFromClientX(e.clientX));
+                    onAddSongMap('verse', timeFromClientX(e.clientX));
                   } else {
                     onSelect(null);
                     onSeek(timeFromClientX(e.clientX));
@@ -2168,75 +2220,75 @@ export const Timeline: React.FC<TimelineProps> = ({
               }}
               onContextMenu={(e) => {
                 if (e.target === e.currentTarget) {
-                  openContextMenu(e, { kind: 'lane-phase' });
+                  openContextMenu(e, { kind: 'lane-songmap' });
                 }
               }}
             >
-              {songPhases.length === 0 ? (
+              {songMaps.length === 0 ? (
                 <div
                   className="phase-empty-hint"
-                  onContextMenu={(e) => openContextMenu(e, { kind: 'lane-phase' })}
+                  onContextMenu={(e) => openContextMenu(e, { kind: 'lane-songmap' })}
                 >
-                  Click <strong>Auto Phases</strong> above to detect Intro / Verse / Chorus / Breakdown / Outro (saved as VirtualDJ Remix POIs)
+                  Click <strong>Reload VDJ</strong> to pull VirtualDJ&apos;s Song Map, or <strong>Auto-Detect</strong> to analyze the waveform
                 </div>
               ) : (
-                [...songPhases]
+                [...songMaps]
                   .sort((a, b) => a.pos - b.pos)
-                  .map((ph, idx, arr) => {
+                  .map((sm, idx, arr) => {
                     const nextPos = idx + 1 < arr.length ? arr[idx + 1].pos : safeDuration;
-                    const dur = Math.max(0.1, nextPos - ph.pos);
-                    const left = ph.pos * pxPerSec;
+                    const dur = Math.max(0.1, nextPos - sm.pos);
+                    const left = sm.pos * pxPerSec;
                     const width = Math.max(18, dur * pxPerSec);
-                    const isSelected = isItemSelected({ kind: 'phase', id: ph.id });
+                    const isSelected = isItemSelected({ kind: 'songmap', id: sm.id });
                     const bars = beatDuration > 0 ? dur / (beatDuration * 4) : null;
                     return (
                       <div
-                        key={ph.id}
-                        data-sel-kind="phase"
-                        data-sel-id={ph.id}
+                        key={sm.id}
+                        data-sel-kind="songmap"
+                        data-sel-id={sm.id}
                         className={`tl-phase-block ${isSelected ? 'selected' : ''} ${isSelected && multiSelection.length > 1 ? 'multi-selected' : ''}`}
                         style={{
                           left: `${left}px`,
                           width: `${width}px`,
-                          borderTopColor: ph.color,
-                          borderLeftColor: ph.color,
-                          background: `${ph.color}28`,
+                          borderTopColor: sm.color,
+                          borderLeftColor: sm.color,
+                          background: `${sm.color}28`,
                         }}
-                        title={`${ph.name} (VDJ Remix POI)\nStart: ${formatTimecode(ph.pos)}${bars ? ` • ${bars.toFixed(1)} bars` : ''}\nDouble-click to jump • Right-click for menu`}
+                        title={`${sm.name} (Song Map Section)\nStart: ${formatTimecode(sm.pos)}${bars ? ` • ${bars.toFixed(1)} bars` : ''}\nDouble-click to jump • Right-click for menu`}
                         onDoubleClick={(e) => {
                           e.stopPropagation();
-                          onSeek(ph.pos);
+                          onSeek(sm.pos);
                         }}
                         onContextMenu={(e) => {
-                          onSelect({ kind: 'phase', id: ph.id });
-                          openContextMenu(e, { kind: 'phase', clip: ph });
+                          onSelect({ kind: 'songmap', id: sm.id });
+                          openContextMenu(e, { kind: 'songmap', clip: sm });
                         }}
                         onMouseDown={(e) => {
                           if (e.button !== 0) return;
                           e.stopPropagation();
                           if (tool === 'razor') {
-                            onAddSongPhase(ph.kind === 'verse' ? 'chorus' : 'verse', timeFromClientX(e.clientX));
+                            onAddSongMap(sm.kind === 'verse' ? 'chorus' : 'verse', timeFromClientX(e.clientX));
                             return;
                           }
                           if (e.shiftKey || e.ctrlKey || e.metaKey) {
-                            onToggleSelectItem({ kind: 'phase', id: ph.id });
+                            onToggleSelectItem({ kind: 'songmap', id: sm.id });
                             return;
                           }
-                          if (tryStartMultiMove(e, { kind: 'phase', id: ph.id }, ph.pos)) return;
-                          onSelect({ kind: 'phase', id: ph.id });
+                          if (tryStartMultiMove(e, { kind: 'songmap', id: sm.id }, sm.pos)) return;
+                          onSelect({ kind: 'songmap', id: sm.id });
                           dragRef.current = {
-                            kind: 'phase-move',
-                            phaseId: ph.id,
+                            kind: 'songmap-move',
+                            sectionId: sm.id,
                             startX: e.clientX,
-                            orig: { ...ph },
+                            orig: { ...sm },
                           };
                         }}
                       >
                         <span
                           className="phase-dot"
-                          style={{ background: ph.color }}
+                          style={{ background: sm.color }}
                         />
-                        <span className="phase-label">{ph.name}</span>
+                        <span className="phase-label">{sm.name}</span>
                         {width > 74 && bars !== null && (
                           <span className="phase-bars">{Math.round(bars)}b</span>
                         )}
@@ -3259,8 +3311,8 @@ export const Timeline: React.FC<TimelineProps> = ({
         } else if (target.kind === 'audio') {
           headerTitle = `Track Cleaner • ${target.clip.kind.toUpperCase()}`;
           headerTime = formatTimecode(target.clip.pos);
-        } else if (target.kind === 'phase') {
-          headerTitle = `Song Phase • ${target.clip.name}`;
+        } else if (target.kind === 'songmap') {
+          headerTitle = `Song Map • ${target.clip.name}`;
           headerTime = formatTimecode(target.clip.pos);
         } else if (target.kind === 'automix') {
           const def = getAutomixPointDef(target.clip.point);
@@ -3278,8 +3330,8 @@ export const Timeline: React.FC<TimelineProps> = ({
           headerTitle = 'Video FX Lane';
         } else if (target.kind === 'lane-audio') {
           headerTitle = 'Track Cleaner Lane';
-        } else if (target.kind === 'lane-phase') {
-          headerTitle = 'Song Phases Lane';
+        } else if (target.kind === 'lane-songmap') {
+          headerTitle = 'Song Maps Lane';
         } else if (target.kind === 'lane-automix') {
           headerTitle = 'Automix POIs Lane';
         } else if (target.kind === 'lane-lyrics') {
@@ -3596,18 +3648,18 @@ export const Timeline: React.FC<TimelineProps> = ({
               );
             })()}
 
-            {target.kind === 'phase' && (
+            {target.kind === 'songmap' && (
               <>
                 <button
                   type="button"
                   className="tl-ctx-item"
                   role="menuitem"
                   onClick={() =>
-                    runMenuAction(() => onCutClip({ kind: 'phase', id: target.clip.id }))
+                    runMenuAction(() => onCutClip({ kind: 'songmap', id: target.clip.id }))
                   }
                 >
                   <Scissors size={13} />
-                  <span className="tl-ctx-label">Cut Phase</span>
+                  <span className="tl-ctx-label">Cut Section</span>
                   <span className="tl-ctx-shortcut">Ctrl+X</span>
                 </button>
                 <button
@@ -3615,11 +3667,11 @@ export const Timeline: React.FC<TimelineProps> = ({
                   className="tl-ctx-item"
                   role="menuitem"
                   onClick={() =>
-                    runMenuAction(() => onCopyClip({ kind: 'phase', id: target.clip.id }))
+                    runMenuAction(() => onCopyClip({ kind: 'songmap', id: target.clip.id }))
                   }
                 >
                   <Copy size={13} />
-                  <span className="tl-ctx-label">Copy Phase</span>
+                  <span className="tl-ctx-label">Copy Section</span>
                   <span className="tl-ctx-shortcut">Ctrl+C</span>
                 </button>
                 <button
@@ -3640,11 +3692,11 @@ export const Timeline: React.FC<TimelineProps> = ({
                   className="tl-ctx-item"
                   role="menuitem"
                   onClick={() =>
-                    runMenuAction(() => onDuplicateClip({ kind: 'phase', id: target.clip.id }))
+                    runMenuAction(() => onDuplicateClip({ kind: 'songmap', id: target.clip.id }))
                   }
                 >
                   <CopyPlus size={13} />
-                  <span className="tl-ctx-label">Duplicate Phase</span>
+                  <span className="tl-ctx-label">Duplicate Section</span>
                   <span className="tl-ctx-shortcut">Ctrl+D</span>
                 </button>
                 <div className="tl-ctx-sep" />
@@ -3663,11 +3715,11 @@ export const Timeline: React.FC<TimelineProps> = ({
                   className="tl-ctx-item tl-ctx-danger"
                   role="menuitem"
                   onClick={() =>
-                    runMenuAction(() => onDeleteTarget({ kind: 'phase', id: target.clip.id }))
+                    runMenuAction(() => onDeleteTarget({ kind: 'songmap', id: target.clip.id }))
                   }
                 >
                   <Trash2 size={13} />
-                  <span className="tl-ctx-label">Delete Phase</span>
+                  <span className="tl-ctx-label">Delete Section</span>
                   <span className="tl-ctx-shortcut">Del</span>
                 </button>
               </>
@@ -4008,7 +4060,7 @@ export const Timeline: React.FC<TimelineProps> = ({
             {(target.kind === 'lane-video' ||
               target.kind === 'lane-vfx' ||
               target.kind === 'lane-audio' ||
-              target.kind === 'lane-phase' ||
+              target.kind === 'lane-songmap' ||
               target.kind === 'lane-automix' ||
               target.kind === 'lane-lyrics' ||
               target.kind === 'lane-wave') && (
@@ -4275,36 +4327,57 @@ export const Timeline: React.FC<TimelineProps> = ({
                   </>
                 )}
 
-                {target.kind === 'lane-phase' && (
+                {target.kind === 'lane-songmap' && (
                   <>
                     <div className="tl-ctx-sep" />
                     <button
                       type="button"
                       className="tl-ctx-item"
                       role="menuitem"
-                      onClick={() => runMenuAction(() => onAddSongPhase('verse', clickTime))}
+                      onClick={() => runMenuAction(() => onAddSongMap('verse', clickTime))}
                     >
                       <Plus size={13} />
-                      <span className="tl-ctx-label">Add Verse Phase Here</span>
+                      <span className="tl-ctx-label">Add Verse Here</span>
                     </button>
                     <button
                       type="button"
                       className="tl-ctx-item"
                       role="menuitem"
-                      onClick={() => runMenuAction(() => onAddSongPhase('chorus', clickTime))}
+                      onClick={() => runMenuAction(() => onAddSongMap('chorus', clickTime))}
                     >
                       <Plus size={13} />
-                      <span className="tl-ctx-label">Add Chorus Phase Here</span>
+                      <span className="tl-ctx-label">Add Chorus Here</span>
                     </button>
                     <button
                       type="button"
                       className="tl-ctx-item"
                       role="menuitem"
-                      onClick={() => runMenuAction(() => onAddSongPhase('drop', clickTime))}
+                      onClick={() => runMenuAction(() => onAddSongMap('drop', clickTime))}
                     >
                       <Plus size={13} />
-                      <span className="tl-ctx-label">Add Drop Phase Here</span>
+                      <span className="tl-ctx-label">Add Drop Here</span>
                     </button>
+                    <div className="tl-ctx-sep" />
+                    <button
+                      type="button"
+                      className="tl-ctx-item"
+                      role="menuitem"
+                      onClick={() => runMenuAction(() => onReloadVdjSongMap())}
+                    >
+                      <RefreshCw size={13} />
+                      <span className="tl-ctx-label">Reload VirtualDJ Song Map</span>
+                    </button>
+                    {songMaps.length > 0 && (
+                      <button
+                        type="button"
+                        className="tl-ctx-item"
+                        role="menuitem"
+                        onClick={() => runMenuAction(() => onSyncSongMapToVdj())}
+                      >
+                        <Database size={13} />
+                        <span className="tl-ctx-label">Sync Song Map to VirtualDJ</span>
+                      </button>
+                    )}
                   </>
                 )}
               </>

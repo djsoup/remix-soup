@@ -169,7 +169,9 @@ pub fn decode_vdj_audio_sig_to_lid(audio_sig: str) -> Option<Vec<u8>> {
         out.push(((triple >> 8u32) & 0xffu32).to_u8())
     }
 
-    if out.len() >= 12u64 {
+    if out.len() > 18u64 {
+        .Some(out.slice(0u64, 18u64))
+    } else if out.len() >= 12u64 {
         .Some(move out)
     } else {
         .None

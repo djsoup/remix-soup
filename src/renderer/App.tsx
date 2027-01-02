@@ -14,8 +14,8 @@ import type {
   SelectionItem,
   SelectionTarget,
   SnapDivision,
-  SongPhaseKind,
-  SongPhaseMarker,
+  SongMapKind,
+  SongMapMarker,
   StemBundleEntry,
   StemMode,
   TimelineClipboardItem,
@@ -39,10 +39,13 @@ import {
   type VideoFxPresetDef,
 } from '../shared/videoFx';
 import {
-  detectSongPhasesFromWaveform,
-  getSongPhasePreset,
-  nextPhaseNameForKind,
-} from '../shared/songPhases';
+  detectSongMapsFromWaveform,
+  getSongMapPreset,
+  nextSongMapNameForKind,
+  parseVdjExtraDbSongMap,
+  parseVdjScanSongMap,
+  serializeVdjScanSongMap,
+} from '../shared/songMaps';
 import {
   extractAutomixPoisFromCues,
   getAutomixPointDef,
@@ -82,12 +85,11 @@ import {
   computeNextVersionedPath,
   createClipId,
   createEmptyDocument,
-  extractSongPhasesFromCues,
+  extractSongMapsFromDbi,
   parseDbiMetadata,
   parseVdjEditXml,
   removeCueFromDbi,
   serializeVdjEditXml,
-  stripHotCuesAndRemixPoisFromDbi,
   stripHotCuesOnlyFromDbi,
 } from '../shared/vdjedit';
 import {
@@ -248,7 +250,7 @@ export const App: React.FC = () => {
     doc.videoClips.length === 0 &&
     doc.audioEdits.length === 0 &&
     (doc.videoFxClips?.length ?? 0) === 0 &&
-    (doc.songPhases?.length ?? 0) === 0 &&
+    (doc.songMaps?.length ?? 0) === 0 &&
     (doc.automixPois?.length ?? 0) === 0 &&
     (doc.lyrics?.lines.length ?? 0) > 0;
   const hasUnsavedChanges = dirty || Boolean(doc.lyricsEdited);
@@ -269,6 +271,7 @@ export const App: React.FC = () => {
   const [showLyricsOverlay, setShowLyricsOverlay] = useState<boolean>(true);
   const trackLyrics = doc.lyrics ?? null;
   const lyricsReqIdRef = useRef<number>(0);
+  const songMapReqIdRef = useRef<number>(0);
   const [videoFxPresets, setVideoFxPresets] = useState<VideoFxPresetDef[]>(() =>
     getAllVideoFxPresets()
   );
@@ -483,7 +486,15 @@ export const App: React.FC = () => {
   const [pendingDraftCount, setPendingDraftCount] = useState<number>(0);
 
   const refreshPendingDraftCount = useCallback(() => {
-    window.vdjApi?.countPendingLyricDrafts().then(setPendingDraftCount).catch(() => {});
+    if (!window.vdjApi) return;
+    Promise.all([
+      window.vdjApi.countPendingLyricDrafts().catch(() => 0),
+      window.vdjApi.countPendingSongMapDrafts().catch(() => 0),
+    ])
+      .then(([lyricCount, songMapCount]) => {
+        setPendingDraftCount((lyricCount || 0) + (songMapCount || 0));
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -524,8 +535,12 @@ export const App: React.FC = () => {
   const [useCachedProxies, setUseCachedProxies] = useState<boolean>(true);
   const [stemsMap, setStemsMap] = useState<Record<string, StemBundleEntry>>({});
   const [baseStemMode, setBaseStemMode] = useState<StemMode>('full');
-  // Default false: always clear old Type="remix" POIs before writing Song Phases while KEEPING all Hot Cues!
-  const [clearHotCuesForPhases, setClearHotCuesForPhases] = useState<boolean>(false);
+  const [songMapSourceInfo, setSongMapSourceInfo] = useState<{
+    source: 'vdj-database-xml' | 'vdj-extra-db' | 'draft' | 'vdjedit' | 'detected' | 'manual';
+    pendingSync?: boolean;
+  } | null>(null);
+  const [songMapSyncing, setSongMapSyncing] = useState<boolean>(false);
+  const [songMapVdjRunningPrompt, setSongMapVdjRunningPrompt] = useState<string | null>(null);
   const [openingState, setOpeningState] = useState<ProjectOpeningState>({
     active: false,
     title: '',
@@ -652,6 +667,45 @@ export const App: React.FC = () => {
             words: parsed.words,
             lines: parsed.lines,
           },
+          pendingSync: Boolean(res.pendingSync),
+        };
+      } catch {
+        return null;
+      }
+    },
+    []
+  );
+
+  // Explicit, race-safe VirtualDJ Song Map loader (pending draft > database.xml <Scan SongMap> > legacy extra.db)
+  const loadSongMapForProject = useCallback(
+    async (args: {
+      filePath?: string;
+      audioSig?: string;
+      editFilePath?: string;
+      skipDraft?: boolean;
+    }): Promise<{
+      songMaps: SongMapMarker[];
+      source: 'vdj-database-xml' | 'vdj-extra-db' | 'draft';
+      pendingSync: boolean;
+    } | null> => {
+      const reqId = ++songMapReqIdRef.current;
+      if (!window.vdjApi || (!args.filePath && !args.audioSig && !args.editFilePath)) {
+        return null;
+      }
+      try {
+        const res = await window.vdjApi.lookupVdjSongMap(args);
+        if (reqId !== songMapReqIdRef.current) return null;
+        if (!res || !res.rawData) return null;
+        const markers =
+          res.format === 'extra-db-json'
+            ? parseVdjExtraDbSongMap(res.rawData, () => createClipId('songmap'))
+            : parseVdjScanSongMap(res.rawData, {
+                createId: () => createClipId('songmap'),
+              });
+        if (markers.length === 0) return null;
+        return {
+          songMaps: markers,
+          source: res.source,
           pendingSync: Boolean(res.pendingSync),
         };
       } catch {
@@ -807,7 +861,7 @@ export const App: React.FC = () => {
           const hasNonBeatgridPois = enrichedMeta.cues.some(
             (c) => (c.type || 'cue').toLowerCase() !== 'beatgrid'
           );
-          if (!enrichedMeta.bpm || !hasNonBeatgridPois) {
+          if (!enrichedMeta.bpm || !hasNonBeatgridPois || !enrichedMeta.songMap) {
             const lookupOrder = [filePath, parsed.source].filter(
               (p): p is string => Boolean(p && p.trim())
             );
@@ -822,10 +876,12 @@ export const App: React.FC = () => {
                 enrichedMeta = {
                   ...dbMeta,
                   ...enrichedMeta,
+                  songMap: enrichedMeta.songMap || dbMeta.songMap,
                   cues: shouldAdoptCues && dbMeta.cues.length > 0 ? dbMeta.cues : enrichedMeta.cues,
                 };
                 if (
                   enrichedMeta.bpm &&
+                  enrichedMeta.songMap &&
                   enrichedMeta.cues.some((c) => (c.type || 'cue').toLowerCase() !== 'beatgrid')
                 ) {
                   break;
@@ -839,10 +895,36 @@ export const App: React.FC = () => {
 
         const maxLayer = parsed.videoClips.reduce((m, c) => Math.max(m, c.layer ?? 0), 0);
         const layerCount = Math.max(2, parsed.videoLayerCount ?? 2, maxLayer + 1);
-        const initialPhases =
-          parsed.songPhases && parsed.songPhases.length > 0
-            ? parsed.songPhases
-            : extractSongPhasesFromCues(enrichedMeta.cues);
+        let initialSongMaps: SongMapMarker[] =
+          parsed.songMaps && parsed.songMaps.length > 0 ? parsed.songMaps : [];
+        let initialSongMapSource: {
+          source: 'vdj-database-xml' | 'vdj-extra-db' | 'draft' | 'vdjedit' | 'detected' | 'manual';
+          pendingSync?: boolean;
+        } | null = initialSongMaps.length > 0 ? { source: 'vdjedit' } : null;
+
+        if (initialSongMaps.length === 0) {
+          const loadedSongMap = await loadSongMapForProject({
+            filePath: parsed.source,
+            audioSig: enrichedMeta.audioSig,
+            editFilePath: filePath ?? undefined,
+          });
+          if (loadedSongMap && loadedSongMap.songMaps.length > 0) {
+            initialSongMaps = loadedSongMap.songMaps;
+            initialSongMapSource = {
+              source: loadedSongMap.source,
+              pendingSync: loadedSongMap.pendingSync,
+            };
+          } else {
+            const fromMeta = extractSongMapsFromDbi(enrichedMeta);
+            if (fromMeta.length > 0) {
+              initialSongMaps = fromMeta;
+              initialSongMapSource = {
+                source: enrichedMeta.songMap ? 'vdj-database-xml' : 'vdjedit',
+              };
+            }
+          }
+        }
+
         const initialAutomix =
           parsed.automixPois && parsed.automixPois.length > 0
             ? parsed.automixPois
@@ -856,7 +938,7 @@ export const App: React.FC = () => {
         const finalDoc: VdjEditDocument = {
           ...parsed,
           videoLayerCount: layerCount,
-          songPhases: initialPhases,
+          songMaps: initialSongMaps,
           automixPois: initialAutomix,
           lyrics: loadedLyricsRes?.lyrics ?? null,
           lyricsEdited: Boolean(loadedLyricsRes?.pendingSync),
@@ -871,6 +953,8 @@ export const App: React.FC = () => {
         });
 
         resetDocHistory(finalDoc);
+        setSongMapSourceInfo(initialSongMapSource);
+        setSongMapVdjRunningPrompt(null);
         setVideoLayers(buildDefaultLayers(layerCount));
         setCurrentFilePath(filePath);
         setSelection(null);
@@ -938,7 +1022,7 @@ export const App: React.FC = () => {
         setOpeningState({ active: false, title: '', detail: '', progress: 0 });
       }
     },
-    [playback, loadLyricsForProject, resetDocHistory]
+    [playback, loadLyricsForProject, loadSongMapForProject, resetDocHistory]
   );
 
   // Layer Controls
@@ -991,8 +1075,11 @@ export const App: React.FC = () => {
   // File Operations
   const performNew = useCallback(() => {
     lyricsReqIdRef.current++;
+    songMapReqIdRef.current++;
     playback.pause();
     resetDocHistory(createEmptyDocument());
+    setSongMapSourceInfo(null);
+    setSongMapVdjRunningPrompt(null);
     setVideoLayers(buildDefaultLayers(2));
     setCurrentFilePath(null);
     setLibrarySongQueue([]);
@@ -1282,8 +1369,7 @@ export const App: React.FC = () => {
       updatedDbi?: string;
       poiCount: number;
       actionPoiCount: number;
-      remixPoiCount: number;
-      clearedHotCueCount: number;
+      songMapCount: number;
     }> => {
       const hasRichExistingDbi = Boolean(
         doc.rawDbiXml &&
@@ -1321,12 +1407,6 @@ export const App: React.FC = () => {
         dbiXml = built.dbiXml;
       }
 
-      const shouldClearHotCues = clearHotCuesForPhases && (doc.songPhases?.length ?? 0) > 0;
-      const clearedHotCueCount =
-        shouldClearHotCues && dbiXml
-          ? stripHotCuesAndRemixPoisFromDbi(dbiXml).removedCues
-          : 0;
-
       const docWithDbi: VdjEditDocument = {
         ...doc,
         rawDbiXml: dbiXml,
@@ -1342,13 +1422,12 @@ export const App: React.FC = () => {
 
       const xml = serializeVdjEditXml(docWithDbi, {
         hiddenVideoLayers,
-        clearHotCues: shouldClearHotCues,
       });
       const finalDbiMatch = /<dbi\b[^>]*>[\s\S]*?<\/dbi>/i.exec(xml);
       const finalDbi = finalDbiMatch ? finalDbiMatch[0] : dbiXml;
       const finalCues = finalDbi ? parseDbiMetadata(finalDbi).cues : [];
       const actionPoiCount = finalCues.filter((c) => c.type === 'action').length;
-      const remixPoiCount = finalCues.filter((c) => c.type === 'remix').length;
+      const songMapCount = finalCues.filter((c) => c.type === 'remix').length;
       const hotCueCount = finalCues.filter((c) => c.type === 'cue').length;
 
       return {
@@ -1356,11 +1435,10 @@ export const App: React.FC = () => {
         updatedDbi: finalDbi,
         poiCount: hotCueCount,
         actionPoiCount,
-        remixPoiCount,
-        clearedHotCueCount,
+        songMapCount,
       };
     },
-    [doc, hiddenVideoLayers, clearHotCuesForPhases, sourceDuration, bpm, phase]
+    [doc, hiddenVideoLayers, sourceDuration, bpm, phase]
   );
 
   const formatSaveToast = useCallback(
@@ -1368,13 +1446,11 @@ export const App: React.FC = () => {
       shortName: string,
       hotCueCount: number,
       actionPoiCount: number,
-      remixPoiCount: number,
-      clearedHotCueCount = 0
+      songMapCount: number
     ): string => {
       const parts: string[] = [];
-      if (clearedHotCueCount > 0) parts.push(`cleared ${clearedHotCueCount} hot cues`);
       if (hotCueCount > 0) parts.push(`${hotCueCount} Hot Cues`);
-      if (remixPoiCount > 0) parts.push(`${remixPoiCount} Remix Points`);
+      if (songMapCount > 0) parts.push(`${songMapCount} Song Map sections`);
       if (actionPoiCount > 0) parts.push(`${actionPoiCount} Action POIs`);
       return parts.length > 0
         ? `Saved ${shortName} (${parts.join(' • ')})`
@@ -1614,7 +1690,7 @@ export const App: React.FC = () => {
       const picked = await window.vdjApi.pickSaveVdjEditPath({ defaultPath });
       if (!picked) return false;
 
-      const { xml, updatedDbi, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount } =
+      const { xml, updatedDbi, poiCount, actionPoiCount, songMapCount } =
         await prepareXmlForSave(picked.filePath);
       await window.vdjApi.writeTextFile({ filePath: picked.filePath, content: xml });
       const lyricsSave = await saveSidecarLrcIfEdited(picked.filePath, true);
@@ -1643,7 +1719,7 @@ export const App: React.FC = () => {
             ? ' • lyric draft saved'
             : '';
       showToast(
-        `${formatSaveToast(shortName, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount)}${lyricsSuffix}`
+        `${formatSaveToast(shortName, poiCount, actionPoiCount, songMapCount)}${lyricsSuffix}`
       );
       return true;
     } catch (err) {
@@ -1669,7 +1745,7 @@ export const App: React.FC = () => {
       return await handleSaveAs();
     }
     try {
-      const { xml, updatedDbi, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount } =
+      const { xml, updatedDbi, poiCount, actionPoiCount, songMapCount } =
         await prepareXmlForSave(currentFilePath);
       await window.vdjApi.writeTextFile({ filePath: currentFilePath, content: xml });
       const lyricsSave = await saveSidecarLrcIfEdited(currentFilePath);
@@ -1697,7 +1773,7 @@ export const App: React.FC = () => {
             ? ' • lyric draft saved'
             : '';
       showToast(
-        `${formatSaveToast(shortName, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount)}${lyricsSuffix}`
+        `${formatSaveToast(shortName, poiCount, actionPoiCount, songMapCount)}${lyricsSuffix}`
       );
       return true;
     } catch (err) {
@@ -1780,7 +1856,7 @@ export const App: React.FC = () => {
         nextPath = computeNextVersionedPath(nextPath).nextPath;
       }
 
-      const { xml, updatedDbi, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount } =
+      const { xml, updatedDbi, poiCount, actionPoiCount, songMapCount } =
         await prepareXmlForSave(nextPath);
       await window.vdjApi.writeTextFile({ filePath: nextPath, content: xml });
       const lyricsSave = await saveSidecarLrcIfEdited(nextPath, true);
@@ -1809,7 +1885,7 @@ export const App: React.FC = () => {
             ? ' • lyric draft saved'
             : '';
       showToast(
-        `${formatSaveToast(shortName, poiCount, actionPoiCount, remixPoiCount, clearedHotCueCount)}${lyricsSuffix} • Fresh file for VDJ import`
+        `${formatSaveToast(shortName, poiCount, actionPoiCount, songMapCount)}${lyricsSuffix} • Fresh file for VDJ import`
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to save new version');
@@ -1834,16 +1910,14 @@ export const App: React.FC = () => {
     if (picked.length === 0) return;
     setLoadBarDismissed(false);
     const file = picked[0];
+    const initialFromMeta = file.meta ? extractSongMapsFromDbi(file.meta) : [];
+    const hadExistingSongMaps = (doc.songMaps?.length ?? 0) > 0;
     commitDoc((prev) => ({
       ...prev,
       source: file.path,
       sourcesize: file.size,
-      songPhases:
-        prev.songPhases && prev.songPhases.length > 0
-          ? prev.songPhases
-          : file.meta?.cues
-            ? extractSongPhasesFromCues(file.meta.cues)
-            : [],
+      songMaps:
+        prev.songMaps && prev.songMaps.length > 0 ? prev.songMaps : initialFromMeta,
       automixPois:
         prev.automixPois && prev.automixPois.length > 0
           ? prev.automixPois
@@ -1867,6 +1941,31 @@ export const App: React.FC = () => {
     if (file.meta?.bpm) setBpm(Number(file.meta.bpm.toFixed(3)));
     if (file.meta?.phase !== undefined) setPhase(file.meta.phase);
     if (file.meta?.songLength) setMediaDuration(file.meta.songLength);
+    // Load VirtualDJ Song Map (draft > database.xml > legacy extra.db) if project has none yet
+    if (!hadExistingSongMaps) {
+      if (initialFromMeta.length > 0) {
+        setSongMapSourceInfo({
+          source: file.meta?.songMap ? 'vdj-database-xml' : 'vdjedit',
+        });
+      }
+      const smReqBefore = songMapReqIdRef.current + 1;
+      void loadSongMapForProject({
+        filePath: file.path,
+        audioSig: file.meta?.audioSig,
+        editFilePath: currentFilePath ?? undefined,
+      }).then((loaded) => {
+        if (songMapReqIdRef.current !== smReqBefore || !loaded) return;
+        setDoc((prev) =>
+          prev.songMaps && prev.songMaps.length > 0 && !loaded.pendingSync
+            ? prev
+            : { ...prev, songMaps: loaded.songMaps }
+        );
+        setSongMapSourceInfo({
+          source: loaded.source,
+          pendingSync: loaded.pendingSync,
+        });
+      });
+    }
     // Load lyrics for the newly selected base source track (sidecar .lrc first, then VDJ extra.db)
     const reqBefore = lyricsReqIdRef.current + 1;
     void loadLyricsForProject({
@@ -1886,7 +1985,7 @@ export const App: React.FC = () => {
       );
     });
     showToast(`Base source set to ${file.name}`);
-  }, [commitDoc, currentFilePath, loadLyricsForProject, showToast]);
+  }, [commitDoc, currentFilePath, doc.songMaps, loadLyricsForProject, loadSongMapForProject, showToast]);
 
   const handleAddVideoClips = useCallback(async () => {
     if (!window.vdjApi) return;
@@ -2750,7 +2849,7 @@ export const App: React.FC = () => {
         videoClips: VideoEditClip[];
         videoFxClips: VideoFxActionClip[];
         audioEdits: AudioEditClip[];
-        songPhases: SongPhaseMarker[];
+        songMaps: SongMapMarker[];
         automixPois: AutomixPoiMarker[];
         lyrics: TrackLyricsData | null;
       }
@@ -2758,7 +2857,7 @@ export const App: React.FC = () => {
       const videoIds = new Set<string>();
       const vfxIds = new Set<string>();
       const audioIds = new Set<string>();
-      const phaseIds = new Set<string>();
+      const songMapIds = new Set<string>();
       const automixIds = new Set<string>();
       const wholeLyricIds = new Set<string>();
       const wordIdsByLine = new Map<string, Set<string>>();
@@ -2767,7 +2866,7 @@ export const App: React.FC = () => {
         if (item.kind === 'video') videoIds.add(item.id);
         else if (item.kind === 'vfx') vfxIds.add(item.id);
         else if (item.kind === 'audio') audioIds.add(item.id);
-        else if (item.kind === 'phase') phaseIds.add(item.id);
+        else if (item.kind === 'songmap') songMapIds.add(item.id);
         else if (item.kind === 'automix') automixIds.add(item.id);
         else if (item.kind === 'lyric') {
           if (item.wordId) {
@@ -2802,14 +2901,14 @@ export const App: React.FC = () => {
               audioIds.has(a.id) ? { ...a, pos: Math.max(0, Number((a.pos + deltaSec).toFixed(3))) } : a
             )
           : prev.audioEdits;
-      const nextPhases =
-        phaseIds.size > 0
-          ? snapSource.songPhases.map((p) =>
-              phaseIds.has(p.id)
+      const nextSongMaps =
+        songMapIds.size > 0
+          ? snapSource.songMaps.map((p) =>
+              songMapIds.has(p.id)
                 ? { ...p, pos: Math.min(maxPos, Math.max(0, Number((p.pos + deltaSec).toFixed(3)))) }
                 : p
             )
-          : prev.songPhases;
+          : prev.songMaps;
       const nextAutomix =
         automixIds.size > 0
           ? snapSource.automixPois.map((a) =>
@@ -2841,7 +2940,7 @@ export const App: React.FC = () => {
         videoClips: nextVideoClips,
         videoFxClips: nextVfxClips,
         audioEdits: nextAudioEdits,
-        songPhases: nextPhases,
+        songMaps: nextSongMaps,
         automixPois: nextAutomix,
         lyrics: nextLyrics,
         lyricsEdited: nextLyricsEdited,
@@ -2858,7 +2957,7 @@ export const App: React.FC = () => {
         videoClips: VideoEditClip[];
         videoFxClips: VideoFxActionClip[];
         audioEdits: AudioEditClip[];
-        songPhases: SongPhaseMarker[];
+        songMaps: SongMapMarker[];
         automixPois: AutomixPoiMarker[];
         lyrics: TrackLyricsData | null;
       },
@@ -2881,7 +2980,7 @@ export const App: React.FC = () => {
           videoClips: prev.videoClips,
           videoFxClips: prev.videoFxClips ?? [],
           audioEdits: prev.audioEdits,
-          songPhases: prev.songPhases ?? [],
+          songMaps: prev.songMaps ?? [],
           automixPois: prev.automixPois ?? [],
           lyrics: prev.lyrics ?? null,
         })
@@ -3067,10 +3166,10 @@ export const App: React.FC = () => {
           ...prev,
           videoFxClips: (prev.videoFxClips ?? []).filter((f) => f.id !== target.id),
         }));
-      } else if (target.kind === 'phase') {
+      } else if (target.kind === 'songmap') {
         commitDoc((prev) => ({
           ...prev,
-          songPhases: (prev.songPhases ?? []).filter((p) => p.id !== target.id),
+          songMaps: (prev.songMaps ?? []).filter((p) => p.id !== target.id),
         }));
       } else if (target.kind === 'automix') {
         commitDoc((prev) => ({
@@ -3121,7 +3220,7 @@ export const App: React.FC = () => {
     const videoIds = new Set<string>();
     const vfxIds = new Set<string>();
     const audioIds = new Set<string>();
-    const phaseIds = new Set<string>();
+    const songMapIds = new Set<string>();
     const automixIds = new Set<string>();
     const wholeLyricIds = new Set<string>();
     const wordIdsByLine = new Map<string, Set<string>>();
@@ -3130,7 +3229,7 @@ export const App: React.FC = () => {
       if (item.kind === 'video') videoIds.add(item.id);
       else if (item.kind === 'vfx') vfxIds.add(item.id);
       else if (item.kind === 'audio') audioIds.add(item.id);
-      else if (item.kind === 'phase') phaseIds.add(item.id);
+      else if (item.kind === 'songmap') songMapIds.add(item.id);
       else if (item.kind === 'automix') automixIds.add(item.id);
       else if (item.kind === 'lyric') {
         if (item.wordId) {
@@ -3179,10 +3278,10 @@ export const App: React.FC = () => {
             : prev.videoFxClips,
         audioEdits:
           audioIds.size > 0 ? prev.audioEdits.filter((a) => !audioIds.has(a.id)) : prev.audioEdits,
-        songPhases:
-          phaseIds.size > 0
-            ? (prev.songPhases ?? []).filter((p) => !phaseIds.has(p.id))
-            : prev.songPhases,
+        songMaps:
+          songMapIds.size > 0
+            ? (prev.songMaps ?? []).filter((p) => !songMapIds.has(p.id))
+            : prev.songMaps,
         automixPois:
           automixIds.size > 0
             ? (prev.automixPois ?? []).filter((a) => !automixIds.has(a.id))
@@ -3207,7 +3306,7 @@ export const App: React.FC = () => {
     [multiSelection.length, handleDeleteMultiSelection, selection, handleDeleteTarget]
   );
 
-  // Timeline Clipboard: Copy, Cut, Paste, Duplicate (Video, Video FX, Track Cleaner Audio, Song Phases)
+  // Timeline Clipboard: Copy, Cut, Paste, Duplicate (Video, Video FX, Track Cleaner Audio, Song Maps)
   const buildClipboardFromTarget = useCallback(
     (target: NonNullable<SelectionTarget>): { item: TimelineClipboardItem; label: string } | null => {
       if (target.kind === 'video') {
@@ -3241,12 +3340,12 @@ export const App: React.FC = () => {
           label: `<${clip.kind}> audio edit`,
         };
       }
-      if (target.kind === 'phase') {
-        const clip = (doc.songPhases ?? []).find((p) => p.id === target.id);
+      if (target.kind === 'songmap') {
+        const clip = (doc.songMaps ?? []).find((p) => p.id === target.id);
         if (!clip) return null;
         return {
-          item: { kind: 'phase', clip: { ...clip } },
-          label: `"${clip.name}" phase`,
+          item: { kind: 'songmap', clip: { ...clip } },
+          label: `"${clip.name}" section`,
         };
       }
       if (target.kind === 'automix') {
@@ -3267,7 +3366,7 @@ export const App: React.FC = () => {
         label: `lyric "${clip.text.slice(0, 22)}"`,
       };
     },
-    [doc.videoClips, doc.videoFxClips, doc.audioEdits, doc.songPhases, doc.automixPois, doc.lyrics]
+    [doc.videoClips, doc.videoFxClips, doc.audioEdits, doc.songMaps, doc.automixPois, doc.lyrics]
   );
 
   const handleCopyClip = useCallback(
@@ -3310,7 +3409,7 @@ export const App: React.FC = () => {
         0,
         snapTime(rawPos, {
           snapDivision:
-            clipboard.kind === 'phase' ? (snapDivision > 0 ? snapDivision : 4) : snapDivision,
+            clipboard.kind === 'songmap' ? (snapDivision > 0 ? snapDivision : 4) : snapDivision,
           beatDuration,
           phase,
           maxDuration: sourceDuration > 0 ? sourceDuration : undefined,
@@ -3409,20 +3508,20 @@ export const App: React.FC = () => {
         return;
       }
 
-      // Song Phase
-      const existing = doc.songPhases ?? [];
-      const pasted: SongPhaseMarker = {
+      // Song Map section
+      const existing = doc.songMaps ?? [];
+      const pasted: SongMapMarker = {
         ...clipboard.clip,
-        id: createClipId('phase'),
-        name: nextPhaseNameForKind(clipboard.clip.kind, existing),
+        id: createClipId('songmap'),
+        name: nextSongMapNameForKind(clipboard.clip.kind, existing),
         pos: snappedPos,
       };
       commitDoc((prev) => ({
         ...prev,
-        songPhases: [...(prev.songPhases ?? []), pasted].sort((a, b) => a.pos - b.pos),
+        songMaps: [...(prev.songMaps ?? []), pasted].sort((a, b) => a.pos - b.pos),
       }));
-      setSelection({ kind: 'phase', id: pasted.id });
-      showToast(`Pasted "${pasted.name}" phase at ${formatTimecode(snappedPos)}`);
+      setSelection({ kind: 'songmap', id: pasted.id });
+      showToast(`Pasted "${pasted.name}" section at ${formatTimecode(snappedPos)}`);
     },
     [
       clipboard,
@@ -3432,14 +3531,14 @@ export const App: React.FC = () => {
       phase,
       sourceDuration,
       videoLayers.length,
-      doc.songPhases,
+      doc.songMaps,
       commitDoc,
       showToast,
     ]
   );
 
-  // Song Phase (VirtualDJ Remix POI) handlers — Algoriddim djay-style structural sections
-  const handleAutoDetectPhases = useCallback(() => {
+  // Song Map handlers (VirtualDJ Build 9860+ native <Scan SongMap> + Remix POI fallback)
+  const handleAutoDetectSongMaps = useCallback(() => {
     if (!baseWaveform || baseWaveform.peaks.length === 0 || sourceDuration <= 0) {
       showToast('Wait for base audio waveform to finish decoding first.');
       return;
@@ -3450,7 +3549,7 @@ export const App: React.FC = () => {
         ? waveformStore[stemBundle.acapellaPath]
         : undefined;
 
-    const detected = detectSongPhasesFromWaveform({
+    const detected = detectSongMapsFromWaveform({
       peaks: baseWaveform.peaks,
       peaksPerSec: baseWaveform.peaksPerSec,
       duration: sourceDuration,
@@ -3459,20 +3558,22 @@ export const App: React.FC = () => {
       audioEdits: doc.audioEdits,
       vocalPeaks: vocalEntry?.peaks,
       vocalPeaksPerSec: vocalEntry?.peaksPerSec,
-      createId: () => createClipId('phase'),
+      createId: () => createClipId('songmap'),
     });
 
     if (detected.length === 0) {
-      showToast('Track is too short to auto-detect song phases.');
+      showToast('Track is too short to auto-detect Song Maps.');
       return;
     }
     commitDoc((prev) => ({
       ...prev,
-      songPhases: detected,
+      songMaps: detected,
     }));
-    setSelection({ kind: 'phase', id: detected[0].id });
+    setSongMapSourceInfo({ source: 'detected', pendingSync: false });
+    setSongMapVdjRunningPrompt(null);
+    setSelection({ kind: 'songmap', id: detected[0].id });
     showToast(
-      `Detected ${detected.length} Song Phases (${detected.map((p) => p.name).join(' → ')})`
+      `Detected ${detected.length} Song Map sections (${detected.map((p) => p.name).join(' → ')})`
     );
   }, [
     baseWaveform,
@@ -3487,30 +3588,154 @@ export const App: React.FC = () => {
     showToast,
   ]);
 
-  const handleAddSongPhase = useCallback(
-    (kind: SongPhaseKind, atPos?: number) => {
+  const handleReloadVdjSongMap = useCallback(async () => {
+    if (!window.vdjApi) return;
+    if (!doc.source && !doc.meta.audioSig && !currentFilePath) {
+      showToast('Open a VirtualDJ track or .vdjedit first.');
+      return;
+    }
+    const loaded = await loadSongMapForProject({
+      filePath: doc.source,
+      audioSig: doc.meta.audioSig,
+      editFilePath: currentFilePath ?? undefined,
+      skipDraft: true,
+    });
+    if (!loaded || loaded.songMaps.length === 0) {
+      showToast('No VirtualDJ Song Map found for this track — use Auto-Detect to analyze the waveform.');
+      return;
+    }
+    commitDoc((prev) => ({
+      ...prev,
+      songMaps: loaded.songMaps,
+    }));
+    setSongMapSourceInfo({ source: loaded.source, pendingSync: false });
+    setSongMapVdjRunningPrompt(null);
+    setSelection({ kind: 'songmap', id: loaded.songMaps[0].id });
+    const srcLabel =
+      loaded.source === 'vdj-extra-db' ? 'VirtualDJ extra.db (legacy)' : 'VirtualDJ database.xml';
+    showToast(`Reloaded ${loaded.songMaps.length} Song Map sections from ${srcLabel}`);
+  }, [doc.source, doc.meta.audioSig, currentFilePath, loadSongMapForProject, commitDoc, showToast]);
+
+  const handleSyncSongMapToVdj = useCallback(
+    async (options?: { draftOnly?: boolean; force?: boolean }) => {
+      if (!window.vdjApi) return;
+      const markers = doc.songMaps ?? [];
+      if (markers.length === 0) {
+        showToast('Add or detect at least one Song Map section before syncing to VirtualDJ.');
+        return;
+      }
+      if (!doc.source && !doc.meta.audioSig && !currentFilePath) {
+        showToast('No source track linked — pick a base audio track first.');
+        return;
+      }
+      // Always sync original source-audio timestamps (never cut-remapped) to VirtualDJ database.xml!
+      const rawDuration = sourceDuration > 0 ? sourceDuration : doc.meta.songLength;
+      const songMapAttr = serializeVdjScanSongMap(markers, rawDuration);
+      if (!songMapAttr) {
+        showToast('Song Map is empty — nothing to sync.');
+        return;
+      }
+      setSongMapSyncing(true);
+      try {
+        const res = await window.vdjApi.syncSongMapToVdj({
+          filePath: doc.source || undefined,
+          editFilePath: currentFilePath ?? undefined,
+          audioSig: doc.meta.audioSig,
+          songMapAttr,
+          draftOnly: options?.draftOnly,
+          force: options?.force,
+        });
+        refreshPendingDraftCount();
+        if (res.ok) {
+          setSongMapVdjRunningPrompt(null);
+          setSongMapSourceInfo({ source: 'vdj-database-xml', pendingSync: false });
+          showToast(res.message);
+        } else if (res.reason === 'vdj-running') {
+          setSongMapVdjRunningPrompt(res.message);
+          setSongMapSourceInfo({ source: 'draft', pendingSync: true });
+          showToast('VirtualDJ is running — Song Map draft saved. Close VDJ to sync or click Force Sync.');
+        } else if (res.reason === 'draft-saved') {
+          setSongMapSourceInfo({ source: 'draft', pendingSync: true });
+          showToast(res.message);
+        } else {
+          showToast(res.message || 'Could not sync Song Map to VirtualDJ.');
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to sync Song Map to VirtualDJ.');
+      } finally {
+        setSongMapSyncing(false);
+      }
+    },
+    [
+      doc.songMaps,
+      doc.source,
+      doc.meta.audioSig,
+      doc.meta.songLength,
+      currentFilePath,
+      sourceDuration,
+      refreshPendingDraftCount,
+      showToast,
+    ]
+  );
+
+  const handleSyncAllPendingDrafts = useCallback(async () => {
+    if (!window.vdjApi) return;
+    try {
+      const [lyricRes, songMapRes] = await Promise.all([
+        window.vdjApi.syncAllPendingLyricDrafts(),
+        window.vdjApi.syncAllPendingSongMapDrafts(),
+      ]);
+      refreshPendingDraftCount();
+      if (songMapRes.syncedCount > 0 && songMapRes.failedCount === 0) {
+        setSongMapVdjRunningPrompt(null);
+        setSongMapSourceInfo((prev) =>
+          prev?.pendingSync ? { source: 'vdj-database-xml', pendingSync: false } : prev
+        );
+      }
+      const totalSynced = (lyricRes.syncedCount || 0) + (songMapRes.syncedCount || 0);
+      const totalFailed = (lyricRes.failedCount || 0) + (songMapRes.failedCount || 0);
+      if (lyricRes.reason === 'vdj-running' || songMapRes.reason === 'vdj-running') {
+        showToast('VirtualDJ is currently running — close VirtualDJ first to flush pending drafts.');
+      } else if (totalSynced > 0) {
+        const detailParts: string[] = [];
+        if (lyricRes.syncedCount > 0) detailParts.push(`${lyricRes.syncedCount} lyric`);
+        if (songMapRes.syncedCount > 0) detailParts.push(`${songMapRes.syncedCount} Song Map`);
+        const failSuffix = totalFailed > 0 ? ` (${totalFailed} failed)` : '';
+        showToast(`Synced ${detailParts.join(' + ')} draft(s) into VirtualDJ${failSuffix}`);
+      } else if (totalFailed > 0) {
+        showToast(`${totalFailed} draft(s) could not be synced yet.`);
+      } else {
+        showToast('No pending drafts to sync.');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to sync pending drafts.');
+    }
+  }, [refreshPendingDraftCount, showToast]);
+
+  const handleAddSongMap = useCallback(
+    (kind: SongMapKind, atPos?: number) => {
       const targetPos = snapTime(atPos ?? playback.currentTime, {
         snapDivision: snapDivision > 0 ? snapDivision : 4,
         beatDuration,
         phase,
         maxDuration: sourceDuration,
       });
-      const preset = getSongPhasePreset(kind);
-      const existing = doc.songPhases ?? [];
-      const newPhase: SongPhaseMarker = {
-        id: createClipId('phase'),
+      const preset = getSongMapPreset(kind);
+      const existing = doc.songMaps ?? [];
+      const newSection: SongMapMarker = {
+        id: createClipId('songmap'),
         kind,
-        name: nextPhaseNameForKind(kind, existing),
+        name: nextSongMapNameForKind(kind, existing),
         pos: Math.max(0, targetPos),
         color: preset.color,
         vdjColor: preset.vdjColor,
       };
       commitDoc((prev) => ({
         ...prev,
-        songPhases: [...(prev.songPhases ?? []), newPhase].sort((a, b) => a.pos - b.pos),
+        songMaps: [...(prev.songMaps ?? []), newSection].sort((a, b) => a.pos - b.pos),
       }));
-      setSelection({ kind: 'phase', id: newPhase.id });
-      showToast(`Added "${newPhase.name}" Phase (VDJ Remix POI)`);
+      setSelection({ kind: 'songmap', id: newSection.id });
+      showToast(`Added "${newSection.name}" Song Map section`);
     },
     [
       playback.currentTime,
@@ -3518,22 +3743,22 @@ export const App: React.FC = () => {
       beatDuration,
       phase,
       sourceDuration,
-      doc.songPhases,
+      doc.songMaps,
       commitDoc,
       showToast,
     ]
   );
 
-  const handleMoveSongPhase = useCallback(
-    (phaseId: string, newPos: number, commitHistory: boolean) => {
+  const handleMoveSongMap = useCallback(
+    (sectionId: string, newPos: number, commitHistory: boolean) => {
       if (commitHistory) {
         commitDocDrag();
         return;
       }
       updateDocDrag((prev) => ({
         ...prev,
-        songPhases: (prev.songPhases ?? [])
-          .map((p) => (p.id === phaseId ? { ...p, pos: Math.max(0, newPos) } : p))
+        songMaps: (prev.songMaps ?? [])
+          .map((p) => (p.id === sectionId ? { ...p, pos: Math.max(0, newPos) } : p))
           .sort((a, b) => a.pos - b.pos),
       }));
     },
@@ -3606,17 +3831,17 @@ export const App: React.FC = () => {
           ? removeCueFromDbi(prev.meta.rawSongXml, cue).dbiXml
           : prev.meta.rawSongXml;
 
-        // If user deleted a remix POI from the Cues list, remove matching Song Phase too
-        let nextPhases = prev.songPhases;
-        if (targetType === 'remix' && prev.songPhases) {
-          let removedPhase = false;
-          nextPhases = prev.songPhases.filter((p) => {
-            if (removedPhase) return true;
+        // If user deleted a remix POI from the Cues list, remove matching Song Map section too
+        let nextSongMaps = prev.songMaps;
+        if (targetType === 'remix' && prev.songMaps) {
+          let removedSection = false;
+          nextSongMaps = prev.songMaps.filter((p) => {
+            if (removedSection) return true;
             if (
               Math.abs(p.pos - cue.pos) <= 0.05 &&
               (!cue.name || p.name === cue.name)
             ) {
-              removedPhase = true;
+              removedSection = true;
               return false;
             }
             return true;
@@ -3643,7 +3868,7 @@ export const App: React.FC = () => {
         return {
           ...prev,
           rawDbiXml: nextRawDbi,
-          songPhases: nextPhases,
+          songMaps: nextSongMaps,
           automixPois: nextAutomix,
           meta: {
             ...prev.meta,
@@ -3758,32 +3983,32 @@ export const App: React.FC = () => {
         showToast(`Duplicated lyric "${dup.text.slice(0, 24)}"`);
         return;
       }
-      const orig = (doc.songPhases ?? []).find((p) => p.id === resolved.id);
+      const orig = (doc.songMaps ?? []).find((p) => p.id === resolved.id);
       if (!orig) return;
       const offset = beatDuration > 0 ? beatDuration * 4 : 2;
       const nextPos = Math.min(
         sourceDuration > 0 ? Math.max(0, sourceDuration - 0.1) : orig.pos + offset,
         orig.pos + offset
       );
-      const copy: SongPhaseMarker = {
+      const copy: SongMapMarker = {
         ...orig,
-        id: createClipId('phase'),
-        name: nextPhaseNameForKind(orig.kind, doc.songPhases ?? []),
+        id: createClipId('songmap'),
+        name: nextSongMapNameForKind(orig.kind, doc.songMaps ?? []),
         pos: nextPos,
       };
       commitDoc((prev) => ({
         ...prev,
-        songPhases: [...(prev.songPhases ?? []), copy].sort((a, b) => a.pos - b.pos),
+        songMaps: [...(prev.songMaps ?? []), copy].sort((a, b) => a.pos - b.pos),
       }));
-      setSelection({ kind: 'phase', id: copy.id });
-      showToast(`Duplicated "${copy.name}" phase`);
+      setSelection({ kind: 'songmap', id: copy.id });
+      showToast(`Duplicated "${copy.name}" section`);
     },
     [
       selection,
       handleDuplicateVideoNext,
       handleDuplicateVideoFxNext,
       doc.audioEdits,
-      doc.songPhases,
+      doc.songMaps,
       doc.lyrics,
       beatDuration,
       sourceDuration,
@@ -4014,10 +4239,9 @@ export const App: React.FC = () => {
       showXmlModal
         ? serializeVdjEditXml(doc, {
             hiddenVideoLayers,
-            clearHotCues: clearHotCuesForPhases && (doc.songPhases?.length ?? 0) > 0,
           })
         : '',
-    [showXmlModal, doc, hiddenVideoLayers, clearHotCuesForPhases]
+    [showXmlModal, doc, hiddenVideoLayers]
   );
 
   // Header Cache Status Pill state
@@ -4162,6 +4386,7 @@ export const App: React.FC = () => {
         songQueueIndex={librarySongIndex}
         songQueueTotal={librarySongQueue.length}
         pendingDraftCount={pendingDraftCount}
+        onSyncPendingDrafts={handleSyncAllPendingDrafts}
         onStepSongQueue={handleStepSongQueue}
         onSaveLyricsAndNext={handleSaveLyricsAndNext}
         dirty={hasUnsavedChanges}
@@ -4340,7 +4565,9 @@ export const App: React.FC = () => {
           videoClips={doc.videoClips}
           videoFxClips={doc.videoFxClips ?? []}
           videoFxPresets={videoFxPresets}
-          songPhases={doc.songPhases ?? []}
+          songMaps={doc.songMaps ?? []}
+          songMapSyncing={songMapSyncing}
+          sourceDuration={sourceDuration}
           automixPois={doc.automixPois ?? []}
           lyrics={trackLyrics}
           lyricsEdited={Boolean(doc.lyricsEdited)}
@@ -4400,21 +4627,22 @@ export const App: React.FC = () => {
             selectSingle(null);
           }}
           onDuplicateVideoFxNext={handleDuplicateVideoFxNext}
-          onUpdateSongPhase={(id, patch) => {
+          onUpdateSongMap={(id, patch) => {
             commitDoc((prev) => ({
               ...prev,
-              songPhases: (prev.songPhases ?? [])
+              songMaps: (prev.songMaps ?? [])
                 .map((p) => (p.id === id ? { ...p, ...patch } : p))
                 .sort((a, b) => a.pos - b.pos),
             }));
           }}
-          onDeleteSongPhase={(id) => {
+          onDeleteSongMap={(id) => {
             commitDoc((prev) => ({
               ...prev,
-              songPhases: (prev.songPhases ?? []).filter((p) => p.id !== id),
+              songMaps: (prev.songMaps ?? []).filter((p) => p.id !== id),
             }));
             selectSingle(null);
           }}
+          onSyncSongMapToVdj={handleSyncSongMapToVdj}
           onUpdateAutomixPoi={(id, patch) => {
             commitDoc((prev) => {
               const cur = (prev.automixPois ?? []).find((a) => a.id === id);
@@ -4504,7 +4732,11 @@ export const App: React.FC = () => {
         videoFxClips={doc.videoFxClips ?? []}
         videoFxPresets={videoFxPresets}
         onRefreshVideoFx={() => void handleRefreshInstalledVideoFx(true)}
-        songPhases={doc.songPhases ?? []}
+        songMaps={doc.songMaps ?? []}
+        songMapSourceInfo={songMapSourceInfo}
+        songMapSyncing={songMapSyncing}
+        songMapVdjRunningPrompt={songMapVdjRunningPrompt}
+        onDismissSongMapPrompt={() => setSongMapVdjRunningPrompt(null)}
         automixPois={doc.automixPois ?? []}
         lyrics={trackLyrics}
         lyricsEdited={Boolean(doc.lyricsEdited)}
@@ -4533,18 +4765,6 @@ export const App: React.FC = () => {
         onSyncLyricsToVdj={handleSyncLyricsToVdj}
         onOpenLyricsAcquire={(tab) => setLyricsAcquireModalTab(tab)}
         onAlignFirstLyricToPlayhead={handleAlignFirstLyricToPlayhead}
-        clearHotCuesForPhases={clearHotCuesForPhases}
-        onToggleClearHotCuesForPhases={() =>
-          setClearHotCuesForPhases((v) => {
-            const next = !v;
-            showToast(
-              next
-                ? 'Clearing existing Hot Cues + old Remix Points before writing Song Phases'
-                : 'Keeping Hot Cues intact • Clearing only old Remix Points before writing Song Phases'
-            );
-            return next;
-          })
-        }
         audioEdits={doc.audioEdits}
         selection={selection}
         multiSelection={multiSelection}
@@ -4567,9 +4787,11 @@ export const App: React.FC = () => {
         onMultiMove={handleMultiMove}
         onChangeTool={setTool}
         onSeek={playback.seek}
-        onAutoDetectPhases={handleAutoDetectPhases}
-        onAddSongPhase={handleAddSongPhase}
-        onMoveSongPhase={handleMoveSongPhase}
+        onReloadVdjSongMap={handleReloadVdjSongMap}
+        onAutoDetectSongMaps={handleAutoDetectSongMaps}
+        onAddSongMap={handleAddSongMap}
+        onMoveSongMap={handleMoveSongMap}
+        onSyncSongMapToVdj={handleSyncSongMapToVdj}
         onAddAutomixPoi={handleAddAutomixPoi}
         onMoveAutomixPoi={handleMoveAutomixPoi}
         onAddVideoFx={handleAddVideoFx}
@@ -4607,7 +4829,7 @@ export const App: React.FC = () => {
             onSelect={handleOpenLibraryPath}
             onSelectSong={handleOpenVdjSong}
             onOpenAiSettings={() => setLyricsAcquireModalTab('ai')}
-            onDraftsChanged={setPendingDraftCount}
+            onDraftsChanged={() => refreshPendingDraftCount()}
             onNotify={showToast}
             onRename={handleRenameLibraryPath}
             onDelete={handleDeleteLibraryPath}
