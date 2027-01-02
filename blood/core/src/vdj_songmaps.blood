@@ -231,24 +231,27 @@ pub fn count_pending_song_map_drafts(app_data_dir: str) -> u64 needs { std.sys.F
 /// Read-only query for a single track's legacy JSON Song Map in `extra.db` (`songmaps` table)
 /// by 18-byte `lid` BLOB using `bsqlite`.
 pub fn query_song_map_from_extra_db(extra_db_path: str, lid: [u8]) -> Option<str> needs { std.sys.Fs } {
-    let db: bsqlite.Database = match (try bsqlite.Database.open(extra_db_path)) {
-        .Ok(d) => move d,
-        .Err(_) => return .None,
-    }
-    defer bsqlite.Database.close(move db)
+    let shm_lower: str = vdj_extra_db_shm_lower(extra_db_path)
+    provide { VdjExtraDbReadOnlyFs(shm_lower) } {
+        let db: bsqlite.Database = match (try bsqlite.Database.open(extra_db_path)) {
+            .Ok(d) => move d,
+            .Err(_) => return .None,
+        }
+        defer bsqlite.Database.close(move db)
 
-    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.blob(lid)]
-    let rows = match (try db.query_params("SELECT v FROM songmaps WHERE lid = ?1 LIMIT 1", params)) {
-        .Ok(r) => move r,
-        .Err(_) => return .None,
-    }
-    if rows.is_empty() { return .None }
-    match rows.cell(0u64, 0u64) {
-        .Some(cell) => match cell.as_str() {
-            .Some(v) if !v.trim().is_empty() => .Some(move v),
-            _ => .None,
-        },
-        .None => .None,
+        let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.blob(lid)]
+        let rows = match (try db.query_params("SELECT v FROM songmaps WHERE lid = ?1 LIMIT 1", params)) {
+            .Ok(r) => move r,
+            .Err(_) => return .None,
+        }
+        if rows.is_empty() { return .None }
+        match rows.cell(0u64, 0u64) {
+            .Some(cell) => match cell.as_str() {
+                .Some(v) if !v.trim().is_empty() => .Some(move v),
+                _ => .None,
+            },
+            .None => .None,
+        }
     }
 }
 

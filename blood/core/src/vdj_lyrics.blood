@@ -281,26 +281,148 @@ pub fn discover_vdj_extra_db_paths_from(
     list
 }
 
+/// Read-only `std.sys.Fs` overlay for opening VirtualDJ's WAL-mode `extra.db` safely on Windows
+/// (and POSIX) without failing `Error.Busy` when `extra.db-shm` exists on disk, without creating
+/// sidecars, and without ever opening VirtualDJ's live database writable or contending on locks.
+pub layer VdjExtraDbReadOnlyFs(shm_path_lower: str): std.sys.Fs needs { std.sys.Fs } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        if std.text.ascii_lower_str(path) == shm_path_lower {
+            fail std.sys.io(.NotFound, path)
+        }
+        std.sys.Fs.stat(path)?
+    }
+    fn stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        let disp: str = path.display_safe()
+        if std.text.ascii_lower_str(disp) == shm_path_lower {
+            fail std.sys.io(.NotFound, disp)
+        }
+        std.sys.Fs.stat_os(path)?
+    }
+    fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        let disp: str = path.display_safe()
+        if std.text.ascii_lower_str(disp) == shm_path_lower {
+            fail std.sys.io(.NotFound, disp)
+        }
+        std.sys.Fs.stat_follow_os(path)?
+    }
+    fn exists(path: str) -> bool fails { std.sys.IoError } {
+        if std.text.ascii_lower_str(path) == shm_path_lower {
+            return false
+        }
+        std.sys.Fs.exists(path)?
+    }
+    fn exists_os(path: std.path.OsPath) -> bool fails { std.sys.IoError } {
+        if std.text.ascii_lower_str(path.display_safe()) == shm_path_lower {
+            return false
+        }
+        std.sys.Fs.exists_os(path)?
+    }
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if std.text.ascii_lower_str(path) == shm_path_lower {
+            fail std.sys.io(.NotFound, path)
+        }
+        match how {
+            .Read | .ReadNonBlockNoFollow => std.sys.Fs.open(path, how)?,
+            _ => fail std.sys.io(.Denied, path),
+        }
+    }
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        let disp: str = path.display_safe()
+        if std.text.ascii_lower_str(disp) == shm_path_lower {
+            fail std.sys.io(.NotFound, disp)
+        }
+        match how {
+            .Read | .ReadNonBlockNoFollow => std.sys.Fs.open_mode_os(path, how, mode)?,
+            _ => fail std.sys.io(.Denied, disp),
+        }
+    }
+    fn lock(_fd: std.os.Fd, _how: std.os.FlockMode) fails { std.sys.IoError } {}
+    fn remove(path: str) fails { std.sys.IoError } {
+        fail std.sys.io(.Denied, path)
+    }
+    fn truncate(_fd: std.os.Fd, _len: u64) fails { std.sys.IoError } {
+        fail std.sys.io(.Denied, "")
+    }
+    ..
+}
+
+/// Returns the lowercase `-shm` sidecar path matching `extra_db_path` for `VdjExtraDbReadOnlyFs`.
+pub fn vdj_extra_db_shm_lower(extra_db_path: str) -> str {
+    std.text.ascii_lower_str("${extra_db_path}-shm")
+}
+
+priv fn is_vdj_no_lyrics_marker(raw: str) -> bool {
+    let trimmed: str = raw.trim()
+    if trimmed.is_empty() { return true }
+    std.text.ascii_lower_str(trimmed).starts_with("#nolyrics")
+}
+
 /// Read-only query for a single track's lyrics XML by 18-byte `lid` BLOB using `bsqlite`.
 pub fn query_lyrics_from_extra_db(extra_db_path: str, lid: [u8]) -> Option<str> needs { std.sys.Fs } {
-    let db: bsqlite.Database = match (try bsqlite.Database.open(extra_db_path)) {
-        .Ok(d) => move d,
-        .Err(_) => return .None,
-    }
-    defer bsqlite.Database.close(move db)
+    let shm_lower: str = vdj_extra_db_shm_lower(extra_db_path)
+    provide { VdjExtraDbReadOnlyFs(shm_lower) } {
+        let db: bsqlite.Database = match (try bsqlite.Database.open(extra_db_path)) {
+            .Ok(d) => move d,
+            .Err(_) => return .None,
+        }
+        defer bsqlite.Database.close(move db)
 
-    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.blob(lid)]
-    let rows = match (try db.query_params("SELECT xml FROM lyrics WHERE lid = ?1 LIMIT 1", params)) {
-        .Ok(r) => move r,
-        .Err(_) => return .None,
+        let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.blob(lid)]
+        let rows = match (try db.query_params("SELECT xml FROM lyrics WHERE lid = ?1 LIMIT 1", params)) {
+            .Ok(r) => move r,
+            .Err(_) => return .None,
+        }
+        if rows.is_empty() { return .None }
+        match rows.cell(0u64, 0u64) {
+            .Some(cell) => match cell.as_str() {
+                .Some(xml) if !is_vdj_no_lyrics_marker(xml) => .Some(move xml),
+                _ => .None,
+            },
+            .None => .None,
+        }
     }
-    if rows.is_empty() { return .None }
-    match rows.cell(0u64, 0u64) {
-        .Some(cell) => match cell.as_str() {
-            .Some(xml) if !xml.trim().is_empty() => .Some(move xml),
-            _ => .None,
-        },
-        .None => .None,
+}
+
+/// Reads a single VirtualDJ `extra.db` file read-only into a `lid_hex -> is_custom` map,
+/// returning an error if the database could not be opened or queried (so callers do not cache empty results).
+pub fn try_read_extra_db_lyrics_map(
+    extra_db_path: str,
+) -> Result<Map<str, bool>, str> needs { std.sys.Fs } {
+    let shm_lower: str = vdj_extra_db_shm_lower(extra_db_path)
+    provide { VdjExtraDbReadOnlyFs(shm_lower) } {
+        let db: bsqlite.Database = match (try bsqlite.Database.open(extra_db_path)) {
+            .Ok(d) => move d,
+            .Err(e) => return .Err(bsqlite.error_text(e)),
+        }
+        defer bsqlite.Database.close(move db)
+
+        let rows = match (try db.query("SELECT lid, substr(xml, 1, 16) FROM lyrics")) {
+            .Ok(r) => move r,
+            .Err(e) => return .Err(bsqlite.error_text(e)),
+        }
+        let lids: Map<str, bool> = Map.new()
+        let row_count: u64 = rows.len()
+        for r in 0u64..row_count {
+            let lid_hex_opt: Option<str> = match rows.cell(r, 0u64) {
+                .Some(v) => match v.as_blob() {
+                    .Some(b) => .Some(bytes_to_hex_lower(b)),
+                    .None => .None,
+                },
+                .None => .None,
+            }
+            let head_opt: Option<str> = match rows.cell(r, 1u64) {
+                .Some(v) => v.as_str(),
+                .None => .None,
+            }
+            if lid_hex_opt is .Some(lid_hex) && head_opt is .Some(head) {
+                if is_vdj_no_lyrics_marker(head) { continue }
+                let trimmed: str = head.trim()
+                let is_custom: bool = trimmed.starts_with("#CUSTOM")
+                let prev_custom: bool = lids.lookup(lid_hex) ?? false
+                lids.insert(move lid_hex, prev_custom || is_custom)
+            }
+        }
+        .Ok(move lids)
     }
 }
 
@@ -308,33 +430,10 @@ pub fn query_lyrics_from_extra_db(extra_db_path: str, lid: [u8]) -> Option<str> 
 pub fn read_extra_db_lyrics_map(
     extra_db_path: str,
 ) -> Map<str, bool> needs { std.sys.Fs } {
-    let lids: Map<str, bool> = Map.new()
-    let Ok(db) = (try bsqlite.Database.open(extra_db_path)) else { return lids }
-    defer bsqlite.Database.close(move db)
-
-    let Ok(rows) = (try db.query("SELECT lid, substr(xml, 1, 16) FROM lyrics")) else { return lids }
-    let row_count: u64 = rows.len()
-    for r in 0u64..row_count {
-        let lid_hex_opt: Option<str> = match rows.cell(r, 0u64) {
-            .Some(v) => match v.as_blob() {
-                .Some(b) => .Some(bytes_to_hex_lower(b)),
-                .None => .None,
-            },
-            .None => .None,
-        }
-        let head_opt: Option<str> = match rows.cell(r, 1u64) {
-            .Some(v) => v.as_str(),
-            .None => .None,
-        }
-        if lid_hex_opt is .Some(lid_hex) && head_opt is .Some(head) {
-            let trimmed: str = head.trim()
-            if trimmed.is_empty() { continue }
-            let is_custom: bool = trimmed.starts_with("#CUSTOM")
-            let prev_custom: bool = lids.lookup(lid_hex) ?? false
-            lids.insert(move lid_hex, prev_custom || is_custom)
-        }
+    match try_read_extra_db_lyrics_map(extra_db_path) {
+        .Ok(lids) => move lids,
+        .Err(_) => Map.new(),
     }
-    lids
 }
 
 /// Lists pending lyric draft stems and their total count in `<app_data_dir>\lyric-drafts\`.

@@ -1437,4 +1437,152 @@ test "vdj_database: persistent disk cache round-trip, incremental reload on data
     }
 }
 
+test "vdj_lyrics: WAL-mode extra.db with -shm and -wal sidecars reads lyrics, songmaps, and filters #NOLYRICS" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("remix_soup_walshm_")?
+        defer {
+            match (try tmp.close()) {
+                .Ok(()) => {}
+                .Err(_) => {}
+            }
+        }
 
+        let vdj_dir: str = tmp.join("vdj")?
+        let app_dir: str = tmp.join("appdata")?
+        let media_dir: str = tmp.join("media")?
+        std.sys.Fs.make_dir_all(vdj_dir)?
+        std.sys.Fs.make_dir_all(app_dir)?
+        std.sys.Fs.make_dir_all(media_dir)?
+
+        let sig_tiga: str = "yxBo1vSBh9q39X9m1tCngX8GTE4A"
+        let sig_nolyrics: str = "7HHY1cXXyfr19Jz1tvSPMNUI"
+        let sig_custom: str = "aIyIl2d2mWh3xriXd5V-hCsN"
+        let .Some(lid_tiga) = decode_vdj_audio_sig_to_lid(sig_tiga) else { assert false; return }
+        let .Some(lid_nolyrics) = decode_vdj_audio_sig_to_lid(sig_nolyrics) else { assert false; return }
+        let .Some(lid_custom) = decode_vdj_audio_sig_to_lid(sig_custom) else { assert false; return }
+
+        let extra_db: str = join_win_path(vdj_dir, "extra.db")
+        {
+            let db: bsqlite.Database = bsqlite.Database.open_rw(extra_db)?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec("PRAGMA journal_mode=WAL")?
+            let _ = db.exec("CREATE TABLE lyrics (lid BLOB NOT NULL PRIMARY KEY, xml TEXT NOT NULL)")?
+            let _ = db.exec("CREATE TABLE songmaps (lid BLOB NOT NULL PRIMARY KEY, v TEXT NOT NULL)")?
+            let p_tiga: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.blob(lid_tiga.clone()),
+                bsqlite.OwnedVal.text("[15.27-15.29] I\n[15.35-15.46] was\n"),
+            ]
+            let _ = db.exec_params("INSERT INTO lyrics (lid, xml) VALUES (?1, ?2)", p_tiga)?
+            let p_sm: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.blob(lid_tiga.clone()),
+                bsqlite.OwnedVal.text("[[-70,\"INTRO\"],[16049,\"VERSE\"]]"),
+            ]
+            let _ = db.exec_params("INSERT INTO songmaps (lid, v) VALUES (?1, ?2)", p_sm)?
+            let p_nl: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.blob(lid_nolyrics.clone()),
+                bsqlite.OwnedVal.text("#NOLYRICS\n"),
+            ]
+            let _ = db.exec_params("INSERT INTO lyrics (lid, xml) VALUES (?1, ?2)", p_nl)?
+            let p_cu: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.blob(lid_custom.clone()),
+                bsqlite.OwnedVal.text("#CUSTOM\n[1.00-1.50] Custom\n"),
+            ]
+            let _ = db.exec_params("INSERT INTO lyrics (lid, xml) VALUES (?1, ?2)", p_cu)?
+        }
+
+        // Mimic VirtualDJ's exact closed Windows WAL state: 32KB -shm + 0-byte -wal sidecars on disk
+        let shm_path: str = "${extra_db}-shm"
+        let wal_path: str = "${extra_db}-wal"
+        std.sys.Fs.write(shm_path, Vec.filled<u8>(32768u64, 0u8))?
+        std.sys.Fs.write(wal_path, [])?
+
+        let t1: str = join_win_path(media_dir, "Tiga - Hot In Herre.mp4")
+        let t2: str = join_win_path(media_dir, "Tiga - Bugatti.mp4")
+        let t3: str = join_win_path(media_dir, "Felix - Hollywood.m4a")
+        let db_xml_path: str = join_win_path(vdj_dir, "database.xml")
+        let db_xml: str = """
+<VirtualDJ_Database Version="2024">
+  <Song FilePath="${escape_xml_attr(t1)}" FileSize="100">
+    <Tags Author="Tiga" Title="Hot In Herre" />
+    <Infos SongLength="209.18" />
+    <Scan Bpm="0.491803" AudioSig="${sig_tiga}" />
+  </Song>
+  <Song FilePath="${escape_xml_attr(t2)}" FileSize="200">
+    <Tags Author="Tiga" Title="Bugatti" />
+    <Infos SongLength="284.09" />
+    <Scan Bpm="0.465113" AudioSig="${sig_nolyrics}" />
+  </Song>
+  <Song FilePath="${escape_xml_attr(t3)}" FileSize="300">
+    <Tags Author="Felix" Title="Hollywood" />
+    <Infos SongLength="422.48" />
+    <Scan Bpm="0.451162" AudioSig="${sig_custom}" />
+  </Song>
+</VirtualDJ_Database>
+"""
+        std.sys.write_text(db_xml_path, db_xml)?
+
+        // Direct read-only queries succeed despite -shm/-wal and filter #NOLYRICS
+        let q_tiga: Option<str> = query_lyrics_from_extra_db(extra_db, lid_tiga)
+        assert q_tiga.is_some()
+        assert (q_tiga ?? "").contains("was")
+        let q_custom: Option<str> = query_lyrics_from_extra_db(extra_db, lid_custom)
+        assert q_custom.is_some()
+        assert (q_custom ?? "").contains("Custom")
+        assert query_lyrics_from_extra_db(extra_db, lid_nolyrics).is_none()
+
+        let map_res: Result<Map<str, bool>, str> = try_read_extra_db_lyrics_map(extra_db)
+        assert map_res.is_ok()
+        if map_res is .Ok(lmap) {
+            assert lmap.len() == 2u64
+            assert lmap.lookup(bytes_to_hex_lower(lid_tiga)) == .Some(false)
+            assert lmap.lookup(bytes_to_hex_lower(lid_custom)) == .Some(true)
+            assert lmap.lookup(bytes_to_hex_lower(lid_nolyrics)).is_none()
+        }
+
+        let sm_tiga: Option<str> = query_song_map_from_extra_db(extra_db, lid_tiga)
+        assert sm_tiga.is_some()
+        assert (sm_tiga ?? "").contains("INTRO")
+
+        // High-level lookup and search classify Tiga as vdj, Felix as custom, Bugatti (#NOLYRICS) as missing
+        let cache: VdjLibraryCache = VdjLibraryCache.with_db_paths_and_app_data(
+            [db_xml_path.clone()],
+            .Some(app_dir.clone()),
+        )
+        let lu_tiga = lookup_vdj_lyrics(mut cache, app_dir, LookupLyricsArgs {
+            file_path: .Some(t1.clone())
+            audio_sig: .Some(sig_tiga.clone())
+        })
+        assert lu_tiga.is_some()
+        if lu_tiga is .Some(r) {
+            assert r.source == "vdj-extra-db"
+            assert r.raw_text.contains("was")
+        }
+        let lu_nl = lookup_vdj_lyrics(mut cache, app_dir, LookupLyricsArgs {
+            file_path: .Some(t2.clone())
+            audio_sig: .Some(sig_nolyrics.clone())
+        })
+        assert lu_nl.is_none()
+
+        let res: SearchVdjSongsResult = search_vdj_songs_with_options(
+            mut cache,
+            app_dir,
+            SearchVdjSongsArgs { filter: .Some("all"), sort: .Some("title"), limit: .Some(50u64) },
+            false,
+        )
+        assert res.counts.all == 3u64
+        assert res.counts.has_lyrics == 2u64
+        assert res.counts.custom == 1u64
+        assert res.counts.missing == 1u64
+        // Sorted by title: Bugatti (missing), Hollywood (custom), Hot In Herre (vdj)
+        assert res.songs[0u64].title == .Some("Bugatti")
+        assert res.songs[0u64].lyrics_status == "missing"
+        assert res.songs[1u64].title == .Some("Hollywood")
+        assert res.songs[1u64].lyrics_status == "custom"
+        assert res.songs[2u64].title == .Some("Hot In Herre")
+        assert res.songs[2u64].lyrics_status == "vdj"
+
+        // Verify -shm sidecar was never modified or removed
+        let shm_st = std.sys.Fs.stat(shm_path)?
+        assert shm_st.len == 32768u64
+    }
+}
