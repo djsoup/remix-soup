@@ -2,7 +2,7 @@ import type {
   AudioEditClip,
   AudioEditKind,
   AutomixPoiMarker,
-  SongPhaseMarker,
+  SongMapMarker,
   VdjCuePoint,
   VdjEditDocument,
   VdjTrackMeta,
@@ -17,10 +17,12 @@ import {
   parseVdjFxActionString,
 } from './videoFx';
 import {
-  displayColorForPhase,
-  getSongPhasePreset,
-  inferSongPhaseKind,
-} from './songPhases';
+  displayColorForSongMap,
+  getSongMapPreset,
+  inferSongMapKind,
+  parseVdjScanSongMap,
+  serializeVdjScanSongMap,
+} from './songMaps';
 import { extractAutomixPoisFromCues } from './automix';
 
 let idCounter = 1;
@@ -128,6 +130,7 @@ export function parseDbiMetadata(dbiXml: string): VdjTrackMeta {
     }
     if (a.Key && !meta.key) meta.key = a.Key;
     if (a.AudioSig) meta.audioSig = a.AudioSig;
+    if (a.SongMap) meta.songMap = a.SongMap;
   }
 
   const poiRe = /<Poi\b([^>]*)\/?>/gi;
@@ -291,10 +294,10 @@ export function parseVdjEditXml(xml: string): VdjEditDocument {
   const meta = rawDbiXml ? parseDbiMetadata(rawDbiXml) : { cues: [] };
   const sortedAudioEdits = audioEdits.sort((a, b) => a.pos - b.pos);
 
-  // Reconstruct paired Video FX Action POI clips, Song Phase markers & Automix POIs from <dbi>,
-  // mapping VirtualDJ's post-cut/loop edited timestamps back onto Remix Soup's source timeline!
+  // Reconstruct paired Video FX Action POI clips, Song Map markers & Automix POIs from <dbi>,
+  // mapping VirtualDJ's post-cut/loop edited timestamps back onto Blood Soup's source timeline!
   const videoFxClips = extractVideoFxClipsFromCues(meta.cues, sortedAudioEdits);
-  const songPhases = extractSongPhasesFromCues(meta.cues, sortedAudioEdits);
+  const songMaps = extractSongMapsFromDbi(meta, sortedAudioEdits);
   const automixPois = extractAutomixPoisFromCues(meta.cues, (editedPos) =>
     unmapPoiPositionFromAudioEdits(editedPos, sortedAudioEdits)
   );
@@ -308,7 +311,7 @@ export function parseVdjEditXml(xml: string): VdjEditDocument {
     videoClips: finalVideoClips,
     videoLayerCount,
     videoFxClips,
-    songPhases,
+    songMaps,
     ...(automixPois.length > 0 ? { automixPois } : {}),
     rawVideoElements,
     rawDbiXml,
@@ -435,29 +438,67 @@ export function extractVideoFxClipsFromCues(
 }
 
 /**
- * Extracts VirtualDJ `Type="remix"` POIs into structured SongPhaseMarker items for the
- * Algoriddim-style Song Phase timeline bar.
+ * Extracts VirtualDJ `Type="remix"` POIs into structured SongMapMarker items for the
+ * Song Maps timeline bar (used for backward compatibility with older `.vdjedit` files).
  */
-export function extractSongPhasesFromCues(
+export function extractSongMapsFromCues(
   cues: VdjCuePoint[],
   audioEdits: AudioEditClip[] = []
-): SongPhaseMarker[] {
+): SongMapMarker[] {
   return cues
     .filter((c) => c.type.toLowerCase() === 'remix')
     .sort((a, b) => a.pos - b.pos)
     .map((c) => {
-      const kind = inferSongPhaseKind(c.name);
-      const preset = getSongPhasePreset(kind);
+      const kind = inferSongMapKind(c.name);
+      const preset = getSongMapPreset(kind);
       const vdjColor = c.color || preset.vdjColor;
       return {
-        id: createClipId('phase'),
+        id: createClipId('songmap'),
         kind,
         name: c.name?.trim() || preset.label,
         pos: unmapPoiPositionFromAudioEdits(c.pos, audioEdits),
-        color: displayColorForPhase(kind, vdjColor),
+        color: displayColorForSongMap(kind, vdjColor),
         vdjColor,
       };
     });
+}
+
+/**
+ * Extracts Song Maps from `<dbi>` metadata, preferring VirtualDJ's native `<Scan SongMap="..." />`
+ * attribute (while preserving custom names/colors from synced `Type="remix"` POIs at matching
+ * positions) and falling back seamlessly to `Type="remix"` POIs for legacy `.vdjedit` files.
+ */
+export function extractSongMapsFromDbi(
+  meta: Pick<VdjTrackMeta, 'songMap' | 'cues'>,
+  audioEdits: AudioEditClip[] = []
+): SongMapMarker[] {
+  const fromCues = extractSongMapsFromCues(meta.cues, audioEdits);
+  const fromScan = meta.songMap
+    ? parseVdjScanSongMap(meta.songMap, {
+        mapPos: (editedPos) => unmapPoiPositionFromAudioEdits(editedPos, audioEdits),
+        createId: () => createClipId('songmap'),
+      })
+    : [];
+
+  if (fromScan.length === 0) {
+    return fromCues;
+  }
+  if (fromCues.length === 0) {
+    return fromScan;
+  }
+
+  // Both <Scan SongMap> and Type="remix" POIs exist: use <Scan SongMap> for exact VirtualDJ
+  // section codes/positions, carrying over any custom label or color from a matching remix POI.
+  return fromScan.map((sm) => {
+    const matchedCue = fromCues.find((c) => Math.abs(c.pos - sm.pos) <= 0.08);
+    if (!matchedCue) return sm;
+    return {
+      ...sm,
+      name: matchedCue.name,
+      color: matchedCue.color,
+      vdjColor: matchedCue.vdjColor,
+    };
+  });
 }
 
 /**
@@ -550,13 +591,13 @@ export function removeCueFromDbi(
 }
 
 /**
- * Injects paired VirtualDJ Action POIs (<Poi Type="action" Action="... on" /> and "... off")
- * and Song Phase Remix POIs (<Poi Name="..." Pos="..." Color="..." Type="remix" />)
- * into a <dbi> XML block:
+ * Injects paired VirtualDJ Action POIs (`<Poi Type="action" Action="... on" />` and `"... off"`),
+ * Song Map sections (both native `<Scan ... SongMap="..." />` and backward-compatible
+ * `<Poi Name="..." Pos="..." Color="..." Type="remix" />`), and Automix POIs into a `<dbi>` block:
  * - Removes previously generated VFX Action POIs & old remix POIs first to prevent duplicates
- * - Optionally clears ALL existing Hot Cues (`Type="cue"`) before writing Song Phases
+ * - ALWAYS preserves existing Hot Cues (`Type="cue"`)
  * - Omits redundant colliding `Off` POIs when the same effect continues back-to-back
- * - Sorts ALL <Poi /> elements inside <dbi> strictly by Pos ascending (matching VirtualDJ)
+ * - Sorts ALL `<Poi />` elements inside `<dbi>` strictly by Pos ascending (matching VirtualDJ)
  */
 export function injectVideoFxPoisIntoDbi(
   dbiXml: string | undefined,
@@ -565,9 +606,8 @@ export function injectVideoFxPoisIntoDbi(
     targetVdjEditPath?: string;
     hasVideoClips?: boolean;
     audioEdits?: AudioEditClip[];
-    songPhases?: SongPhaseMarker[];
+    songMaps?: SongMapMarker[];
     automixPois?: AutomixPoiMarker[];
-    clearHotCues?: boolean;
     fallbackMeta?: {
       beatDuration?: number;
       phase?: number;
@@ -576,11 +616,11 @@ export function injectVideoFxPoisIntoDbi(
   } = {}
 ): string | undefined {
   const sortedFx = [...videoFxClips].sort((a, b) => a.pos - b.pos);
-  const sortedPhases = [...(options.songPhases ?? [])].sort((a, b) => a.pos - b.pos);
+  const sortedSongMaps = [...(options.songMaps ?? [])].sort((a, b) => a.pos - b.pos);
   const sortedAutomix = [...(options.automixPois ?? [])].sort((a, b) => a.pos - b.pos);
-  const hasExplicitPhases = options.songPhases !== undefined;
+  const hasExplicitSongMaps = options.songMaps !== undefined;
   const hasExplicitAutomix = options.automixPois !== undefined;
-  if (!dbiXml && sortedFx.length === 0 && sortedPhases.length === 0 && sortedAutomix.length === 0) {
+  if (!dbiXml && sortedFx.length === 0 && sortedSongMaps.length === 0 && sortedAutomix.length === 0) {
     return undefined;
   }
 
@@ -611,7 +651,7 @@ export function injectVideoFxPoisIntoDbi(
     });
   }
 
-  // Ensure <Scan> exists if we have fallback beatgrid info, so VirtualDJ doesn't auto-rescan and wipe Remix POIs
+  // Ensure <Scan> exists if we have fallback beatgrid info, so VirtualDJ doesn't auto-rescan and wipe Song Maps
   if (fallbackScanLine && !/<Scan\b/i.test(xml)) {
     xml = xml.replace(/(<Infos\b[^>]*\/>)/i, `$1${fallbackScanLine}`);
   }
@@ -641,9 +681,8 @@ export function injectVideoFxPoisIntoDbi(
   const allPois: SortablePoi[] = [];
   let orderCounter = 0;
 
-  // Extract all existing <Poi ... /> lines, dropping previously generated VFX Action POIs,
-  // old Type="remix" POIs (when songPhases is managed or clearHotCues is true), and
-  // all Type="cue" hot cues when clearHotCues is true!
+  // Extract all existing <Poi ... /> lines, dropping previously generated VFX Action POIs
+  // and old Type="remix" POIs (when songMaps is managed). Existing Type="cue" hot cues are ALWAYS kept.
   xml = xml.replace(/[ \t]*<Poi\b([^>]*)\/>\r?\n?/gi, (_full, attrStr: string) => {
     const attrs = parseAttributes(attrStr);
     const poiType = (attrs.Type || 'cue').toLowerCase();
@@ -655,13 +694,10 @@ export function injectVideoFxPoisIntoDbi(
         return '';
       }
     }
-    if ((hasExplicitPhases || options.clearHotCues) && poiType === 'remix') {
+    if (hasExplicitSongMaps && poiType === 'remix') {
       return '';
     }
     if (hasExplicitAutomix && poiType === 'automix') {
-      return '';
-    }
-    if (options.clearHotCues && poiType === 'cue') {
       return '';
     }
     const pos = Number(attrs.Pos);
@@ -674,59 +710,111 @@ export function injectVideoFxPoisIntoDbi(
     return '';
   });
 
-  // Inject Song Phase Remix POIs (<Poi Name="Intro" Pos="..." Color="..." Type="remix" />)
-  // Phases outside <cut> regions map directly to edited time; if a phase fell inside a <cut>,
-  // carry the last phase inside that cut forward to the cut exit unless another phase already
-  // begins right after the cut so no audible section loses its Remix Point!
+  // Inject Song Map sections as both native <Scan SongMap="..." /> and backward-compatible
+  // <Poi Name="Intro" Pos="..." Color="..." Type="remix" /> POIs.
+  // Sections outside <cut> regions map directly to edited time; if a section fell inside a <cut>,
+  // carry the last section inside that cut forward to the cut exit unless another section already
+  // begins right after the cut so no audible section loses its Song Map marker!
   const audioEdits = options.audioEdits ?? [];
   const sortedCuts = audioEdits
     .filter((e) => e.kind === 'cut' && e.length > 0.01)
     .sort((a, b) => a.pos - b.pos);
 
-  const directPhases: Array<{ ph: SongPhaseMarker; mappedPos: number }> = [];
-  const carriedByCut = new Map<number, { ph: SongPhaseMarker; mappedPos: number }>();
+  const directSongMaps: Array<{ sm: SongMapMarker; mappedPos: number }> = [];
+  const carriedByCut = new Map<number, { sm: SongMapMarker; mappedPos: number }>();
 
-  for (const ph of sortedPhases) {
-    const mappedPos = remapPoiPositionForAudioEdits(ph.pos, audioEdits);
+  for (const sm of sortedSongMaps) {
+    const mappedPos = remapPoiPositionForAudioEdits(sm.pos, audioEdits);
     if (mappedPos !== null) {
-      directPhases.push({ ph, mappedPos });
+      directSongMaps.push({ sm, mappedPos });
       continue;
     }
     const cutIdx = sortedCuts.findIndex(
-      (c) => ph.pos > c.pos + 0.005 && ph.pos < c.pos + c.length - 0.005
+      (c) => sm.pos > c.pos + 0.005 && sm.pos < c.pos + c.length - 0.005
     );
     if (cutIdx >= 0) {
       const cutExitSource = sortedCuts[cutIdx].pos + sortedCuts[cutIdx].length;
       const cutExitMapped = remapPoiPositionForAudioEdits(cutExitSource, audioEdits);
       if (cutExitMapped !== null) {
-        // Keep the latest phase inside this cut as the active section when audio resumes
-        carriedByCut.set(cutIdx, { ph, mappedPos: cutExitMapped });
+        // Keep the latest section inside this cut as the active section when audio resumes
+        carriedByCut.set(cutIdx, { sm, mappedPos: cutExitMapped });
       }
     }
   }
 
-  const resolvedPhases: Array<{ ph: SongPhaseMarker; mappedPos: number }> = [...directPhases];
+  const resolvedSongMaps: Array<{ sm: SongMapMarker; mappedPos: number }> = [...directSongMaps];
   for (const carried of carriedByCut.values()) {
-    const alreadyCovered = resolvedPhases.some(
+    const alreadyCovered = resolvedSongMaps.some(
       (p) => Math.abs(p.mappedPos - carried.mappedPos) <= 0.25
     );
     if (!alreadyCovered) {
-      resolvedPhases.push(carried);
+      resolvedSongMaps.push(carried);
     }
   }
-  resolvedPhases.sort((a, b) => a.mappedPos - b.mappedPos);
+  resolvedSongMaps.sort((a, b) => a.mappedPos - b.mappedPos);
 
-  let lastWrittenPhasePos = -Infinity;
-  for (const { ph, mappedPos } of resolvedPhases) {
-    if (Math.abs(mappedPos - lastWrittenPhasePos) <= 0.02) continue;
-    lastWrittenPhasePos = mappedPos;
-    const colorAttr = ph.vdjColor ? ` Color="${escapeXmlAttr(ph.vdjColor)}"` : '';
+  const writtenSongMaps: Array<{ sm: SongMapMarker; mappedPos: number }> = [];
+  let lastWrittenSongMapPos = -Infinity;
+  for (const { sm, mappedPos } of resolvedSongMaps) {
+    if (Math.abs(mappedPos - lastWrittenSongMapPos) <= 0.02) continue;
+    lastWrittenSongMapPos = mappedPos;
+    writtenSongMaps.push({ sm, mappedPos });
+    const colorAttr = sm.vdjColor ? ` Color="${escapeXmlAttr(sm.vdjColor)}"` : '';
     allPois.push({
       pos: mappedPos,
       tiePriority: 0,
       order: orderCounter++,
-      line: `\t\t<Poi Name="${escapeXmlAttr(ph.name)}" Pos="${formatVdjNumber(mappedPos)}"${colorAttr} Type="remix" />`,
+      line: `\t\t<Poi Name="${escapeXmlAttr(sm.name)}" Pos="${formatVdjNumber(mappedPos)}"${colorAttr} Type="remix" />`,
     });
+  }
+
+  // Upsert or remove VirtualDJ native SongMap="..." attribute inside <Scan ... />
+  if (hasExplicitSongMaps) {
+    const lastSecPos =
+      writtenSongMaps.length > 0 ? writtenSongMaps[writtenSongMaps.length - 1].mappedPos : 0;
+    let songMapDuration: number | undefined;
+    const rawLen = options.fallbackMeta?.songLength;
+    if (rawLen && rawLen > 0) {
+      const editedCand =
+        audioEdits.length > 0 ? computeEditedDuration(rawLen, audioEdits) : rawLen;
+      if (editedCand > lastSecPos + 0.5) {
+        songMapDuration = editedCand;
+      } else if (rawLen > lastSecPos + 0.5) {
+        songMapDuration = rawLen;
+      }
+    }
+    const serializedSongMap = serializeVdjScanSongMap(
+      writtenSongMaps.map(({ sm, mappedPos }) => ({ ...sm, pos: mappedPos })),
+      songMapDuration
+    );
+
+    if (serializedSongMap) {
+      const escapedSm = escapeXmlAttr(serializedSongMap);
+      if (/<Scan\b/i.test(xml)) {
+        xml = xml.replace(/<Scan\b([^>]*?)\s*\/>/i, (_full, attrStr: string) => {
+          if (/\bSongMap="[^"]*"/i.test(attrStr)) {
+            return `<Scan${attrStr.replace(/\bSongMap="[^"]*"/i, `SongMap="${escapedSm}"`)} />`;
+          }
+          const trimmedAttrs = attrStr.trimEnd();
+          return `<Scan${trimmedAttrs} SongMap="${escapedSm}" />`;
+        });
+      } else if (/<Infos\b[^>]*\/>/i.test(xml)) {
+        xml = xml.replace(
+          /(<Infos\b[^>]*\/>)/i,
+          `$1\r\n\t\t<Scan Version="801" SongMap="${escapedSm}" Flag="32768" />`
+        );
+      } else {
+        xml = xml.replace(
+          /(<dbi\b[^>]*>)/i,
+          `$1\r\n\t\t<Scan Version="801" SongMap="${escapedSm}" Flag="32768" />`
+        );
+      }
+    } else if (/<Scan\b[^>]*\bSongMap="[^"]*"/i.test(xml)) {
+      xml = xml.replace(/<Scan\b([^>]*?)\s*\/>/i, (_full, attrStr: string) => {
+        const stripped = attrStr.replace(/\s*\bSongMap="[^"]*"/i, '').trimEnd();
+        return `<Scan${stripped} />`;
+      });
+    }
   }
 
   // Inject Automix POIs (<Poi Pos="..." Type="automix" Point="..." />) mapped through Track Cleaner cuts/loops
@@ -853,7 +941,7 @@ function serializeExtraAttrs(extra?: Record<string, string>): string {
 
 export function serializeVdjEditXml(
   doc: VdjEditDocument,
-  options?: { hiddenVideoLayers?: Set<number>; clearHotCues?: boolean }
+  options?: { hiddenVideoLayers?: Set<number> }
 ): string {
   const lines: string[] = ['<?xml version="1.0" encoding="UTF-8"?>'];
 
@@ -919,14 +1007,13 @@ export function serializeVdjEditXml(
     lines.push('\t</video>');
   }
 
-  // Preserve <dbi> block (and inject Video FX Action POIs + Song Phase Remix POIs cleanly!)
+  // Preserve <dbi> block (and inject Video FX Action POIs + Song Maps cleanly!)
   const finalDbi = injectVideoFxPoisIntoDbi(doc.rawDbiXml, doc.videoFxClips ?? [], {
     targetVdjEditPath: doc.meta.filePath,
     hasVideoClips: exportVideoClips.length > 0,
     audioEdits: doc.audioEdits,
-    songPhases: doc.songPhases,
+    songMaps: doc.songMaps,
     automixPois: doc.automixPois,
-    clearHotCues: options?.clearHotCues,
     fallbackMeta: {
       beatDuration: doc.meta.beatDuration,
       phase: doc.meta.phase,
@@ -1157,7 +1244,7 @@ export function createEmptyDocument(
     videoClips: [],
     videoLayerCount: 2,
     videoFxClips: [],
-    songPhases: [],
+    songMaps: [],
     rawVideoElements: [],
     meta: {
       cues: [],

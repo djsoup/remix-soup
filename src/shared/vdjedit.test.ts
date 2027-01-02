@@ -20,11 +20,16 @@ import {
   registerInstalledVideoFxPlugins,
 } from './videoFx';
 import {
-  detectSongPhasesFromWaveform,
-  getSongPhasePreset,
+  detectSongMapsFromWaveform,
+  getSongMapPreset,
   hexToVdjArgb,
+  parseVdjExtraDbSongMap,
+  parseVdjScanSongMap,
+  serializeVdjScanSongMap,
+  songMapKindToVdjCode,
   vdjArgbToHex,
-} from './songPhases';
+  vdjCodeToSongMapKind,
+} from './songMaps';
 import {
   createLyricLine,
   findActiveLyricAtTime,
@@ -494,14 +499,14 @@ describe('vdjedit XML parser & serializer', () => {
     expect(reparsed.videoFxClips[3].sliders).toEqual({ 1: 100, 2: 0, 3: 8, 4: 25 });
   });
 
-  it('detects song phases onto beatgrid bars and exports/round-trips VirtualDJ Type="remix" POIs with exact ARGB colors', () => {
+  it('detects song maps onto beatgrid bars and exports/round-trips VirtualDJ <Scan SongMap> and Type="remix" POIs with exact ARGB colors', () => {
     // Verify VirtualDJ ARGB color conversion matches real VDJ database.xml values
     expect(hexToVdjArgb('#4a86e6')).toBe('4283074278');
     expect(vdjArgbToHex('4283074278')).toBe('#4a86e6');
-    expect(getSongPhasePreset('intro').vdjColor).toBe('4283074278');
-    expect(getSongPhasePreset('verse').vdjColor).toBe('4278255360');
-    expect(getSongPhasePreset('chorus').vdjColor).toBe('4294901760');
-    expect(getSongPhasePreset('breakdown').vdjColor).toBe('4294967040');
+    expect(getSongMapPreset('intro').vdjColor).toBe('4283074278');
+    expect(getSongMapPreset('verse').vdjColor).toBe('4278255360');
+    expect(getSongMapPreset('chorus').vdjColor).toBe('4294901760');
+    expect(getSongMapPreset('breakdown').vdjColor).toBe('4294967040');
 
     // Synthetic 160s track @ 120 BPM (bar = 2.0s, 80 bars):
     // Bars 0-8: Intro (0.25), 8-24: Verse (0.55), 24-40: Chorus (0.95),
@@ -522,7 +527,7 @@ describe('vdjedit XML parser & serializer', () => {
     fillBars(64, 72, 0.95);
     fillBars(72, 80, 0.25);
 
-    const detected = detectSongPhasesFromWaveform({
+    const detected = detectSongMapsFromWaveform({
       peaks,
       peaksPerSec: pps,
       duration,
@@ -536,31 +541,33 @@ describe('vdjedit XML parser & serializer', () => {
     expect(detected.some((p) => p.kind === 'chorus')).toBe(true);
     expect(detected.some((p) => p.kind === 'breakdown')).toBe(true);
 
-    // Export into .vdjedit XML and verify exact VirtualDJ <Poi ... Type="remix" /> tags + clean round-trip
+    // Export into .vdjedit XML and verify both native <Scan SongMap> and <Poi ... Type="remix" /> tags + clean round-trip
     const doc = parseVdjEditXml(SAMPLE_VIDEO_EDIT);
-    doc.songPhases = detected;
+    doc.songMaps = detected;
     const xml = serializeVdjEditXml(doc);
     expect(xml).toContain(`<Poi Name="Intro" Pos="0.0" Color="4283074278" Type="remix" />`);
     expect(xml).toContain(`Type="remix"`);
+    expect(xml).toContain(`SongMap="0:0,`);
 
     const reparsed = parseVdjEditXml(xml);
-    expect(reparsed.songPhases).toHaveLength(detected.length);
-    expect(reparsed.songPhases.map((p) => p.name)).toEqual(detected.map((p) => p.name));
-    expect(reparsed.songPhases[0].vdjColor).toBe('4283074278');
+    expect(reparsed.songMaps).toHaveLength(detected.length);
+    expect(reparsed.songMaps.map((p) => p.name)).toEqual(detected.map((p) => p.name));
+    expect(reparsed.songMaps[0].vdjColor).toBe('4283074278');
 
     // Re-serializing produces zero duplicate remix POIs
     const xml2 = serializeVdjEditXml(reparsed);
     expect((xml2.match(/Type="remix"/g) ?? []).length).toBe(detected.length);
 
-    // Fresh document without rawDbiXml still gets <Scan ... Flag="32768" /> + Remix POIs so VirtualDJ preserves them
+    // Fresh document without rawDbiXml still gets <Scan ... SongMap="..." /> + Remix POIs so VirtualDJ preserves them
     const freshDoc = parseVdjEditXml(SAMPLE_VIDEO_EDIT);
     freshDoc.rawDbiXml = undefined;
     freshDoc.meta.beatDuration = 0.5;
     freshDoc.meta.phase = 0.04;
     freshDoc.meta.songLength = 160;
-    freshDoc.songPhases = detected;
+    freshDoc.songMaps = detected;
     const freshXml = serializeVdjEditXml(freshDoc);
-    expect(freshXml).toContain('<Scan Version="801" Bpm="0.5" Phase="0.04" Flag="32768" />');
+    expect(freshXml).toContain('<Scan Version="801" Bpm="0.5" Phase="0.04" Flag="32768" SongMap="');
+    expect(freshXml).toContain(':13" />');
     expect(freshXml).toContain('<Poi Name="Intro" Pos="0.0" Color="4283074278" Type="remix" />');
   });
 
@@ -579,7 +586,7 @@ describe('vdjedit XML parser & serializer', () => {
     });
   });
 
-  it('clears all existing hot cues and old remix points before writing Song Phase Remix POIs when clearHotCues is enabled', () => {
+  it('always preserves existing hot cues while replacing old remix points and writing <Scan SongMap> on save', () => {
     const richDbi = `<dbi FilePath="D:\\Artist - Don't Stop (SOUP! Video Edit).vdjedit" FileSize="2000" Flag="318767168">
 \t\t<Tags Author="Artist" Title="Don&apos;t Stop" Flag="1" />
 \t\t<Infos SongLength="200.0" LastModified="1797150000" />
@@ -605,7 +612,8 @@ describe('vdjedit XML parser & serializer', () => {
     const doc = parseVdjEditXml(SAMPLE_VIDEO_EDIT);
     doc.source = "D:\\Artist - Don't Stop.mp3";
     doc.rawDbiXml = richDbi;
-    doc.songPhases = [
+    doc.meta.songLength = 200;
+    doc.songMaps = [
       {
         id: 'p1',
         kind: 'intro',
@@ -624,36 +632,26 @@ describe('vdjedit XML parser & serializer', () => {
       },
     ];
 
-    const xml = serializeVdjEditXml(doc, { clearHotCues: true });
+    const xml = serializeVdjEditXml(doc);
     // Apostrophes escaped to &apos; matching VirtualDJ native XML
     expect(xml).toContain('source="D:\\Artist - Don&apos;t Stop.mp3"');
-    // Old hot cues & old Break 1/End Break 1 remix POIs are completely removed
-    expect(xml).not.toContain('Type="cue"');
-    expect(xml).not.toContain('Name="Start"');
-    expect(xml).not.toContain('Name="16beat"');
+    // Existing hot cues are ALWAYS preserved!
+    expect(xml).toContain('Name="Start" Pos="0.02" Num="1" Type="cue"');
+    expect(xml).toContain('Name="16beat" Pos="8.02" Num="2" Type="cue"');
+    // Old Break 1/End Break 1 remix POIs are replaced cleanly
     expect(xml).not.toContain('Name="Break 1"');
     expect(xml).not.toContain('Name="End Break 1"');
-    // Structural POIs & new Song Phase Remix POIs are cleanly preserved
+    // Structural POIs, native <Scan SongMap>, & new Song Map Remix POIs are written cleanly
     expect(xml).toContain('Type="beatgrid"');
     expect(xml).toContain('Point="realStart"');
     expect(xml).toContain('Action="stem Melody 1"');
+    expect(xml).toContain('SongMap="0.02:0,32.02:8,200:13"');
     expect(xml).toContain('<Poi Name="Intro" Pos="0.02" Color="4283074278" Type="remix" />');
     expect(xml).toContain('<Poi Name="Chorus" Pos="32.02" Color="4294901760" Type="remix" />');
     expect((xml.match(/Type="remix"/g) ?? []).length).toBe(2);
-
-    // Default behavior (clearHotCues omitted/false): clears ONLY existing Type="remix" POIs
-    // while keeping ALL existing Type="cue" hot cues intact!
-    const xmlKeepCues = serializeVdjEditXml(doc);
-    expect(xmlKeepCues).toContain('Name="Start" Pos="0.02" Num="1" Type="cue"');
-    expect(xmlKeepCues).toContain('Name="16beat" Pos="8.02" Num="2" Type="cue"');
-    expect(xmlKeepCues).not.toContain('Name="Break 1"');
-    expect(xmlKeepCues).not.toContain('Name="End Break 1"');
-    expect(xmlKeepCues).toContain('<Poi Name="Intro" Pos="0.02" Color="4283074278" Type="remix" />');
-    expect(xmlKeepCues).toContain('<Poi Name="Chorus" Pos="32.02" Color="4294901760" Type="remix" />');
-    expect((xmlKeepCues.match(/Type="remix"/g) ?? []).length).toBe(2);
   });
 
-  it('keeps 100% of Song Phases on tracks with Track Cleaner <cut> edits and round-trips edited timestamps losslessly', () => {
+  it('keeps 100% of Song Maps on tracks with Track Cleaner <cut> edits and round-trips edited timestamps losslessly', () => {
     // Mirrors Justin Bieber - Up All Night (100 BPM, 0.60s beat, 2.40s bar, ~192s source)
     // with cuts [16.8..81.6] and [115.2..172.8] -> 69.6s edited length
     const audioEdits = [
@@ -675,7 +673,7 @@ describe('vdjedit XML parser & serializer', () => {
     fillRange(115.2, 172.8, 0.4); // Cut #2 (removed!)
     fillRange(172.8, 192, 0.25); // Outro (audible)
 
-    const detected = detectSongPhasesFromWaveform({
+    const detected = detectSongMapsFromWaveform({
       peaks,
       peaksPerSec: pps,
       duration,
@@ -684,20 +682,21 @@ describe('vdjedit XML parser & serializer', () => {
       audioEdits,
     });
 
-    // Must detect at least 4 audible phases (Intro, cut-resume Verse, Chorus, cut-resume Outro)
+    // Must detect at least 4 audible sections (Intro, cut-resume Verse, Chorus, cut-resume Outro)
     expect(detected.length).toBeGreaterThanOrEqual(4);
-    // ZERO detected phases may fall strictly inside either <cut> region
-    for (const ph of detected) {
-      expect(ph.pos > 16.85 && ph.pos < 81.55).toBe(false);
-      expect(ph.pos > 115.25 && ph.pos < 172.75).toBe(false);
+    // ZERO detected sections may fall strictly inside either <cut> region
+    for (const sm of detected) {
+      expect(sm.pos > 16.85 && sm.pos < 81.55).toBe(false);
+      expect(sm.pos > 115.25 && sm.pos < 172.75).toBe(false);
     }
 
-    // Export into .vdjedit XML -> 100% of detected phases must survive export!
+    // Export into .vdjedit XML -> 100% of detected sections must survive export!
     const doc = parseVdjEditXml(SAMPLE_AUDIO_EDIT);
     doc.audioEdits = audioEdits;
-    doc.songPhases = detected;
-    const xml1 = serializeVdjEditXml(doc, { clearHotCues: true });
+    doc.songMaps = detected;
+    const xml1 = serializeVdjEditXml(doc);
     expect((xml1.match(/Type="remix"/g) ?? []).length).toBe(detected.length);
+    expect(xml1).toContain('SongMap="');
 
     // Inverse unmapping restores exact source timestamps on re-open & re-save!
     expect(unmapPoiPositionFromAudioEdits(0.02, audioEdits)).toBeCloseTo(0.02, 2);
@@ -705,23 +704,105 @@ describe('vdjedit XML parser & serializer', () => {
     expect(unmapPoiPositionFromAudioEdits(50.42, audioEdits)).toBeCloseTo(172.82, 2);
 
     const reparsed = parseVdjEditXml(xml1);
-    expect(reparsed.songPhases).toHaveLength(detected.length);
-    const xml2 = serializeVdjEditXml(reparsed, { clearHotCues: true });
+    expect(reparsed.songMaps).toHaveLength(detected.length);
+    const xml2 = serializeVdjEditXml(reparsed);
     expect((xml2.match(/Type="remix"/g) ?? []).length).toBe(detected.length);
 
-    // Even if a user manually drops a phase inside a <cut>, export carries it to the cut exit seam
+    // Even if a user manually drops a section inside a <cut>, export carries it to the cut exit seam
     const manualDoc = parseVdjEditXml(SAMPLE_AUDIO_EDIT);
     manualDoc.audioEdits = audioEdits;
-    manualDoc.songPhases = [
+    manualDoc.songMaps = [
       { id: 'm1', kind: 'intro', name: 'Intro', pos: 0.02, color: '#4a86e6', vdjColor: '4283074278' },
       { id: 'm2', kind: 'chorus', name: 'Chorus', pos: 48.0, color: '#ef4444', vdjColor: '4294901760' },
       { id: 'm3', kind: 'outro', name: 'Outro', pos: 172.82, color: '#4a86e6', vdjColor: '4283074278' },
     ];
-    const manualXml = serializeVdjEditXml(manualDoc, { clearHotCues: true });
+    const manualXml = serializeVdjEditXml(manualDoc);
     expect(manualXml).toContain('Name="Intro" Pos="0.02"');
     expect(manualXml).toContain('Name="Chorus" Pos="16.8"');
     expect(manualXml).toContain('Name="Outro" Pos="50.42"');
+    expect(manualXml).toContain('SongMap="0.02:0,16.8:8,50.42:1,69.648:13"');
     expect((manualXml.match(/Type="remix"/g) ?? []).length).toBe(3);
+  });
+
+  it('parses and serializes all 14 VirtualDJ Build 9860+ <Scan SongMap> codes and legacy extra.db JSON', () => {
+    // Verify complete 14-code mapping (0..12 musical sections, 13 = Silence/End)
+    expect(vdjCodeToSongMapKind(0)).toBe('intro');
+    expect(vdjCodeToSongMapKind(1)).toBe('outro');
+    expect(vdjCodeToSongMapKind(2)).toBe('buildup');
+    expect(vdjCodeToSongMapKind(3)).toBe('drop');
+    expect(vdjCodeToSongMapKind(4)).toBe('groove');
+    expect(vdjCodeToSongMapKind(5)).toBe('breakdown');
+    expect(vdjCodeToSongMapKind(6)).toBe('prechorus');
+    expect(vdjCodeToSongMapKind(7)).toBe('postchorus');
+    expect(vdjCodeToSongMapKind(8)).toBe('chorus');
+    expect(vdjCodeToSongMapKind(9)).toBe('verse');
+    expect(vdjCodeToSongMapKind(10)).toBe('bridge');
+    expect(vdjCodeToSongMapKind(11)).toBe('break');
+    expect(vdjCodeToSongMapKind(12)).toBe('instrumental');
+    expect(vdjCodeToSongMapKind(13)).toBeNull();
+
+    expect(songMapKindToVdjCode('intro')).toBe(0);
+    expect(songMapKindToVdjCode('outro')).toBe(1);
+    expect(songMapKindToVdjCode('buildup')).toBe(2);
+    expect(songMapKindToVdjCode('drop')).toBe(3);
+    expect(songMapKindToVdjCode('groove')).toBe(4);
+    expect(songMapKindToVdjCode('breakdown')).toBe(5);
+    expect(songMapKindToVdjCode('prechorus')).toBe(6);
+    expect(songMapKindToVdjCode('postchorus')).toBe(7);
+    expect(songMapKindToVdjCode('chorus')).toBe(8);
+    expect(songMapKindToVdjCode('verse')).toBe(9);
+    expect(songMapKindToVdjCode('bridge')).toBe(10);
+    expect(songMapKindToVdjCode('break')).toBe(11);
+    expect(songMapKindToVdjCode('instrumental')).toBe(12);
+
+    // Real VirtualDJ Build 9860+ <Scan SongMap="..."> string
+    const rawScanMap =
+      '0:13,1.1101:0,30.381:9,66.381:8,84.395:9,120.41:8,138.44:7,156.45:9,174.46:8,210.49:1,228.44:13';
+    const parsedScan = parseVdjScanSongMap(rawScanMap);
+    expect(parsedScan.map((m) => [m.kind, m.name])).toEqual([
+      ['intro', 'Intro'],
+      ['verse', 'Verse'],
+      ['chorus', 'Chorus'],
+      ['verse', 'Verse 2'],
+      ['chorus', 'Chorus 2'],
+      ['postchorus', 'Post-Chorus'],
+      ['verse', 'Verse 3'],
+      ['chorus', 'Chorus 3'],
+      ['outro', 'Outro'],
+    ]);
+    expect(parsedScan[0].pos).toBeCloseTo(1.1101, 4);
+
+    // Serialize back with track duration emits 0:13 and <duration>:13 bookends
+    expect(serializeVdjScanSongMap(parsedScan, 228.44)).toBe(rawScanMap);
+
+    // Legacy extra.db JSON with negative leading millisecond offset (-70ms -> clamped to 0)
+    const rawExtraDb =
+      '[[-70,"INTRO"],[22155,"DROP"],[66463,"BUILDUP"],[81232,"DROP"],[125540,"BREAKDOWN"],[140310,"BUILDUP"],[177233,"DROP"],[221541,"OUTRO"]]';
+    const parsedLegacy = parseVdjExtraDbSongMap(rawExtraDb);
+    expect(parsedLegacy).toHaveLength(8);
+    expect(parsedLegacy[0]).toMatchObject({ kind: 'intro', name: 'Intro', pos: 0 });
+    expect(parsedLegacy[1]).toMatchObject({ kind: 'drop', name: 'Drop', pos: 22.155 });
+    expect(parsedLegacy[4]).toMatchObject({ kind: 'breakdown', name: 'Breakdown', pos: 125.54 });
+    expect(parsedLegacy[7]).toMatchObject({ kind: 'outro', name: 'Outro', pos: 221.541 });
+
+    // Parsing a .vdjedit whose <dbi><Scan SongMap="..."> exists WITHOUT Type="remix" POIs
+    const scanOnlyEdit = `<?xml version="1.0" encoding="UTF-8"?>
+<edit source="D:\\Test.mp3" sourcesize="12345">
+\t<dbi FilePath="D:\\Test.vdjedit" Flag="16">
+\t\t<Infos SongLength="200.0" />
+\t\t<Scan Version="801" Bpm="0.5" Phase="0.1" SongMap="0:13,0.5:0,30.5:4,106.5:5,121.5:2,136.5:3,180.5:1,200:13" />
+\t</dbi>
+</edit>`;
+    const parsedEdit = parseVdjEditXml(scanOnlyEdit);
+    expect(parsedEdit.meta.songMap).toContain('30.5:4');
+    expect(parsedEdit.songMaps.map((m) => m.kind)).toEqual([
+      'intro',
+      'groove',
+      'breakdown',
+      'buildup',
+      'drop',
+      'outro',
+    ]);
   });
 
   it('parses VirtualDJ extra.db word-by-word lyrics, groups lines, flags explicit words, and resolves active karaoke word', () => {

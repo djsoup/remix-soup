@@ -40,7 +40,7 @@ const TABS: { id: ManualTab; label: string; icon: React.ReactNode }[] = [
   { id: 'quickstart', label: 'Quick Start', icon: <BookOpen size={13} /> },
   { id: 'sync', label: 'Remix & Wave Sync', icon: <Sparkles size={13} /> },
   { id: 'ripple', label: 'Ripple Edit (B)', icon: <ArrowLeftRight size={13} /> },
-  { id: 'phases', label: 'Song Phases', icon: <Flag size={13} /> },
+  { id: 'phases', label: 'Song Maps', icon: <Flag size={13} /> },
   { id: 'automix', label: 'Automix POIs', icon: <Sliders size={13} /> },
   { id: 'lyrics', label: 'VDJ Lyrics', icon: <MessageSquareText size={13} /> },
   { id: 'stems', label: 'VirtualDJ Stems', icon: <Mic2 size={13} /> },
@@ -92,7 +92,7 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
                   <code>.vdjedit</code> files compatible with VirtualDJ—combining multi-layer
                   remix video editing, Ripple editing, timeline right-click menus &amp; clipboard
                   shortcuts, dual-waveform alignment, per-track VirtualDJ <code>.vdjstems</code>,
-                  Song Phases (<code>Type=&quot;remix&quot;</code> POIs), Automix POIs (
+                  Song Maps (<code>&lt;Scan SongMap&gt;</code> &amp; <code>Type=&quot;remix&quot;</code> POIs), Automix POIs (
                   <code>AM</code> lane), interactive <code>extra.db</code> synced lyrics editing,
                   timestretching, multi-slider Video FX Action POIs with custom plugin
                   auto-discovery, full VDJ POI filtering, fast-seek proxy caching, and Track
@@ -246,40 +246,44 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
 
             {tab === 'phases' && (
               <div className="manual-section">
-                <h3>Song Phases (VirtualDJ Remix Points)</h3>
+                <h3>Song Maps (VirtualDJ Native &lt;Scan SongMap&gt; &amp; Remix Points)</h3>
                 <p>
-                  Use the Algoriddim djay-style <strong>PH Song Phases</strong> lane to map your
-                  song structure and export color-coded <code>Type=&quot;remix&quot;</code> POIs
-                  into VirtualDJ.
+                  Use the <strong>SM Song Maps</strong> lane to view, edit, and sync VirtualDJ
+                  Build 9860+ native Song Maps (<code>&lt;Scan SongMap=&quot;...&quot; /&gt;</code>)
+                  alongside backward-compatible <code>Type=&quot;remix&quot;</code> POIs.
                 </p>
 
                 <ul>
                   <li>
-                    <strong>Auto Phases:</strong> Click <strong>Auto Phases</strong> to analyze
-                    beatgrid bars (and vocal stem energy when loaded) into color-coded{' '}
-                    <strong>Intro</strong>, <strong>Verse</strong>, <strong>Build</strong>,{' '}
-                    <strong>Chorus</strong>, <strong>Drop</strong>, <strong>Breakdown</strong>,{' '}
-                    <strong>Bridge</strong>, and <strong>Outro</strong> sections matching
-                    VirtualDJ&apos;s ARGB palette.
+                    <strong>Auto-Load from VirtualDJ:</strong> Opening a track or{' '}
+                    <code>.vdjedit</code> automatically reads VirtualDJ&apos;s native{' '}
+                    <code>&lt;Scan SongMap&gt;</code> from <code>database.xml</code> (or falls back
+                    to legacy <code>extra.db</code> <code>songmaps</code> JSON) supporting all 13
+                    VirtualDJ section types: <strong>Intro</strong>, <strong>Verse</strong>,{' '}
+                    <strong>Pre-Chorus</strong>, <strong>Chorus</strong>,{' '}
+                    <strong>Post-Chorus</strong>, <strong>Buildup</strong>, <strong>Drop</strong>,{' '}
+                    <strong>Groove</strong>, <strong>Breakdown</strong>, <strong>Break</strong>,{' '}
+                    <strong>Bridge</strong>, <strong>Instrumental</strong>, and{' '}
+                    <strong>Outro</strong>.
                   </li>
                   <li>
-                    <strong>Track Cleaner Cut-Aware:</strong> Auto-detection skips removed{' '}
-                    <code>&lt;cut&gt;</code> sections and places phase boundaries where audio
-                    resumes, so 100% of phases survive export and round-trip cleanly around cuts.
+                    <strong>Reload VDJ &amp; Auto-Detect Fallback:</strong> Click{' '}
+                    <strong>Reload VDJ</strong> anytime to re-pull VirtualDJ&apos;s map, or click{' '}
+                    <strong>Auto-Detect</strong> to run Blood Soup&apos;s offline beatgrid waveform
+                    analyzer on tracks VirtualDJ hasn&apos;t analyzed yet.
                   </li>
                   <li>
-                    <strong>Manual Editing:</strong> Add phases at the playhead via the{' '}
-                    <code>+ Phase</code> dropdown, right-click the <code>PH</code> lane to add{' '}
-                    <strong>Verse</strong>, <strong>Chorus</strong>, or <strong>Drop</strong>, drag
-                    dividers along the beatgrid, slice with <strong>Razor (C)</strong>, or
-                    rename/recolor in the Inspector.
+                    <strong>Track Cleaner Cut-Aware:</strong> Saving a <code>.vdjedit</code> writes
+                    both cut-remapped <code>&lt;Scan SongMap&gt;</code> and{' '}
+                    <code>Type=&quot;remix&quot;</code> POIs while <strong>always</strong>{' '}
+                    preserving existing Hot Cues (<code>Type=&quot;cue&quot;</code>).
                   </li>
                   <li>
-                    <strong>Keep Hot Cues / Clear Hot Cues:</strong> By default (
-                    <strong>Keep Hot Cues</strong>), saving clears only old{' '}
-                    <code>Type=&quot;remix&quot;</code> POIs (like <code>Break 1</code>) before
-                    writing your Song Phases while preserving all Hot Cues. Toggle to{' '}
-                    <strong>Clear Hot Cues</strong> if you also want to clear Hot Cues on save.
+                    <strong>Sync to VDJ:</strong> Click <strong>Sync to VDJ</strong> to write
+                    original source-audio timestamps back to VirtualDJ&apos;s{' '}
+                    <code>database.xml</code> with automatic timestamped backups. If VirtualDJ is
+                    running, Blood Soup saves a draft automatically and lets you{' '}
+                    <strong>Force Sync</strong> or flush drafts later from the header bar.
                   </li>
                 </ul>
               </div>
@@ -674,7 +678,7 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
                 <h3>Keyboard, Clipboard &amp; Mouse Shortcuts</h3>
                 <p className="manual-note">
                   <strong>Timeline Right-Click Context Menus:</strong> Right-click any video clip,
-                  Video FX block, Track Cleaner edit, Song Phase, Automix pin, Lyric pill, or empty
+                  Video FX block, Track Cleaner edit, Song Map section, Automix pin, Lyric pill, or empty
                   timeline lane for viewport-clamped Dark/Light actions (Cut, Copy, Paste Here,
                   Duplicate Next, Split Here, Auto-Align, Reset Speed, Mute Vocals, and lane-specific
                   quick inserts including VFX plugin rescan, Lyric shift/sync/save, and all 8
@@ -737,7 +741,7 @@ export const ManualModal: React.FC<ManualModalProps> = ({ onClose }) => {
                     done syncing.
                   </li>
                   <li>
-                    <strong>Updated Song Phases, Automix POIs, or VFX POIs not showing in VirtualDJ?</strong>{' '}
+                    <strong>Updated Song Maps, Automix POIs, or VFX POIs not showing in VirtualDJ?</strong>{' '}
                     VirtualDJ caches previously scanned <code>.vdjedit</code> files in memory. Use{' '}
                     <strong>Save v2 (Ctrl+Alt+S)</strong> for a fresh filename, or save while
                     VirtualDJ is closed and reopen VirtualDJ to ingest the updated{' '}

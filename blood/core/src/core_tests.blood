@@ -1047,3 +1047,169 @@ test "updater: detached PowerShell script executes from space-containing path" {
         }
     }
 }
+
+test "vdj_songmaps: 28-char AudioSig lid truncation, XML upsert, lookup priority, and safe sync" {
+    // 28-char (21-byte) VirtualDJ AudioSig must truncate cleanly to the 18-byte extra.db lid
+    let sig28: str = "SDJZh0doh1mHjV9nN5NypV0H8BEA"
+    let .Some(lid28) = decode_vdj_audio_sig_to_lid(sig28) else { assert false; return }
+    assert lid28.len() == 18u64
+    assert bytes_to_hex_lower(lid28) == "4832598747688759878d5f67379372a55d07"
+
+    // Pure XML upsert tests (update existing SongMap, insert into <Scan>, and expand self-closing <Song>)
+    let sample_xml: str = """
+<?xml version="1.0" encoding="UTF-8"?>
+<VirtualDJ_Database Version="8.5">
+ <Song FilePath="D:\\Music\\TrackA.mp3" FileSize="12345">
+  <Scan Version="801" Bpm="0.5" Phase="0.1" AudioSig="SDJZh0doh1mHjV9nN5NypV0H8BEA" SongMap="0:13,1.0:0,16.0:9,32.0:8,64.0:1,70.0:13" />
+ </Song>
+ <Song FilePath="D:\\Music\\TrackB.mp3" FileSize="23456">
+  <Scan Version="801" Bpm="0.5" Phase="0.2" AudioSig="qseYh3aYialnxumXpjCbHNYE" />
+ </Song>
+ <Song FilePath="D:\\Music\\TrackC.mp3" FileSize="34567" />
+</VirtualDJ_Database>
+"""
+    assert count_song_map_sections("0:13,1.0:0,16.0:9,32.0:8,64.0:1,70.0:13") == 4u64
+
+    let meta_a_opt = lookup_in_xml_content(sample_xml, "D:\\Music\\TrackA.mp3")
+    assert meta_a_opt.is_some()
+    if meta_a_opt is .Some(ma) {
+        assert ma.song_map == .Some("0:13,1.0:0,16.0:9,32.0:8,64.0:1,70.0:13")
+    }
+
+    let .Some(up_a) = upsert_song_map_in_database_xml_content(sample_xml, "D:\\Music\\TrackA.mp3", "0:0,16:8,48:1") else { assert false; return }
+    assert up_a.contains("SongMap=\"0:0,16:8,48:1\"")
+    assert !up_a.contains("1.0:0,16.0:9")
+
+    let .Some(up_b) = upsert_song_map_in_database_xml_content(sample_xml, "D:\\Music\\TrackB.mp3", "0:0,30:4,60:1") else { assert false; return }
+    assert up_b.contains("AudioSig=\"qseYh3aYialnxumXpjCbHNYE\" SongMap=\"0:0,30:4,60:1\" />")
+
+    let .Some(up_c) = upsert_song_map_in_database_xml_content(sample_xml, "D:\\Music\\TrackC.mp3", "0:0,20:9,40:1") else { assert false; return }
+    assert up_c.contains("<Scan Version=\"801\" SongMap=\"0:0,20:9,40:1\" />")
+
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("remix_soup_sm_")?
+        defer {
+            match (try tmp.close()) {
+                .Ok(()) => {}
+                .Err(_) => {}
+            }
+        }
+        let vdj_dir: str = normalize_path_str(tmp.join("vdj")?)
+        let app_dir: str = normalize_path_str(tmp.join("appdata")?)
+        std.sys.Fs.make_dir_all(vdj_dir)?
+        std.sys.Fs.make_dir_all(app_dir)?
+
+        let db_xml_path: str = join_win_path(vdj_dir, "database.xml")
+        let extra_db_path: str = join_win_path(vdj_dir, "extra.db")
+        let track_a: str = normalize_path_str(tmp.join("TrackA.mp3")?)
+        let track_b: str = normalize_path_str(tmp.join("TrackB.mp3")?)
+        std.sys.write_text(track_a, "audio-a")?
+        std.sys.write_text(track_b, "audio-b")?
+
+        let live_xml: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<VirtualDJ_Database Version=\"8.5\">\n <Song FilePath=\"${escape_xml_attr(track_a)}\" FileSize=\"7\">\n  <Scan Version=\"801\" Bpm=\"0.5\" Phase=\"0.1\" AudioSig=\"${sig28}\" SongMap=\"0:13,1:0,16:9,32:8,64:1,70:13\" />\n </Song>\n <Song FilePath=\"${escape_xml_attr(track_b)}\" FileSize=\"7\">\n  <Scan Version=\"801\" Bpm=\"0.5\" Phase=\"0.2\" AudioSig=\"${sig28}\" />\n </Song>\n</VirtualDJ_Database>\n"
+        std.sys.write_text(db_xml_path, live_xml)?
+
+        // Seed legacy extra.db songmaps row for sig28's 18-byte lid
+        {
+            let db: bsqlite.Database = bsqlite.Database.open_rw(extra_db_path)?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec("CREATE TABLE IF NOT EXISTS songmaps (lid BLOB NOT NULL PRIMARY KEY, v TEXT NOT NULL)")?
+            let p1: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.blob(lid28),
+                bsqlite.OwnedVal.text("[[-70,\"INTRO\"],[22155,\"DROP\"],[66463,\"OUTRO\"]]"),
+            ]
+            let _ = db.exec_params("INSERT OR REPLACE INTO songmaps (lid, v) VALUES (?1, ?2)", p1)?
+        }
+
+        let cache: VdjLibraryCache = VdjLibraryCache.with_db_paths([db_xml_path.clone()])
+
+        // 1. TrackA prefers database.xml <Scan SongMap> over extra.db
+        let lu_a = lookup_vdj_song_map(mut cache, app_dir, LookupSongMapArgs {
+            file_path: .Some(track_a.clone())
+        })
+        assert lu_a.is_some()
+        if lu_a is .Some(res) {
+            assert res.source == "vdj-database-xml"
+            assert res.format == "scan-attr"
+            assert res.raw_data == "0:13,1:0,16:9,32:8,64:1,70:13"
+        }
+
+        // 2. TrackB falls back to legacy extra.db songmaps via 28-char -> 18-byte lid
+        let lu_b = lookup_vdj_song_map(mut cache, app_dir, LookupSongMapArgs {
+            file_path: .Some(track_b.clone())
+        })
+        assert lu_b.is_some()
+        if lu_b is .Some(res) {
+            assert res.source == "vdj-extra-db"
+            assert res.format == "extra-db-json"
+            assert res.raw_data.contains("\"DROP\"")
+        }
+
+        // 3. Sync while VDJ is running saves a pending draft and blocks direct overwrite
+        let run_res = sync_song_map_to_vdj_with_options(
+            mut cache,
+            app_dir,
+            SyncSongMapArgs {
+                file_path: .Some(track_b.clone())
+                audio_sig: .Some(sig28.clone())
+                song_map_attr: "0:0,20:2,36:3,68:1"
+                draft_only: false
+                force: false
+            },
+            true,
+        )
+        assert !run_res.ok
+        assert run_res.reason == .Some("vdj-running")
+        assert count_pending_song_map_drafts(app_dir) == 1u64
+
+        // Lookup returns draft by default, and skips draft when skip_draft == true
+        let lu_b_draft = lookup_vdj_song_map(mut cache, app_dir, LookupSongMapArgs {
+            file_path: .Some(track_b.clone())
+        })
+        assert lu_b_draft.is_some()
+        if lu_b_draft is .Some(res) {
+            assert res.source == "draft"
+            assert res.raw_data == "0:0,20:2,36:3,68:1"
+        }
+        let lu_b_skip = lookup_vdj_song_map(mut cache, app_dir, LookupSongMapArgs {
+            file_path: .Some(track_b.clone())
+            skip_draft: true
+        })
+        assert lu_b_skip.is_some()
+        if lu_b_skip is .Some(res) {
+            assert res.source == "vdj-extra-db"
+        }
+
+        // 4. Batch sync flushes pending draft to database.xml with backup
+        let batch_res = sync_all_pending_song_map_drafts_with_options(mut cache, app_dir, false)
+        assert batch_res.ok
+        assert batch_res.synced_count == 1u64
+        assert batch_res.backup_paths.len() == 1u64
+        assert count_pending_song_map_drafts(app_dir) == 0u64
+
+        let lu_b_after = lookup_vdj_song_map(mut cache, app_dir, LookupSongMapArgs {
+            file_path: .Some(track_b.clone())
+        })
+        assert lu_b_after.is_some()
+        if lu_b_after is .Some(res) {
+            assert res.source == "vdj-database-xml"
+            assert res.raw_data == "0:0,20:2,36:3,68:1"
+        }
+
+        // 5. Force sync succeeds even when vdj_running == true
+        let force_res = sync_song_map_to_vdj_with_options(
+            mut cache,
+            app_dir,
+            SyncSongMapArgs {
+                file_path: .Some(track_a.clone())
+                song_map_attr: "0:0,30:4,60:5,90:1"
+                force: true
+            },
+            true,
+        )
+        assert force_res.ok
+        assert force_res.backup_path.is_some()
+        assert force_res.section_count == .Some(4u64)
+    }
+}
+

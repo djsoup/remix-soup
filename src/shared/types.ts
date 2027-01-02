@@ -78,8 +78,10 @@ export interface VdjTrackMeta {
   /** Primary beatgrid POI position in seconds */
   beatgridPos?: number;
   songLength?: number;
-  /** VirtualDJ 24-char URL-safe Base64 audio fingerprint used as lid key in extra.db */
+  /** VirtualDJ URL-safe Base64 audio fingerprint used as 18-byte lid key in extra.db */
   audioSig?: string;
+  /** VirtualDJ native `<Scan SongMap="pos:code,..." />` attribute string */
+  songMap?: string;
   cues: VdjCuePoint[];
   /** Verbatim <Song>...</Song> XML from VirtualDJ database.xml for lossless <dbi> export */
   rawSongXml?: string;
@@ -179,28 +181,51 @@ export interface VideoFxActionClip {
   customOffAction?: string;
 }
 
-export type SongPhaseKind =
+export type SongMapKind =
   | 'intro'
-  | 'verse'
-  | 'build'
-  | 'chorus'
-  | 'drop'
-  | 'breakdown'
-  | 'bridge'
   | 'outro'
+  | 'buildup'
+  | 'drop'
+  | 'groove'
+  | 'breakdown'
+  | 'prechorus'
+  | 'postchorus'
+  | 'chorus'
+  | 'verse'
+  | 'bridge'
+  | 'break'
+  | 'instrumental'
   | 'custom';
 
-export interface SongPhaseMarker {
+export interface SongMapMarker {
   id: string;
-  kind: SongPhaseKind;
-  /** POI Name exported as <Poi Name="..." Type="remix" /> in VirtualDJ */
+  kind: SongMapKind;
+  /** Display label / POI Name exported in `<Scan SongMap="..." />` & `<Poi Type="remix" />` */
   name: string;
   /** Timeline start position in seconds */
   pos: number;
-  /** Display hex color (e.g., "#4a8ee6") */
+  /** Display hex color (e.g., "#4a86e6") */
   color: string;
   /** VirtualDJ 32-bit ARGB decimal color string (e.g., "4283074278") */
   vdjColor: string;
+}
+
+export interface VdjRawSongMapResult {
+  source: 'draft' | 'vdj-database-xml' | 'vdj-extra-db';
+  format: 'scan-attr' | 'extra-db-json';
+  rawData: string;
+  audioSig?: string;
+  dbPath?: string;
+  pendingSync?: boolean;
+}
+
+export interface SyncSongMapToVdjResult {
+  ok: boolean;
+  reason?: 'vdj-running' | 'no-track' | 'no-db' | 'not-in-db' | 'empty' | 'error' | 'draft-saved';
+  message: string;
+  dbPath?: string;
+  backupPath?: string;
+  sectionCount?: number;
 }
 
 export type AutomixPointKind =
@@ -238,8 +263,8 @@ export interface VdjEditDocument {
   videoLayerCount: number;
   /** Video FX Action POI spans (exported as paired Type="action" On/Off <Poi> tags in <dbi>) */
   videoFxClips: VideoFxActionClip[];
-  /** Song structure phase markers (exported as Type="remix" <Poi> tags in <dbi>) */
-  songPhases: SongPhaseMarker[];
+  /** VirtualDJ Song Map sections (exported as `<Scan SongMap="..." />` & `Type="remix"` POIs in `<dbi>`) */
+  songMaps: SongMapMarker[];
   /** VirtualDJ Automix markers (exported as Type="automix" Point="..." <Poi> tags in <dbi>) */
   automixPois?: AutomixPoiMarker[];
   /** Synced lyrics loaded from VirtualDJ extra.db / .lrc and editable on the timeline */
@@ -286,7 +311,7 @@ export type SelectionTarget =
   | { kind: 'video'; id: string }
   | { kind: 'audio'; id: string }
   | { kind: 'vfx'; id: string }
-  | { kind: 'phase'; id: string }
+  | { kind: 'songmap'; id: string }
   | { kind: 'automix'; id: string }
   | { kind: 'lyric'; id: string; wordId?: string }
   | null;
@@ -297,7 +322,7 @@ export type TimelineClipboardItem =
   | { kind: 'video'; clip: VideoEditClip }
   | { kind: 'vfx'; clip: VideoFxActionClip }
   | { kind: 'audio'; clip: AudioEditClip }
-  | { kind: 'phase'; clip: SongPhaseMarker }
+  | { kind: 'songmap'; clip: SongMapMarker }
   | { kind: 'automix'; clip: AutomixPoiMarker }
   | { kind: 'lyric'; clip: LyricLine };
 

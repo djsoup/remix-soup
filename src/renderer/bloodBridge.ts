@@ -11,7 +11,9 @@ import type {
   OnlineLyricsCandidate,
   SearchVdjSongsResult,
   StemBundleEntry,
+  SyncSongMapToVdjResult,
   VdjLibraryEditEntry,
+  VdjRawSongMapResult,
   VdjTrackMeta,
   VideoCacheSummary,
 } from '../shared/types';
@@ -247,6 +249,18 @@ export function installBloodVdjApi(): void {
 
     countPendingLyricDrafts: () =>
       invokeBlood<number>('count_pending_lyric_drafts'),
+
+    lookupVdjSongMap: (args) =>
+      invokeBlood<VdjRawSongMapResult | null>('lookup_vdj_song_map', { args }),
+
+    syncSongMapToVdj: (args) =>
+      invokeBlood<SyncSongMapToVdjResult>('sync_song_map_to_vdj', { args }),
+
+    syncAllPendingSongMapDrafts: () =>
+      invokeBlood<BatchSyncDraftsResult>('sync_all_pending_song_map_drafts'),
+
+    countPendingSongMapDrafts: () =>
+      invokeBlood<number>('count_pending_song_map_drafts'),
 
     searchOnlineLyrics: (args) =>
       invokeBlood<OnlineLyricsCandidate[]>('search_online_lyrics', { args }),

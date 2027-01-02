@@ -249,9 +249,16 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
     if (!window.vdjApi) return;
     setSyncingDrafts(true);
     try {
-      const res = await window.vdjApi.syncAllPendingLyricDrafts();
-      setBatchSummary(res.message);
-      onNotify?.(res.message);
+      const [lyricRes, songMapRes] = await Promise.all([
+        window.vdjApi.syncAllPendingLyricDrafts(),
+        window.vdjApi.syncAllPendingSongMapDrafts(),
+      ]);
+      const combinedMsg =
+        songMapRes.synced > 0
+          ? `${lyricRes.message} • ${songMapRes.message}`
+          : lyricRes.message;
+      setBatchSummary(combinedMsg);
+      onNotify?.(combinedMsg);
       await fetchSongs({ offset: songOffset });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

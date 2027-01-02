@@ -11,7 +11,9 @@ import type {
   OnlineLyricsCandidate,
   SearchVdjSongsResult,
   StemBundleEntry,
+  SyncSongMapToVdjResult,
   VdjLibraryEditEntry,
+  VdjRawSongMapResult,
   VdjTrackMeta,
   VideoCacheSummary,
 } from '../shared/types';
@@ -172,6 +174,18 @@ export function installTauriVdjApi(): void {
 
     countPendingLyricDrafts: () =>
       invokeTauri<number>('count_pending_lyric_drafts'),
+
+    lookupVdjSongMap: (args) =>
+      invokeTauri<VdjRawSongMapResult | null>('lookup_vdj_song_map', { args }),
+
+    syncSongMapToVdj: (args) =>
+      invokeTauri<SyncSongMapToVdjResult>('sync_song_map_to_vdj', { args }),
+
+    syncAllPendingSongMapDrafts: () =>
+      invokeTauri<BatchSyncDraftsResult>('sync_all_pending_song_map_drafts'),
+
+    countPendingSongMapDrafts: () =>
+      invokeTauri<number>('count_pending_song_map_drafts'),
 
     searchOnlineLyrics: (args) =>
       invokeTauri<OnlineLyricsCandidate[]>('search_online_lyrics', { args }),

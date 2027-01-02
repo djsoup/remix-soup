@@ -36,6 +36,7 @@ pub struct VdjDatabaseTrackMeta {
     pub last_play: Option<u64> = .None
     pub play_count: Option<u64> = .None
     pub audio_sig: Option<str> = .None
+    pub song_map: Option<str> = .None
     pub cues: Vec<VdjCueData> = []
     pub raw_song_xml: Option<str> = .None
 }
@@ -482,6 +483,7 @@ pub fn parse_song_block(song_xml: str, file_path: str) -> VdjDatabaseTrackMeta {
             meta.key = attr_value_ci_in_range(song_xml, sc.0, sc.1, "key")
         }
         meta.audio_sig = attr_value_ci_in_range(song_xml, sc.0, sc.1, "audiosig")
+        meta.song_map = attr_value_ci_in_range(song_xml, sc.0, sc.1, "songmap")
     }
 
     // <Poi ... />
@@ -625,9 +627,9 @@ priv fn find_filepath_ci(content: str, needle_lower: str) -> Option<u64> {
     }
 }
 
-/// Looks up a single `<Song>` entry by normalized target path in a `database.xml` string.
-/// Handles `&apos;` vs `'`, case-insensitive fallback, and self-closing `<Song .../>` without bleeding.
-pub fn lookup_in_xml_content(content: str, normalized_target: str) -> Option<VdjDatabaseTrackMeta> {
+/// Finds the byte span `(song_start, block_end, is_self_closing)` of the `<Song>` entry matching
+/// `normalized_target` in a `database.xml` string.
+pub fn find_song_block_range_in_xml(content: str, normalized_target: str) -> Option<(u64, u64, bool)> {
     let base_escaped: str = escape_xml_no_apos(normalized_target)
     let apos_escaped: str = escape_xml_attr(normalized_target)
 
@@ -652,12 +654,21 @@ pub fn lookup_in_xml_content(content: str, normalized_target: str) -> Option<Vdj
     let .Some(song_start) = rfind_song_open(content, idx) else { return .None }
     let .Some(open_end) = find_gt(content, idx) else { return .None }
     let is_self: bool = is_self_closing_open_tag(content, song_start, open_end)
-    let block: str = if is_self {
-        content[song_start..(open_end + 1u64)].clone()
+    if is_self {
+        .Some((song_start, open_end + 1u64, true))
     } else {
         let .Some(close_pos) = find_close_song(content, open_end + 1u64) else { return .None }
-        content[song_start..(close_pos + 7u64)].clone()
+        .Some((song_start, close_pos + 7u64, false))
     }
+}
+
+/// Looks up a single `<Song>` entry by normalized target path in a `database.xml` string.
+/// Handles `&apos;` vs `'`, case-insensitive fallback, and self-closing `<Song .../>` without bleeding.
+pub fn lookup_in_xml_content(content: str, normalized_target: str) -> Option<VdjDatabaseTrackMeta> {
+    let .Some(span) = find_song_block_range_in_xml(content, normalized_target) else {
+        return .None
+    }
+    let block: str = content[span.0..span.1].clone()
     .Some(parse_song_block(block, normalized_target))
 }
 
@@ -1401,6 +1412,7 @@ pub fn write_vdj_track_meta_json(mut w: std.json.Writer, meta: VdjDatabaseTrackM
     if meta.last_play is .Some(v) { w.field_u64("lastPlay", v) }
     if meta.play_count is .Some(v) { w.field_u64("playCount", v) }
     if meta.audio_sig is .Some(v) { w.field_str("audioSig", v) }
+    if meta.song_map is .Some(v) { w.field_str("songMap", v) }
     w.key("cues")
     w.begin_array()
     for cue in meta.cues {
