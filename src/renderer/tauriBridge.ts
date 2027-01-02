@@ -11,9 +11,7 @@ import type {
   OnlineLyricsCandidate,
   SearchVdjSongsResult,
   StemBundleEntry,
-  SyncSongMapToVdjResult,
   VdjLibraryEditEntry,
-  VdjRawSongMapResult,
   VdjTrackMeta,
   VideoCacheSummary,
 } from '../shared/types';
@@ -175,17 +173,26 @@ export function installTauriVdjApi(): void {
     countPendingLyricDrafts: () =>
       invokeTauri<number>('count_pending_lyric_drafts'),
 
-    lookupVdjSongMap: (args) =>
-      invokeTauri<VdjRawSongMapResult | null>('lookup_vdj_song_map', { args }),
+    lookupVdjSongMap: () => Promise.resolve(null),
 
-    syncSongMapToVdj: (args) =>
-      invokeTauri<SyncSongMapToVdjResult>('sync_song_map_to_vdj', { args }),
+    syncSongMapToVdj: () =>
+      Promise.resolve({
+        ok: false,
+        reason: 'error' as const,
+        message: 'Song Maps sync requires the Blood Soup backend.',
+      }),
 
     syncAllPendingSongMapDrafts: () =>
-      invokeTauri<BatchSyncDraftsResult>('sync_all_pending_song_map_drafts'),
+      Promise.resolve({
+        ok: true,
+        syncedCount: 0,
+        skippedNoSigCount: 0,
+        failedCount: 0,
+        message: 'No pending Song Map drafts.',
+        backupPaths: [],
+      }),
 
-    countPendingSongMapDrafts: () =>
-      invokeTauri<number>('count_pending_song_map_drafts'),
+    countPendingSongMapDrafts: () => Promise.resolve(0),
 
     searchOnlineLyrics: (args) =>
       invokeTauri<OnlineLyricsCandidate[]>('search_online_lyrics', { args }),
