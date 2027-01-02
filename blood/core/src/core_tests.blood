@@ -1213,3 +1213,228 @@ test "vdj_songmaps: 28-char AudioSig lid truncation, XML upsert, lookup priority
     }
 }
 
+test "vdj_database: persistent disk cache round-trip, incremental reload on database.xml change, and extra.db caching" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("remix_soup_libcache_")?
+        defer {
+            match (try tmp.close()) {
+                .Ok(()) => {}
+                .Err(_) => {}
+            }
+        }
+
+        let db1_dir: str = tmp.join("vdj1")?
+        let db2_dir: str = tmp.join("vdj2")?
+        let app_dir: str = tmp.join("appdata")?
+        let edits_dir: str = tmp.join("edits")?
+        let media_dir: str = tmp.join("media")?
+        std.sys.Fs.make_dir_all(db1_dir)?
+        std.sys.Fs.make_dir_all(db2_dir)?
+        std.sys.Fs.make_dir_all(app_dir)?
+        std.sys.Fs.make_dir_all(edits_dir)?
+        std.sys.Fs.make_dir_all(media_dir)?
+
+        let sig1: str = "AQIDBAUGBwgJCgsMDQ4PEB-A"
+        let sig2: str = "ESIzRFVmd4iZqrvM3e7_ABI0"
+        let sig3: str = "ISIjJCUmJygpKissLS4vMB-B"
+        let .Some(lid1) = decode_vdj_audio_sig_to_lid(sig1) else { assert false; return }
+        let .Some(lid2) = decode_vdj_audio_sig_to_lid(sig2) else { assert false; return }
+
+        let media_src: str = join_win_path(media_dir, "Source Track.mp3")
+        std.sys.write_text(media_src, "audio")?
+        let edit_path: str = join_win_path(edits_dir, "Club Intro.vdjedit")
+        std.sys.write_text(edit_path, "<vdjedit><audio source=\"${escape_xml_attr(media_src)}\" /></vdjedit>")?
+
+        let song1: str = join_win_path(media_dir, "Zebra - Alpha.mp3")
+        let song2: str = join_win_path(media_dir, "Alpha - Zulu.mp3")
+        let song3: str = join_win_path(media_dir, "Middle - Track.mp3")
+        let song4: str = join_win_path(media_dir, "Added - Later.mp3")
+
+        let extra_db: str = join_win_path(db1_dir, "extra.db")
+        {
+            let db: bsqlite.Database = bsqlite.Database.open_rw(extra_db)?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec("CREATE TABLE lyrics (lid BLOB NOT NULL PRIMARY KEY, xml TEXT NOT NULL)")?
+            let p1: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.blob(lid1),
+                bsqlite.OwnedVal.text("[1.00-1.50] VdjLyric\n"),
+            ]
+            let _ = db.exec_params("INSERT INTO lyrics (lid, xml) VALUES (?1, ?2)", p1)?
+        }
+
+        let db1_xml_path: str = join_win_path(db1_dir, "database.xml")
+        let db1_xml: str = """
+<VirtualDJ_Database Version="2024">
+  <Song FilePath="${escape_xml_attr(edit_path)}" FileSize="512">
+    <Tags Author="DJ Test" Title="Club Intro" />
+    <Infos SongLength="210.0" />
+    <Scan Bpm="0.5" />
+  </Song>
+  <Song FilePath="${escape_xml_attr(song1)}" FileSize="100">
+    <Tags Author="Zebra" Title="Alpha" Remix="Club\tMix" Genre="House" />
+    <Infos SongLength="180.0" />
+    <Scan Bpm="0.48" Phase="0.1" AudioSig="${sig1}" />
+  </Song>
+  <Song FilePath="${escape_xml_attr(song2)}" FileSize="200">
+    <Tags Author="Alpha" Title="Zulu" Genre="Hip-Hop" />
+    <Infos SongLength="240.0" />
+    <Scan Bpm="0.6" AudioSig="${sig2}" />
+  </Song>
+  <Song FilePath="netsearch://skip-me" FileSize="0" />
+</VirtualDJ_Database>
+"""
+        let db2_xml_path: str = join_win_path(db2_dir, "database.xml")
+        let db2_xml: str = """
+<VirtualDJ_Database Version="2024">
+  <Song FilePath="${escape_xml_attr(song3)}" FileSize="300">
+    <Tags Author="Middle" Title="Track" Genre="Pop" />
+    <Infos SongLength="150.0" />
+    <Scan Bpm="0.5" />
+  </Song>
+</VirtualDJ_Database>
+"""
+        std.sys.write_text(db1_xml_path, db1_xml)?
+        std.sys.write_text(db2_xml_path, db2_xml)?
+
+        // 1. Cold start: parses both DBs in a single pass and writes vdj-library-cache.v1.tsv
+        let cache1: VdjLibraryCache = VdjLibraryCache.with_db_paths_and_app_data(
+            [db1_xml_path.clone(), db2_xml_path.clone()],
+            .Some(app_dir.clone()),
+        )
+        warm_vdj_library_cache(mut cache1)
+        let cache_file: str = join_win_path(app_dir, VDJ_LIBRARY_CACHE_FILE_NAME)
+        assert is_file(cache_file)
+        assert cache1.songs.len() == 3u64
+        assert cache1.edits.len() == 1u64
+        assert cache1.is_path_allowed(edit_path)
+        assert cache1.is_path_allowed(media_src)
+
+        // 2. Fresh VdjLibraryCache instance (simulating app restart): loads 100% from disk cache with ZERO re-parse!
+        let cache2: VdjLibraryCache = VdjLibraryCache.with_db_paths_and_app_data(
+            [db1_xml_path.clone(), db2_xml_path.clone()],
+            .Some(app_dir.clone()),
+        )
+        let reparsed_xml: bool = sync_vdj_databases_if_changed(mut cache2, false)
+        assert !reparsed_xml
+        let re_read_extra: bool = sync_extra_db_lyrics_index_if_changed(mut cache2, [extra_db.clone()], false)
+        assert !re_read_extra
+        assert cache2.songs.len() == 3u64
+        assert cache2.edits.len() == 1u64
+        assert cache2.is_path_allowed(edit_path)
+        assert cache2.is_path_allowed(media_src)
+
+        // Verify sorting (artist, title, bpm, duration, status) & case-insensitive multi-token query on disk-cached data
+        let by_artist: SearchVdjSongsResult = search_vdj_songs_with_options(
+            mut cache2,
+            app_dir,
+            SearchVdjSongsArgs { filter: .Some("all"), sort: .Some("artist"), limit: .Some(50u64) },
+            false,
+        )
+        assert by_artist.total_matched == 3u64
+        assert by_artist.counts.has_lyrics == 1u64
+        assert by_artist.counts.missing == 1u64
+        assert by_artist.counts.no_sig == 1u64
+        assert by_artist.songs[0u64].author == .Some("Alpha")
+        assert by_artist.songs[0u64].lyrics_status == "missing"
+        assert by_artist.songs[1u64].author == .Some("Middle")
+        assert by_artist.songs[1u64].lyrics_status == "no-sig"
+        assert by_artist.songs[2u64].author == .Some("Zebra")
+        assert by_artist.songs[2u64].remix == .Some("Club\tMix")
+        assert by_artist.songs[2u64].lyrics_status == "vdj"
+
+        let by_title: SearchVdjSongsResult = search_vdj_songs_with_options(
+            mut cache2,
+            app_dir,
+            SearchVdjSongsArgs { filter: .Some("all"), sort: .Some("title"), limit: .Some(50u64) },
+            false,
+        )
+        assert by_title.songs[0u64].title == .Some("Alpha")
+        assert by_title.songs[1u64].title == .Some("Track")
+        assert by_title.songs[2u64].title == .Some("Zulu")
+
+        let by_bpm: SearchVdjSongsResult = search_vdj_songs_with_options(
+            mut cache2,
+            app_dir,
+            SearchVdjSongsArgs { filter: .Some("all"), sort: .Some("bpm"), limit: .Some(50u64) },
+            false,
+        )
+        // 100 BPM (Alpha), 120 BPM (Middle), 125 BPM (Zebra)
+        assert by_bpm.songs[0u64].author == .Some("Alpha")
+        assert by_bpm.songs[1u64].author == .Some("Middle")
+        assert by_bpm.songs[2u64].author == .Some("Zebra")
+
+        let q_res: SearchVdjSongsResult = search_vdj_songs_with_options(
+            mut cache2,
+            app_dir,
+            SearchVdjSongsArgs { query: .Some("HOUSE zebra"), filter: .Some("has-lyrics"), limit: .Some(50u64) },
+            false,
+        )
+        assert q_res.total_matched == 1u64
+        assert q_res.songs[0u64].author == .Some("Zebra")
+
+        // 3. Modify ONLY db2_xml: incremental sync reloads db2 while keeping db1 songs, and updates disk cache
+        let db2_xml_v2: str = """
+<VirtualDJ_Database Version="2024">
+  <Song FilePath="${escape_xml_attr(song3)}" FileSize="300">
+    <Tags Author="Middle" Title="Track" Genre="Pop" />
+    <Infos SongLength="150.0" />
+    <Scan Bpm="0.5" />
+  </Song>
+  <Song FilePath="${escape_xml_attr(song4)}" FileSize="400">
+    <Tags Author="Added" Title="Later" Genre="Electro" />
+    <Infos SongLength="195.0" />
+    <Scan Bpm="0.46875" AudioSig="${sig3}" />
+  </Song>
+</VirtualDJ_Database>
+"""
+        std.sys.write_text(db2_xml_path, db2_xml_v2)?
+        let changed_after_edit: bool = sync_vdj_databases_if_changed(mut cache2, false)
+        assert changed_after_edit
+        assert cache2.songs.len() == 4u64
+
+        // Fresh restart sees all 4 songs with ZERO re-parse
+        let cache3: VdjLibraryCache = VdjLibraryCache.with_db_paths_and_app_data(
+            [db1_xml_path.clone(), db2_xml_path.clone()],
+            .Some(app_dir.clone()),
+        )
+        assert !sync_vdj_databases_if_changed(mut cache3, false)
+        assert cache3.songs.len() == 4u64
+
+        // 4. Modify extra.db: verify invalidation updates status from missing -> custom
+        {
+            let db: bsqlite.Database = bsqlite.Database.open_rw(extra_db)?
+            defer bsqlite.Database.close(move db)
+            let p2: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.blob(lid2),
+                bsqlite.OwnedVal.text("#CUSTOM\n[1.00-1.50] CustomLyric\n"),
+            ]
+            let _ = db.exec_params("INSERT OR REPLACE INTO lyrics (lid, xml) VALUES (?1, ?2)", p2)?
+        }
+        cache3.invalidate_extra_db_cache()
+        let after_extra: SearchVdjSongsResult = search_vdj_songs_with_options(
+            mut cache3,
+            app_dir,
+            SearchVdjSongsArgs { filter: .Some("custom"), limit: .Some(50u64) },
+            false,
+        )
+        assert after_extra.total_matched == 1u64
+        assert after_extra.counts.custom == 1u64
+        assert after_extra.songs[0u64].author == .Some("Alpha")
+        assert after_extra.songs[0u64].lyrics_status == "custom"
+
+        // 5. Corrupt/newer-version cache file falls back cleanly without failing
+        std.sys.write_text(cache_file, "VDJ_LIB_CACHE\t999\nBROKEN\tDATA\n")?
+        let cache4: VdjLibraryCache = VdjLibraryCache.with_db_paths_and_app_data(
+            [db1_xml_path.clone(), db2_xml_path.clone()],
+            .Some(app_dir.clone()),
+        )
+        assert sync_vdj_databases_if_changed(mut cache4, false)
+        assert cache4.songs.len() == 4u64
+        let edits4: Vec<VdjLibraryEditEntry> = list_vdj_library_edits(mut cache4, false)
+        assert edits4.len() == 1u64
+        assert edits4[0u64].file_name == "Club Intro.vdjedit"
+        assert edits4[0u64].exists
+    }
+}
+
+

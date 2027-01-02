@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -182,11 +182,19 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
     [songQuery, songFilter, songSort, songOffset, onDraftsChanged, onNotify]
   );
 
+  const prevSongQueryRef = useRef(songQuery);
+
   useEffect(() => {
     if (activeTab !== 'songs') return;
+    const queryChanged = prevSongQueryRef.current !== songQuery;
+    prevSongQueryRef.current = songQuery;
+    if (!queryChanged) {
+      void fetchSongs({ offset: songOffset });
+      return;
+    }
     const t = setTimeout(() => {
       void fetchSongs({ offset: songOffset });
-    }, 180);
+    }, 150);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, songQuery, songFilter, songSort, songOffset]);
