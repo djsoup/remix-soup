@@ -16,6 +16,9 @@
 #ifndef _UNICODE
 #define _UNICODE
 #endif
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
 
 #include <windows.h>
 #include <objbase.h>
@@ -799,6 +802,8 @@ static LRESULT CALLBACK bs_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 /* -------------------------------------------------------------------------
  * Exported C ABI called from Blood (`extern service WinWebView`)
  * ------------------------------------------------------------------------- */
+void blood_soup_win_destroy(void);
+
 int32_t blood_soup_win_available(void) {
     HMODULE loader = LoadLibraryExW(
         L"WebView2Loader.dll", NULL,
