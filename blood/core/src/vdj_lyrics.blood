@@ -304,6 +304,58 @@ pub fn query_lyrics_from_extra_db(extra_db_path: str, lid: [u8]) -> Option<str> 
     }
 }
 
+/// Reads a single VirtualDJ `extra.db` file read-only into a `lid_hex -> is_custom` map.
+pub fn read_extra_db_lyrics_map(
+    extra_db_path: str,
+) -> Map<str, bool> needs { std.sys.Fs } {
+    let lids: Map<str, bool> = Map.new()
+    let Ok(db) = (try bsqlite.Database.open(extra_db_path)) else { return lids }
+    defer bsqlite.Database.close(move db)
+
+    let Ok(rows) = (try db.query("SELECT lid, substr(xml, 1, 16) FROM lyrics")) else { return lids }
+    let row_count: u64 = rows.len()
+    for r in 0u64..row_count {
+        let lid_hex_opt: Option<str> = match rows.cell(r, 0u64) {
+            .Some(v) => match v.as_blob() {
+                .Some(b) => .Some(bytes_to_hex_lower(b)),
+                .None => .None,
+            },
+            .None => .None,
+        }
+        let head_opt: Option<str> = match rows.cell(r, 1u64) {
+            .Some(v) => v.as_str(),
+            .None => .None,
+        }
+        if lid_hex_opt is .Some(lid_hex) && head_opt is .Some(head) {
+            let trimmed: str = head.trim()
+            if trimmed.is_empty() { continue }
+            let is_custom: bool = trimmed.starts_with("#CUSTOM")
+            let prev_custom: bool = lids.lookup(lid_hex) ?? false
+            lids.insert(move lid_hex, prev_custom || is_custom)
+        }
+    }
+    lids
+}
+
+/// Lists pending lyric draft stems and their total count in `<app_data_dir>\lyric-drafts\`.
+pub fn list_lyric_draft_stems(app_data_dir: str) -> (Set<str>, u64) needs { std.sys.Fs } {
+    let stems: Set<str> = Set.new()
+    let count: u64 = 0u64
+    let draft_dir: str = lyric_drafts_dir(app_data_dir)
+    if (try std.sys.Fs.list(draft_dir)) is .Ok(entries) {
+        for entry in entries {
+            if entry.name.ends_with(".vdjlyrics.txt") {
+                count += 1u64
+                if entry.name.len() > 14u64 {
+                    let stem: str = entry.name[0u64..(entry.name.len() - 14u64)].clone()
+                    let _ = stems.insert(move stem)
+                }
+            }
+        }
+    }
+    (move stems, count)
+}
+
 /// Scans all discovered `extra.db` files read-only and pending drafts in `app_data_dir`
 /// to build a fast lookup index for song lyrics status classification.
 pub fn build_lyrics_status_index(
@@ -313,44 +365,80 @@ pub fn build_lyrics_status_index(
     let index: LyricsStatusIndex = LyricsStatusIndex.new()
 
     for extra_db_path in extra_db_paths {
-        let Ok(db) = (try bsqlite.Database.open(extra_db_path)) else { continue }
-        defer bsqlite.Database.close(move db)
-
-        let Ok(rows) = (try db.query("SELECT lid, substr(xml, 1, 16) FROM lyrics")) else { continue }
-        let row_count: u64 = rows.len()
-        for r in 0u64..row_count {
-            let lid_hex_opt: Option<str> = match rows.cell(r, 0u64) {
-                .Some(v) => match v.as_blob() {
-                    .Some(b) => .Some(bytes_to_hex_lower(b)),
-                    .None => .None,
-                },
-                .None => .None,
-            }
-            let head_opt: Option<str> = match rows.cell(r, 1u64) {
-                .Some(v) => v.as_str(),
-                .None => .None,
-            }
-            if lid_hex_opt is .Some(lid_hex) && head_opt is .Some(head) {
-                let trimmed: str = head.trim()
-                if trimmed.is_empty() { continue }
-                let is_custom: bool = trimmed.starts_with("#CUSTOM")
-                let prev_custom: bool = index.extra_db_lids.lookup(lid_hex) ?? false
-                index.extra_db_lids.insert(move lid_hex, prev_custom || is_custom)
-            }
+        let per_db: Map<str, bool> = read_extra_db_lyrics_map(extra_db_path)
+        per_db.for_each { lid_hex, is_custom =>
+            let prev_custom: bool = index.extra_db_lids.lookup(lid_hex) ?? false
+            index.extra_db_lids.insert(lid_hex.clone(), prev_custom || is_custom)
         }
     }
 
-    let draft_dir: str = lyric_drafts_dir(app_data_dir)
-    if (try std.sys.Fs.list(draft_dir)) is .Ok(entries) {
-        for entry in entries {
-            if entry.name.ends_with(".vdjlyrics.txt") && entry.name.len() > 14u64 {
-                let stem: str = entry.name[0u64..(entry.name.len() - 14u64)].clone()
-                let _ = index.draft_stems.insert(move stem)
-            }
-        }
-    }
-
+    let (stems, _) = list_lyric_draft_stems(app_data_dir)
+    index.draft_stems = move stems
     index
+}
+
+// Alphabetical status codes so sort-by-status compares u8 directly without string lookups.
+pub const LYRICS_STATUS_CUSTOM: u8 = 0u8
+pub const LYRICS_STATUS_DRAFT: u8 = 1u8
+pub const LYRICS_STATUS_MISSING: u8 = 2u8
+pub const LYRICS_STATUS_NO_SIG: u8 = 3u8
+pub const LYRICS_STATUS_VDJ: u8 = 4u8
+
+pub fn lyrics_status_code_to_str(code: u8) -> str {
+    if code == LYRICS_STATUS_CUSTOM {
+        "custom"
+    } else if code == LYRICS_STATUS_DRAFT {
+        "draft"
+    } else if code == LYRICS_STATUS_MISSING {
+        "missing"
+    } else if code == LYRICS_STATUS_VDJ {
+        "vdj"
+    } else {
+        "no-sig"
+    }
+}
+
+/// Fast zero-SHA256-when-no-drafts classifier using a pre-computed `lid_hex` when available.
+pub fn classify_song_lyrics_status_code(
+    extra_db_lids: Map<str, bool>,
+    draft_stems: Set<str>,
+    precomputed_lid_hex: str,
+    audio_sig: Option<str>,
+    file_path: str,
+) -> u8 {
+    if draft_stems.len() > 0u64 {
+        if audio_sig is .Some(raw_sig) {
+            let sig: str = raw_sig.trim()
+            if !sig.is_empty() && draft_stems.contains(draft_stem_for_key("sig:${sig}")) {
+                return LYRICS_STATUS_DRAFT
+            }
+        }
+        if !file_path.trim().is_empty() {
+            let norm: str = normalize_path_str(file_path)
+            if draft_stems.contains(draft_stem_for_key("src:${norm}")) {
+                return LYRICS_STATUS_DRAFT
+            }
+        }
+    }
+    if !precomputed_lid_hex.is_empty() {
+        return match extra_db_lids.lookup(precomputed_lid_hex) {
+            .Some(is_custom) => if is_custom { LYRICS_STATUS_CUSTOM } else { LYRICS_STATUS_VDJ },
+            .None => LYRICS_STATUS_MISSING,
+        }
+    }
+    if audio_sig is .Some(raw_sig) {
+        let sig: str = raw_sig.trim()
+        if !sig.is_empty() {
+            if decode_vdj_audio_sig_to_lid(sig) is .Some(lid) {
+                let lid_hex: str = bytes_to_hex_lower(lid)
+                return match extra_db_lids.lookup(lid_hex) {
+                    .Some(is_custom) => if is_custom { LYRICS_STATUS_CUSTOM } else { LYRICS_STATUS_VDJ },
+                    .None => LYRICS_STATUS_MISSING,
+                }
+            }
+        }
+    }
+    LYRICS_STATUS_NO_SIG
 }
 
 /// Classifies a song's lyrics status (`"draft" | "custom" | "vdj" | "missing" | "no-sig"`).
@@ -359,31 +447,8 @@ pub fn classify_song_lyrics_status(
     audio_sig: Option<str>,
     file_path: str,
 ) -> str {
-    if audio_sig is .Some(raw_sig) {
-        let sig: str = raw_sig.trim()
-        if !sig.is_empty() && index.draft_stems.contains(draft_stem_for_key("sig:${sig}")) {
-            return "draft"
-        }
-    }
-    if !file_path.trim().is_empty() {
-        let norm: str = normalize_path_str(file_path)
-        if index.draft_stems.contains(draft_stem_for_key("src:${norm}")) {
-            return "draft"
-        }
-    }
-    if audio_sig is .Some(raw_sig) {
-        let sig: str = raw_sig.trim()
-        if !sig.is_empty() {
-            if decode_vdj_audio_sig_to_lid(sig) is .Some(lid) {
-                let lid_hex: str = bytes_to_hex_lower(lid)
-                return match index.extra_db_lids.lookup(lid_hex) {
-                    .Some(is_custom) => if is_custom { "custom" } else { "vdj" },
-                    .None => "missing",
-                }
-            }
-        }
-    }
-    "no-sig"
+    let code: u8 = classify_song_lyrics_status_code(index.extra_db_lids, index.draft_stems, "", audio_sig, file_path)
+    lyrics_status_code_to_str(code)
 }
 
 /// Counts pending lyric draft `.vdjlyrics.txt` files in `<app_data_dir>\lyric-drafts\`.
@@ -945,12 +1010,16 @@ pub fn sync_lyrics_to_vdj_extra_db_with_options(
         },
     }
 
+    cache.invalidate_extra_db_cache()
     clear_pending_lyric_drafts(app_data_dir, draft_target)
     let clean_paths: Vec<str> = []
     if !edit_file_path.is_empty() { clean_paths.push(edit_file_path) }
     if !file_path.is_empty() { clean_paths.push(file_path) }
     let removed: u64 = remove_remix_soup_sidecar_lrc_files(clean_paths)
-    let _ = clear_karaoke_flag_in_vdj_databases(db_paths, app_data_dir, clean_paths)
+    let cleared_flags: u64 = clear_karaoke_flag_in_vdj_databases(db_paths, app_data_dir, clean_paths)
+    if cleared_flags > 0u64 {
+        cache.track_meta.clear()
+    }
 
     let wc: u64 = count_lyric_word_lines(vdj_words_text)
     SyncLyricsToVdjResult {
@@ -1187,6 +1256,7 @@ pub fn sync_all_pending_lyric_drafts_with_options(
             }
         }
 
+        cache.invalidate_extra_db_cache()
         let paths_to_clean: Vec<str> = []
         for item in move items {
             match (try std.sys.Fs.remove(item.txt_path)) { .Ok(()) => {}, .Err(_) => {} }
@@ -1197,7 +1267,10 @@ pub fn sync_all_pending_lyric_drafts_with_options(
         }
 
         let _ = remove_remix_soup_sidecar_lrc_files(paths_to_clean)
-        let _ = clear_karaoke_flag_in_vdj_databases(db_paths, app_data_dir, paths_to_clean)
+        let cleared_flags: u64 = clear_karaoke_flag_in_vdj_databases(db_paths, app_data_dir, paths_to_clean)
+        if cleared_flags > 0u64 {
+            cache.track_meta.clear()
+        }
     }
 
     let message: str = if synced_count > 0u64 {

@@ -656,7 +656,7 @@ pub fn run_server(
         fullscreen: std.sync.Shared.new_atomic<bool>(false)
         shutdown: std.sync.Shared.new_atomic<bool>(false)
         sse_bus: SseBus.new()
-        vdj_cache: std.sync.Shared.new_mutex<remix_core.VdjLibraryCache>(remix_core.VdjLibraryCache.with_home_dir(home))
+        vdj_cache: std.sync.Shared.new_mutex<remix_core.VdjLibraryCache>(remix_core.VdjLibraryCache.with_dirs(home, .Some(data_dir.clone())))
         video_cache: std.sync.Shared.new_mutex<remix_core.VideoCacheState>(remix_core.VideoCacheState.new(data_dir, ffmpeg_path))
         video_cache_pid: std.sync.Shared.new_atomic<u64>(0u64)
         video_cache_wake: .Some(cache_wake_ch.sink())
@@ -702,6 +702,18 @@ pub fn run_server(
     }
 
     scope {
+        let vdj_warm_worker = fork {
+            let vw_state: ServerState = state.share()
+            defer vw_state.release()
+            if !vw_state.is_shutdown() {
+                std.sync.Shared.with_mutex<remix_core.VdjLibraryCache, ()>(
+                    vw_state.vdj_cache,
+                    |mut cache: remix_core.VdjLibraryCache| {
+                        remix_core.warm_vdj_library_cache(mut cache)
+                    },
+                )
+            }
+        }
         let cache_worker = fork {
             let cw_state: ServerState = state.share()
             defer cw_state.release()
@@ -854,6 +866,7 @@ pub fn run_server(
         for w in move workers {
             std.tasks.Task.join_ok(move w)
         }
+        std.tasks.Task.join_ok(move vdj_warm_worker)
         std.tasks.Task.join_ok(move cache_worker)
         for sw in move stems_workers {
             std.tasks.Task.join_ok(move sw)
