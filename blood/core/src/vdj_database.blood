@@ -1131,7 +1131,7 @@ priv fn cmp_song_title_ci(a: VdjLibrarySongEntry, b: VdjLibrarySongEntry) -> Ord
 // --- Persistent Disk Cache (Compact Versioned TSV) ---
 
 pub const VDJ_LIBRARY_CACHE_FILE_NAME: str = "vdj-library-cache.v1.tsv"
-priv const VDJ_LIBRARY_CACHE_HEADER: str = "VDJ_LIB_CACHE\t1"
+priv const VDJ_LIBRARY_CACHE_HEADER: str = "VDJ_LIB_CACHE\t2"
 
 priv fn vdj_library_cache_path(app_data_dir: Option<str>) -> Option<str> {
     let .Some(dir) = app_data_dir else { return .None }
@@ -1812,10 +1812,14 @@ pub fn sync_extra_db_lyrics_index_if_changed(
         }
         if !needs_read { continue }
 
-        let lids: Map<str, bool> = read_extra_db_lyrics_map(ep)
-        cache.extra_db_stats.insert(ep.clone(), cur_stat)
-        cache.extra_db_lids_by_db.insert(ep.clone(), move lids)
-        any_changed = true
+        match try_read_extra_db_lyrics_map(ep) {
+            .Ok(lids) => {
+                cache.extra_db_stats.insert(ep.clone(), cur_stat)
+                cache.extra_db_lids_by_db.insert(ep.clone(), move lids)
+                any_changed = true
+            }
+            .Err(_) => {}
+        }
     }
 
     if any_changed {
