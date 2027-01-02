@@ -37,10 +37,12 @@ function getBloodConfig(): BloodBootstrapConfig | null {
     token: fallbackToken,
     queryToken: cfg.queryToken ?? fallbackToken,
     version: cfg.version || '1.0.0-blood',
+    nativeWindow: Boolean(cfg.nativeWindow),
   };
 }
 
 export const IS_BLOOD = Boolean(getBloodConfig());
+export const IS_BLOOD_NATIVE_WINDOW = Boolean(getBloodConfig()?.nativeWindow);
 
 export async function invokeBlood<T>(
   cmd: string,
@@ -319,6 +321,9 @@ export function installBloodVdjApi(): void {
       subscribeBloodEvent<Record<string, StemBundleEntry>>('stems:updated', callback),
 
     getFullscreen: async () => {
+      if (getBloodConfig()?.nativeWindow) {
+        return invokeBlood<boolean>('window_get_fullscreen');
+      }
       if (typeof document !== 'undefined' && document.fullscreenEnabled) {
         return Boolean(document.fullscreenElement);
       }
@@ -326,6 +331,9 @@ export function installBloodVdjApi(): void {
     },
 
     toggleFullscreen: async () => {
+      if (getBloodConfig()?.nativeWindow) {
+        return invokeBlood<boolean>('window_toggle_fullscreen');
+      }
       if (typeof document !== 'undefined' && document.fullscreenEnabled) {
         try {
           if (document.fullscreenElement) {
@@ -345,7 +353,7 @@ export function installBloodVdjApi(): void {
 
     confirmCloseWindow: async () => {
       await invokeBlood<void>('window_confirm_close').catch(() => {});
-      if (typeof window !== 'undefined') {
+      if (typeof window !== 'undefined' && !getBloodConfig()?.nativeWindow) {
         window.close();
       }
     },

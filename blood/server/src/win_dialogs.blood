@@ -22,6 +22,8 @@ priv fn run_powershell_sta(script: str) -> Option<str> needs { std.sys.Process }
     let cmd: std.sys.Command = std.sys.command("powershell.exe")
     std.sys.arg(mut cmd, "-NoProfile")
     std.sys.arg(mut cmd, "-NonInteractive")
+    std.sys.arg(mut cmd, "-WindowStyle")
+    std.sys.arg(mut cmd, "Hidden")
     std.sys.arg(mut cmd, "-STA")
     std.sys.arg(mut cmd, "-Command")
     std.sys.arg(mut cmd, script)

@@ -123,7 +123,7 @@ import {
   type ProjectOpeningState,
 } from './components/ProjectLoadingBar';
 import { ExitConfirmModal } from './components/ExitConfirmModal';
-import { IS_BLOOD } from './bloodBridge';
+import { IS_BLOOD, IS_BLOOD_NATIVE_WINDOW } from './bloodBridge';
 import type { UpdateCheckResult } from './vite-env';
 
 const XmlModal = lazy(() =>
@@ -1750,7 +1750,7 @@ export const App: React.FC = () => {
   }, [handleRequestExit]);
 
   useEffect(() => {
-    if (IS_TAURI) return;
+    if (IS_TAURI || IS_BLOOD_NATIVE_WINDOW) return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (!hasUnsavedChangesRef.current) return;
       e.preventDefault();

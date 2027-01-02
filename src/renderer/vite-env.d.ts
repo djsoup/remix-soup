@@ -179,6 +179,8 @@ export interface BloodBootstrapConfig {
   /** Scoped token for query-string media/SSE URLs; never grants RPC access. */
   queryToken?: string;
   version: string;
+  /** True when hosted inside Blood Soup's native Win32 + WebView2 desktop window. */
+  nativeWindow?: boolean;
 }
 
 declare global {

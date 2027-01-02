@@ -11,6 +11,7 @@ on:
       - 'public/**'
       - 'src-tauri/icons/icon.ico'
       - 'workspace.blood'
+      - 'package.lock'
       - 'package-lock.json'
       - 'index.html'
       - 'package.json'
@@ -28,6 +29,7 @@ on:
       - 'public/**'
       - 'src-tauri/icons/icon.ico'
       - 'workspace.blood'
+      - 'package.lock'
       - 'package-lock.json'
       - 'index.html'
       - 'package.json'
@@ -143,7 +145,7 @@ jobs:
             $match = Get-ChildItem -Path 'C:\Users\*\AppData\Local\Programs\Blood\bin\blood.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($match) { $bloodDir = $match.DirectoryName }
           }
-          if (-not $bloodDir) { throw 'blood.exe not found on self-hosted Windows runner. Install Blood v0.0.24 or set BLOOD_BIN.' }
+          if (-not $bloodDir) { throw 'blood.exe not found on self-hosted Windows runner. Install Blood v0.0.27 or set BLOOD_BIN.' }
 
           $llvmDir = $null
           if ($env:LLVM_BIN) {
@@ -227,7 +229,7 @@ jobs:
             $match = Get-ChildItem -Path 'C:\Users\*\AppData\Local\Programs\Blood\bin\blood.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($match) { $bloodDir = $match.DirectoryName }
           }
-          if (-not $bloodDir) { throw 'blood.exe not found on self-hosted Windows runner. Install Blood v0.0.24 or set BLOOD_BIN.' }
+          if (-not $bloodDir) { throw 'blood.exe not found on self-hosted Windows runner. Install Blood v0.0.27 or set BLOOD_BIN.' }
 
           $llvmDir = $null
           if ($env:LLVM_BIN) {
@@ -378,18 +380,18 @@ jobs:
             "===================",
             "",
             "Usage:",
-            "  Double-click blood-soup.exe to launch Blood Soup in a dedicated",
-            "  Microsoft Edge app window backed by the local Blood HTTP/SSE server.",
+            "  Double-click blood-soup.exe to launch Blood Soup in a native",
+            "  Windows desktop window backed by the local Blood HTTP/SSE server.",
             "",
             "Command-line options:",
             "  --port <n>      TCP port to bind on 127.0.0.1 (default: 0 = ephemeral)",
             "  --dist <dir>    Override path to built frontend dist/ directory",
-            "  --no-launch     Start the server without opening Microsoft Edge",
+            "  --no-launch     Start the server without opening the desktop window",
             "  -h, --help      Show usage and version",
             "",
             "Requirements:",
             "  - Windows 10/11 (x64)",
-            "  - Microsoft Edge (for the desktop app window)",
+            "  - Microsoft Edge WebView2 Runtime (pre-installed on Windows 10/11; falls back to Edge app mode if absent)",
             "  - Optional: FFmpeg / FFprobe for fast-seek proxy cache and .vdjstems",
             "",
             "User data & caches are stored in %APPDATA%\vdj-video-nle\ / %LOCALAPPDATA%\Blood Soup\."

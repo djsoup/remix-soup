@@ -38,7 +38,7 @@ Usage:
 Options:
   --port <n>      TCP port to bind on 127.0.0.1 (default: 0 = ephemeral)
   --dist <dir>    Path to built frontend/dist directory
-  --no-launch     Do not launch Microsoft Edge app window
+  --no-launch     Do not open the desktop app window
   -h, --help      Show this help message
 """
     match (try std.sys.Stdio.write_out(help)) {
@@ -48,7 +48,7 @@ Options:
 }
 
 pub fn main() {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, WinWebView } {
         let args: Vec<str> = std.os.args()
         let launch_edge: bool = true
         let port: u16 = 0u16
