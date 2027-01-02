@@ -4,7 +4,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Version-1.0-C81D25?style=for-the-badge" alt="Version 1.0" />
-  <img src="https://img.shields.io/badge/Engine-Blood_v0.0.24-7F1118?style=for-the-badge" alt="Blood v0.0.24" />
+  <img src="https://img.shields.io/badge/Engine-Blood_v0.0.27-7F1118?style=for-the-badge" alt="Blood v0.0.27" />
   <img src="https://img.shields.io/badge/React_19-TypeScript-D4A373?style=for-the-badge&logo=react&logoColor=0B090A" alt="React 19 TypeScript" />
   <img src="https://img.shields.io/badge/Platform-Windows_x64-C81D25?style=for-the-badge" alt="Windows x64" />
   <img src="https://img.shields.io/badge/Format-.vdjedit-7F1118?style=for-the-badge" alt=".vdjedit Format" />
@@ -45,7 +45,7 @@
   </a>
 </p>
 
-> Blood Soup combines a resizable **Media Pool**, **Program Output / Source Trimmer / Lyrics** monitor, collapsible **Inspector &amp; VDJ POIs** cards, and a theme-aware multi-lane **Timeline** powered by **Blood v0.0.24** + **React 19**. Switch between **Obsidian Marrow**, **Velvet Club**, and **Bleached Bone** templates from the header dropdown. See the complete [USER_MANUAL.md](USER_MANUAL.md) (or press **`F1`** inside the app) for step-by-step workflows.
+> Blood Soup combines a resizable **Media Pool**, **Program Output / Source Trimmer / Lyrics** monitor, collapsible **Inspector &amp; VDJ POIs** cards, and a theme-aware multi-lane **Timeline** powered by **Blood v0.0.27** + **React 19**. Switch between **Obsidian Marrow**, **Velvet Club**, and **Bleached Bone** templates from the header dropdown. See the complete [USER_MANUAL.md](USER_MANUAL.md) (or press **`F1`** inside the app) for step-by-step workflows.
 
 ---
 
@@ -209,9 +209,9 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Rust backend unit tests
 
 ## Blood Soup Engine (Default Release Backend)
 
-Blood Soup ships with a full-parity **Blood v0.0.24** backend (`blood/core/` + `blood/server/`) serving the React 19 NLE UI over loopback HTTP + SSE (`src/renderer/bloodBridge.ts`).
+Blood Soup ships with a full-parity **Blood v0.0.27** backend (`blood/core/` + `blood/server/`) serving the React 19 NLE UI over loopback HTTP + SSE (`src/renderer/bloodBridge.ts`).
 
-Requirements: **Blood v0.0.24** (`%LOCALAPPDATA%\Programs\Blood\bin`), **LLVM/Clang** (`C:\Program Files\LLVM\bin`), **NSIS 3.x** (for installer builds), and **Node.js 22+**.
+Requirements: **Blood v0.0.27** (`%LOCALAPPDATA%\Programs\Blood\bin`), **LLVM/Clang** (`C:\Program Files\LLVM\bin`), **NSIS 3.x** (for installer builds), and **Node.js 22+**.
 
 ```powershell
 # Build frontend dist/ + compile and launch blood-soup.exe
@@ -251,7 +251,7 @@ Blood Soup preserves the legacy `vdj-video-nle` data directory so existing cache
 | [`src/renderer/components/`](src/renderer/components/) | `HeaderBar`, `MediaBin`, `ProgramMonitor`, `Timeline`, `InspectorPanel`, `CacheModal`, `ExitConfirmModal`, `LyricsAcquireModal`, `ManualModal`, `UpdatesModal`, `XmlModal`, `ProjectLoadingBar` |
 | [`src/shared/`](src/shared/) | Pure TS domain modules &amp; Vitest specs (`vdjedit.ts`, `timelineMath.ts`, `automix.ts`, `songPhases.ts`, `videoFx.ts`, `lyrics.ts`, `history.ts`, `types.ts`) |
 | [`src-tauri/src/`](src-tauri/src/) | Legacy Rust Tauri v2 backend (`lib.rs`, `media_server.rs`, `paths.rs`, `ai_lyrics.rs`, `lyrics_online.rs`, `vdj_database.rs`, `vdj_lyrics.rs`, `vdj_stems.rs`, `vdj_video_fx.rs`, `video_cache.rs`) |
-| [`blood/`](blood/), [`installer/blood-soup.nsi`](installer/blood-soup.nsi), [`scripts/`](scripts/) | Blood v0.0.24 backend (`blood/core/`, `blood/server/`), NSIS installer script, `launch-blood.ps1`, and `build-blood-release.ps1` |
+| [`blood/`](blood/), [`installer/blood-soup.nsi`](installer/blood-soup.nsi), [`scripts/`](scripts/) | Blood v0.0.27 backend (`blood/core/`, `blood/server/`), NSIS installer script, `launch-blood.ps1`, and `build-blood-release.ps1` |
 | [`public/`](public/) | Studio icons, splash screen HTML, and splash background artwork |
 | [`.github/workflows/release.yml`](.github/workflows/release.yml) &amp; [`.github/scripts/`](.github/scripts/) | Self-hosted Windows CI and incremental Blood Soup GitHub Releases workflow |
 | [`USER_MANUAL.md`](USER_MANUAL.md) | Complete end-to-end user manual (mirrored inside the in-app **Manual** modal) |

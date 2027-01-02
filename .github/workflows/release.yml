@@ -11,6 +11,7 @@ on:
       - 'public/**'
       - 'src-tauri/icons/icon.ico'
       - 'workspace.blood'
+      - 'package.lock'
       - 'package-lock.json'
       - 'index.html'
       - 'package.json'
@@ -28,6 +29,7 @@ on:
       - 'public/**'
       - 'src-tauri/icons/icon.ico'
       - 'workspace.blood'
+      - 'package.lock'
       - 'package-lock.json'
       - 'index.html'
       - 'package.json'
@@ -143,7 +145,7 @@ jobs:
             $match = Get-ChildItem -Path 'C:\Users\*\AppData\Local\Programs\Blood\bin\blood.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($match) { $bloodDir = $match.DirectoryName }
           }
-          if (-not $bloodDir) { throw 'blood.exe not found on self-hosted Windows runner. Install Blood v0.0.24 or set BLOOD_BIN.' }
+          if (-not $bloodDir) { throw 'blood.exe not found on self-hosted Windows runner. Install Blood v0.0.27 or set BLOOD_BIN.' }
 
           $llvmDir = $null
           if ($env:LLVM_BIN) {
@@ -227,7 +229,7 @@ jobs:
             $match = Get-ChildItem -Path 'C:\Users\*\AppData\Local\Programs\Blood\bin\blood.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($match) { $bloodDir = $match.DirectoryName }
           }
-          if (-not $bloodDir) { throw 'blood.exe not found on self-hosted Windows runner. Install Blood v0.0.24 or set BLOOD_BIN.' }
+          if (-not $bloodDir) { throw 'blood.exe not found on self-hosted Windows runner. Install Blood v0.0.27 or set BLOOD_BIN.' }
 
           $llvmDir = $null
           if ($env:LLVM_BIN) {
