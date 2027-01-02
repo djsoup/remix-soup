@@ -254,7 +254,7 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
         window.vdjApi.syncAllPendingSongMapDrafts(),
       ]);
       const combinedMsg =
-        songMapRes.synced > 0
+        songMapRes.syncedCount > 0
           ? `${lyricRes.message} • ${songMapRes.message}`
           : lyricRes.message;
       setBatchSummary(combinedMsg);

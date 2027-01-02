@@ -697,7 +697,7 @@ export const App: React.FC = () => {
         if (reqId !== songMapReqIdRef.current) return null;
         if (!res || !res.rawData) return null;
         const markers =
-          res.format === 'vdj-extra-db-json'
+          res.format === 'extra-db-json'
             ? parseVdjExtraDbSongMap(res.rawData, () => createClipId('songmap'))
             : parseVdjScanSongMap(res.rawData, {
                 createId: () => createClipId('songmap'),
@@ -3686,24 +3686,24 @@ export const App: React.FC = () => {
         window.vdjApi.syncAllPendingSongMapDrafts(),
       ]);
       refreshPendingDraftCount();
-      if (songMapRes.synced > 0 && songMapRes.remaining === 0) {
+      if (songMapRes.syncedCount > 0 && songMapRes.failedCount === 0) {
         setSongMapVdjRunningPrompt(null);
         setSongMapSourceInfo((prev) =>
           prev?.pendingSync ? { source: 'vdj-database-xml', pendingSync: false } : prev
         );
       }
-      const totalSynced = (lyricRes.synced || 0) + (songMapRes.synced || 0);
-      const totalRemaining = (lyricRes.remaining || 0) + (songMapRes.remaining || 0);
+      const totalSynced = (lyricRes.syncedCount || 0) + (songMapRes.syncedCount || 0);
+      const totalFailed = (lyricRes.failedCount || 0) + (songMapRes.failedCount || 0);
       if (lyricRes.reason === 'vdj-running' || songMapRes.reason === 'vdj-running') {
         showToast('VirtualDJ is currently running — close VirtualDJ first to flush pending drafts.');
       } else if (totalSynced > 0) {
         const detailParts: string[] = [];
-        if (lyricRes.synced > 0) detailParts.push(`${lyricRes.synced} lyric`);
-        if (songMapRes.synced > 0) detailParts.push(`${songMapRes.synced} Song Map`);
-        const remSuffix = totalRemaining > 0 ? ` (${totalRemaining} remaining)` : '';
-        showToast(`Synced ${detailParts.join(' + ')} draft(s) into VirtualDJ${remSuffix}`);
-      } else if (totalRemaining > 0) {
-        showToast(`${totalRemaining} draft(s) still waiting to sync.`);
+        if (lyricRes.syncedCount > 0) detailParts.push(`${lyricRes.syncedCount} lyric`);
+        if (songMapRes.syncedCount > 0) detailParts.push(`${songMapRes.syncedCount} Song Map`);
+        const failSuffix = totalFailed > 0 ? ` (${totalFailed} failed)` : '';
+        showToast(`Synced ${detailParts.join(' + ')} draft(s) into VirtualDJ${failSuffix}`);
+      } else if (totalFailed > 0) {
+        showToast(`${totalFailed} draft(s) could not be synced yet.`);
       } else {
         showToast('No pending drafts to sync.');
       }
